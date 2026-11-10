@@ -37,3 +37,7 @@ dev-credentials.json
 # misc
 *.log
 .DS_Store
+
+# Private local validation scripts and deployment audit artifacts
+local-validation/
+.npm-audit-deployment.json

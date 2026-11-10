@@ -819,11 +819,15 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     if (t.startTimer) clearTimeout(t.startTimer);
     if (t.expiryTimer) clearTimeout(t.expiryTimer);
     for (const w of t.turnIdWaiters.splice(0)) w(t.turnId);
+    // Native Goals may start the next turn before asynchronous media finalization
+    // finishes. Release only this turn's ownership synchronously so it can be adopted.
+    if (this.bySession.get(t.session.id) === t) this.bySession.delete(t.session.id);
+    if (t.threadId && this.byThread.get(t.threadId) === t) this.byThread.delete(t.threadId);
     await Promise.allSettled([...t.pendingItems]);
     const { sessions, requests, workspace } = this.deps;
 
     for (const [id, a] of this.approvals) {
-      if (a.info.sessionId === t.session.id) this.respondApproval(id, 'decline', 'cancelled', {});
+      if (a.info.sessionId === t.session.id && a.info.turnId === t.turnId) this.respondApproval(id, 'decline', 'cancelled', {});
     }
     for (const [id, q] of this.questions) {
       if (q.info.sessionId === t.session.id && q.info.turnId === t.turnId) this.respondQuestion(id, null, 'cancelled', {});
@@ -880,7 +884,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     requests.finish(t.requestId, { status, error, durationMs, mediaCount, model: t.model });
     sessions.touch(t.session.id);
 
-    this.bySession.delete(t.session.id);
+    // A successor may already own these maps; never clear its binding here.
+    if (this.bySession.get(t.session.id) === t) this.bySession.delete(t.session.id);
     if (t.threadId && this.byThread.get(t.threadId) === t) this.byThread.delete(t.threadId);
     this.emitEvent(t.session.id, { type: 'turn_completed', requestId: t.requestId, turnId: t.turnId, end, media: produced });
     this.emitSessionUpdated(t.session.id);

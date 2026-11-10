@@ -25,7 +25,7 @@ export const SLASH_COMMANDS: Array<{ name: string; args: string; scope: ApiKeySc
   { name: '/skills', args: '', scope: 'prompt' },
   { name: '/status', args: '', scope: 'prompt' },
   { name: '/mcp', args: '', scope: 'mcp:read' },
-  { name: '/goal', args: '[objective | clear]', scope: 'sessions' },
+  { name: '/goal', args: '[objective | pause | resume | clear]', scope: 'sessions' },
   { name: '/plan', args: '[on | off]', scope: 'settings' },
   { name: '/permissions', args: 'read-only | auto | full-access', scope: 'settings' },
   { name: '/rename', args: '<title>', scope: 'sessions' },
@@ -198,6 +198,7 @@ export async function runCommand(c: CommandContext, input: string): Promise<Comm
       return { kind: 'mcp', servers: await c.mcp.list() };
     case '/goal': {
       if (!args) return { kind: 'goal', goal: await c.ops.goal(c.session) };
+      if (args === 'pause' || args === 'resume') return { kind: 'goal', goal: await c.ops.changeGoalStatus(c.session, args === 'pause' ? 'paused' : 'active', caps) };
       if (args === 'clear') {
         await c.ops.clearGoal(c.session);
         return { kind: 'goal', goal: null };

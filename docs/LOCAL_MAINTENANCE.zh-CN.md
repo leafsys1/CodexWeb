@@ -1,0 +1,56 @@
+# 本地修复与维护说明
+
+本仓保留原项目的完整历史与 MIT 许可。当前维护版本基于上游 `2328312928-commits/CodexConsole` 的 `c9f62046873ab2022553c9ce196efa0fa4079a28`。
+
+## 本地修复
+
+1. **原生 Goal 自动 Turn 接管竞态**：旧 Turn 完成后，在异步媒体/结果收尾前释放属于它的活动映射；晚到的收尾只删除自身映射，不能误删后继 Turn。旧 Turn 的审批清理也限制到自身 Turn ID。
+2. **Goal 生命周期命令**：`/goal pause`、`/goal resume` 调用原生 `thread/goal/set` 更新状态，不再把 `pause`、`resume` 当作新目标文字；保留目标、预算及原生计量。
+3. **回归验证**：`test/goal-handoff-regression.test.ts` 覆盖异步收尾期间接管自动 Turn，以及暂停/恢复保持原目标与预算；fake app-server 的 Goal 更新支持局部更新。
+4. **依赖安全更新**：将 `@fastify/static` 固定到 `10.1.10` 并更新锁文件，处理部署时发现的间接依赖安全公告。
+
+## 安装与验证
+
+要求 Node.js >=22.13；CodexConsole 使用项目锁定的本地 Codex，不要求升级全局 CLI。
+
+```bash
+npm ci --include=dev
+npm run typecheck
+TMPDIR=/tmp npm test
+npm run build
+npm audit --omit=dev
+npm run codex:check
+```
+
+`--include=dev` 避免宿主继承 `NODE_ENV=production` 时漏装构建工具；`TMPDIR=/tmp` 避免临时目录落在 HOME 内，改变目录隔离测试的预期。
+
+单元/集成测试主要使用 fake app-server；协议兼容检查也不等于真实 Goals 接续验收。真实验收应使用隔离的新线程和小预算，确认至少两个自动 Turn 完成且有实际工具/文件产出，并回读 Goal 状态、暂停/恢复和预算。审批必须按实际权限处理，不能把人工批准后的续跑说成无条件无人值守。Goal 持久化、常驻宿主和进程重启恢复是不同能力；本修复不承诺重启后自动恢复所有未完成 Goal。
+
+## 已部署服务的维护
+
+部署为用户级 `codex-console.service`，常用文件位置：
+
+- 服务定义：`$HOME/.config/systemd/user/codex-console.service`
+- 环境配置：`$HOME/.config/codex-console/service.env`
+- 应用数据与日志：`$HOME/.local/share/codex-console/`
+- 独立 Codex 状态：`$HOME/.local/share/codex-console-codex/`
+
+具体安装路径以服务的 `WorkingDirectory` 和 `ExecStart` 为准；域名、IP、认证链接、证书、密钥和数据库不写进仓库。
+
+```bash
+systemctl --user status codex-console.service
+systemctl --user cat codex-console.service
+# 只在没有正在执行的任务时重启；重启会关闭原生宿主。
+systemctl --user restart codex-console.service
+```
+
+更改服务定义后先 `systemctl --user daemon-reload`；只改环境文件时重启即可。用户管理器在 SSH 中不可达时，先确认该用户的 `XDG_RUNTIME_DIR` 和 session bus 配置，不改为随意启动第二份进程。
+
+反代部署须让 `CC_PUBLIC_ORIGIN` 与实际 HTTPS 地址（含非标准端口）一致，`CC_ALLOWED_HOSTS` 使用精确白名单；不要关闭 Host/Origin 检查。反代信任范围应限于实际可信代理。
+
+## 后续源码调整
+
+- `origin` 指向维护者自己的仓库，`upstream` 保留原项目地址。
+- 在功能分支修改，完成测试和构建后再提交；同步上游前先审阅差异，不直接覆盖部署中的本地修复。
+- 部署前记录提交版本，空闲时构建并重启服务；源码提交不会自动重启服务。
+- `local-validation/` 仅保存本机调试脚本，可能带本机路径，已排除提交；环境配置、登录凭据、TLS 私钥、一次性初始化链接、运行数据库和完整原始日志同样不得提交。

@@ -370,6 +370,19 @@ export class SessionOps {
     return toGoal(res.goal);
   }
 
+  async changeGoalStatus(session: SessionRow, status: 'active' | 'paused', caps?: KeyCaps | null): Promise<ThreadGoal | null> {
+    if (!session.thread_id) throw new ApiError(404, 'not_found', 'This session has no native Goal.');
+    const threadId = await this.d.turns.ensureThread(session, this.effective(session, caps));
+    const current = await this.d.bridge.request<{ goal: unknown }>('thread/goal/get', { threadId }).catch((err) => {
+      throw new ApiError(502, 'codex_error', (err as Error).message);
+    });
+    if (!current.goal) throw new ApiError(404, 'not_found', 'This session has no native Goal.');
+    const res = await this.d.bridge.request<{ goal: unknown }>('thread/goal/set', { threadId, status }).catch((err) => {
+      throw new ApiError(502, 'codex_error', (err as Error).message);
+    });
+    return toGoal(res.goal);
+  }
+
   async clearGoal(session: SessionRow): Promise<void> {
     if (!session.thread_id) return;
     await this.d.bridge.request('thread/goal/clear', { threadId: session.thread_id }).catch((err) => {

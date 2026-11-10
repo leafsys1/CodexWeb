@@ -570,7 +570,7 @@ const handlers = {
   'thread/goal/get': (p) => ({ goal: getThread(p.threadId).goal }),
   'thread/goal/set': (p) => {
     const t = getThread(p.threadId, true);
-    t.goal = { threadId: t.id, objective: p.objective, status: p.status ?? 'active', tokenBudget: p.tokenBudget ?? null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: nowSec(), updatedAt: nowSec() };
+    t.goal = { threadId: t.id, objective: p.objective ?? t.goal?.objective, status: p.status ?? t.goal?.status ?? 'active', tokenBudget: p.tokenBudget === undefined ? (t.goal?.tokenBudget ?? null) : p.tokenBudget, tokensUsed: t.goal?.tokensUsed ?? 0, timeUsedSeconds: t.goal?.timeUsedSeconds ?? 0, createdAt: t.goal?.createdAt ?? nowSec(), updatedAt: nowSec() };
     notify('thread/goal/updated', { threadId: t.id, turnId: null, goal: t.goal });
     // Like Codex's goal continuation: a turn nobody asked for, started by the server itself.
     if (/autostart/i.test(p.objective ?? '')) setTimeout(() => void autoTurn(t), 30);
