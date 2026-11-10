@@ -10,12 +10,13 @@ import { Icon, type IconName } from '../../icons';
 import { effortLabel } from '../console/ModelPicker';
 import { FeedbackDialog } from '../console/SessionTools';
 import { useAdminData } from './common';
+import './codex-panels.css';
 
 type Any = Record<string, any>;
 
-function Card({ id, icon, title, actions, children }: { id?: string; icon: IconName; title: string; actions?: React.ReactNode; children: React.ReactNode }) {
+function Card({ id, icon, title, actions, className = '', children }: { id?: string; icon: IconName; title: string; actions?: React.ReactNode; className?: string; children: React.ReactNode }) {
   return (
-    <section className="card codex-card" id={id}>
+    <section className={`card codex-card ${className}`} id={id}>
       <h2 className="section-title">
         <Icon name={icon} /> {title}
         <span className="spacer" />
@@ -255,17 +256,46 @@ function DefaultsCard({ onAdminLost }: { onAdminLost: () => void }) {
   );
 }
 
+// Local filtering never writes configuration or refetches a catalog.
+function matchesCatalog(query: string, ...fields: unknown[]) {
+  const needle = query.trim().toLocaleLowerCase();
+  return !needle || fields.some((value) => typeof value === 'string' && value.toLocaleLowerCase().includes(needle));
+}
+
+function CatalogSearch({ id, label, query, onChange, shown, total }: { id: string; label: string; query: string; onChange: (query: string) => void; shown: number; total: number }) {
+  const { t } = useI18n();
+  return (
+    <div className="codex-catalog-toolbar">
+      <input id={id} type="search" aria-label={label} placeholder={label} value={query} onChange={(e) => onChange(e.target.value)} aria-controls={`${id}-results`} />
+      <span id={`${id}-count`} className="muted small-text codex-catalog-count" role="status" aria-live="polite" aria-atomic="true">
+        {t('codexAdmin.catalogCount' as MessageKey, { shown, total })}
+      </span>
+    </div>
+  );
+}
+
+function CatalogResults({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
+  return <div id={`${id}-results`} className="codex-catalog-results" role="region" aria-label={label} aria-describedby={`${id}-count`} tabIndex={0}>{children}</div>;
+}
+
+function CatalogDescription({ text, label }: { text: string; label: string }) {
+  return <div className="muted small-text codex-catalog-description" role="region" aria-label={label} tabIndex={0}>{text}</div>;
+}
+
 // ---- features ----
 
 function FeaturesCard({ onAdminLost }: { onAdminLost: () => void }) {
   const { t } = useI18n();
   const data = useAdminData<{ features: Any[] }>('/api/admin/codex/features', onAdminLost);
   const [showAll, setShowAll] = useState(false);
+  const [query, setQuery] = useState('');
   const { busy, error, run } = useAction();
-  const list = (data.data?.features ?? []).filter((f) => f.stage !== 'removed' && (showAll || f.stage !== 'underDevelopment'));
+  const features = (data.data?.features ?? []).filter((f) => f.stage !== 'removed' && (showAll || f.stage !== 'underDevelopment'));
+  const list = features.filter((f) => matchesCatalog(query, f.name, f.id, f.displayName, f.description));
   return (
     <Card
       id="experimental"
+      className="codex-catalog"
       icon="flask"
       title={t('codexAdmin.features')}
       actions={
@@ -276,31 +306,36 @@ function FeaturesCard({ onAdminLost }: { onAdminLost: () => void }) {
       }
     >
       <ErrorAlert error={data.error ?? error} />
-      {!data.data ? (
-        <Spinner />
-      ) : (
-        <ul className="list-rows">
-          {list.map((f) => (
-            <li key={f.name}>
-              <div className="grow">
-                <div className="strong">
-                  {f.displayName || f.name} <span className={`badge ${f.stage === 'stable' ? '' : 'info'}`}>{t(`stage.${f.stage}` as MessageKey)}</span>
+      <CatalogSearch id="codex-features" label={t('codexAdmin.searchFeatures' as MessageKey)} query={query} onChange={setQuery} shown={list.length} total={features.length} />
+      <CatalogResults id="codex-features" label={t('codexAdmin.features')}>
+        {!data.data ? (
+          <Spinner />
+        ) : list.length === 0 ? (
+          <p className="empty compact">{t('codexAdmin.noMatches' as MessageKey)}</p>
+        ) : (
+          <ul className="list-rows">
+            {list.map((f) => (
+              <li key={f.name}>
+                <div className="grow">
+                  <div className="strong">
+                    {f.displayName || f.name} <span className={`badge ${f.stage === 'stable' ? '' : 'info'}`}>{t(`stage.${f.stage}` as MessageKey)}</span>
+                  </div>
+                  {f.description ? <CatalogDescription text={f.description} label={f.displayName || f.name} /> : <div className="muted small-text mono">{f.name}</div>}
                 </div>
-                {f.description ? <div className="muted small-text">{f.description}</div> : <div className="muted small-text mono">{f.name}</div>}
-              </div>
-              <Switch
-                checked={Boolean(f.enabled)}
-                label={f.displayName || f.name}
-                disabled={busy}
-                onChange={(v) => void run(async () => {
-                  await put('/api/admin/codex/features', { enablement: { [f.name]: v } });
-                  await data.reload();
-                })}
-              />
-            </li>
-          ))}
-        </ul>
-      )}
+                <Switch
+                  checked={Boolean(f.enabled)}
+                  label={f.displayName || f.name}
+                  disabled={busy}
+                  onChange={(v) => void run(async () => {
+                    await put('/api/admin/codex/features', { enablement: { [f.name]: v } });
+                    await data.reload();
+                  })}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </CatalogResults>
     </Card>
   );
 }
@@ -311,47 +346,56 @@ function PluginsCard({ onAdminLost }: { onAdminLost: () => void }) {
   const { t } = useI18n();
   const data = useAdminData<Any>('/api/admin/codex/plugins', onAdminLost);
   const { busy, error, run } = useAction();
+  const [query, setQuery] = useState('');
   const markets: Any[] = data.data?.marketplaces ?? [];
+  const filteredMarkets = markets.map((m): Any & { plugins: Any[] } => ({ ...m, plugins: (m.plugins ?? []).filter((p: Any) => matchesCatalog(query, p.name, p.id, p.description, p.interface?.displayName, p.interface?.shortDescription, p.interface?.description, m.name, m.interface?.displayName)) }));
+  const total = markets.reduce((count, m) => count + (m.plugins?.length ?? 0), 0);
+  const shown = filteredMarkets.reduce((count, m) => count + m.plugins.length, 0);
   return (
-    <Card id="plugins" icon="puzzle" title={t('codexAdmin.plugins')}>
+    <Card id="plugins" className="codex-catalog" icon="puzzle" title={t('codexAdmin.plugins')}>
       <ErrorAlert error={data.error ?? error} />
       <Unavailable data={data.data} />
-      {!data.data ? (
-        <Spinner />
-      ) : markets.every((m) => !m.plugins?.length) ? (
-        <p className="empty compact">{t('codexAdmin.noPlugins')}</p>
-      ) : (
-        markets.map((m) => (
-          <div key={m.name}>
-            <div className="picker-section">{m.interface?.displayName ?? m.name}</div>
-            <ul className="list-rows">
-              {(m.plugins ?? []).map((p: Any) => (
-                <li key={p.id}>
-                  <div className="grow">
-                    <div className="strong">{p.interface?.displayName ?? p.name}</div>
-                    {p.interface?.shortDescription ? <div className="muted small-text">{p.interface.shortDescription}</div> : null}
-                  </div>
-                  {p.installed ? (
-                    <button type="button" className="btn small" disabled={busy} onClick={() => void run(async () => {
-                      await post('/api/admin/codex/plugins/uninstall', { pluginId: p.id });
-                      await data.reload();
-                    })}>
-                      {t('codexAdmin.uninstall')}
-                    </button>
-                  ) : (
-                    <button type="button" className="btn small primary" disabled={busy} onClick={() => void run(async () => {
-                      await post('/api/admin/codex/plugins/install', { pluginName: p.name, marketplacePath: m.path ?? null, remoteMarketplaceName: m.path ? null : m.name });
-                      await data.reload();
-                    })}>
-                      {t('codexAdmin.install')}
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))
-      )}
+      <CatalogSearch id="codex-plugins" label={t('codexAdmin.searchPlugins' as MessageKey)} query={query} onChange={setQuery} shown={shown} total={total} />
+      <CatalogResults id="codex-plugins" label={t('codexAdmin.plugins')}>
+        {!data.data ? (
+          <Spinner />
+        ) : total === 0 ? (
+          <p className="empty compact">{t('codexAdmin.noPlugins')}</p>
+        ) : shown === 0 ? (
+          <p className="empty compact">{t('codexAdmin.noMatches' as MessageKey)}</p>
+        ) : (
+          filteredMarkets.filter((m) => m.plugins.length > 0).map((m) => (
+            <div key={m.name}>
+              <div className="picker-section">{m.interface?.displayName ?? m.name}</div>
+              <ul className="list-rows">
+                {(m.plugins ?? []).map((p: Any) => (
+                  <li key={p.id}>
+                    <div className="grow">
+                      <div className="strong">{p.interface?.displayName ?? p.name}</div>
+                      {p.interface?.shortDescription || p.interface?.description || p.description ? <CatalogDescription text={p.interface?.shortDescription || p.interface?.description || p.description} label={p.interface?.displayName ?? p.name} /> : null}
+                    </div>
+                    {p.installed ? (
+                      <button type="button" className="btn small" disabled={busy} onClick={() => void run(async () => {
+                        await post('/api/admin/codex/plugins/uninstall', { pluginId: p.id });
+                        await data.reload();
+                      })}>
+                        {t('codexAdmin.uninstall')}
+                      </button>
+                    ) : (
+                      <button type="button" className="btn small primary" disabled={busy} onClick={() => void run(async () => {
+                        await post('/api/admin/codex/plugins/install', { pluginName: p.name, marketplacePath: m.path ?? null, remoteMarketplaceName: m.path ? null : m.name });
+                        await data.reload();
+                      })}>
+                        {t('codexAdmin.install')}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))
+        )}
+      </CatalogResults>
     </Card>
   );
 }
@@ -359,28 +403,35 @@ function PluginsCard({ onAdminLost }: { onAdminLost: () => void }) {
 function AppsCard({ onAdminLost }: { onAdminLost: () => void }) {
   const { t } = useI18n();
   const data = useAdminData<Any>('/api/admin/codex/apps', onAdminLost);
+  const [query, setQuery] = useState('');
   const apps: Any[] = data.data?.data ?? [];
+  const filteredApps = apps.filter((a) => matchesCatalog(query, a.name, a.id, a.description));
   return (
-    <Card id="apps" icon="layers" title={t('codexAdmin.apps')}>
+    <Card id="apps" className="codex-catalog" icon="layers" title={t('codexAdmin.apps')}>
       <ErrorAlert error={data.error} />
       <Unavailable data={data.data} />
-      {!data.data ? (
-        <Spinner />
-      ) : apps.length === 0 && !data.data.unavailable ? (
-        <p className="empty compact">{t('codexAdmin.noApps')}</p>
-      ) : (
-        <ul className="list-rows">
-          {apps.map((a) => (
-            <li key={a.id}>
-              <div className="grow">
-                <div className="strong">{a.name}</div>
-                {a.description ? <div className="muted small-text">{a.description}</div> : null}
-              </div>
-              <span className={`badge ${a.isEnabled ? 'good' : ''}`}>{a.isEnabled ? t('common.on') : t('common.off')}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      <CatalogSearch id="codex-apps" label={t('codexAdmin.searchApps' as MessageKey)} query={query} onChange={setQuery} shown={filteredApps.length} total={apps.length} />
+      <CatalogResults id="codex-apps" label={t('codexAdmin.apps')}>
+        {!data.data ? (
+          <Spinner />
+        ) : apps.length === 0 && !data.data.unavailable ? (
+          <p className="empty compact">{t('codexAdmin.noApps')}</p>
+        ) : apps.length > 0 && filteredApps.length === 0 ? (
+          <p className="empty compact">{t('codexAdmin.noMatches' as MessageKey)}</p>
+        ) : (
+          <ul className="list-rows">
+            {filteredApps.map((a) => (
+              <li key={a.id}>
+                <div className="grow">
+                  <div className="strong">{a.name}</div>
+                  {a.description ? <CatalogDescription text={a.description} label={a.name} /> : null}
+                </div>
+                <span className={`badge ${a.isEnabled ? 'good' : ''}`}>{a.isEnabled ? t('common.on') : t('common.off')}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CatalogResults>
     </Card>
   );
 }
@@ -392,7 +443,7 @@ function SkillsCard({ onAdminLost }: { onAdminLost: () => void }) {
   const data = useAdminData<{ skills: Any[] }>('/api/admin/codex/skills', onAdminLost);
   const { busy, error, run } = useAction();
   return (
-    <Card icon="sparkle" title={t('skills.title')}>
+    <Card id="skills" icon="sparkle" title={t('skills.title')}>
       <ErrorAlert error={data.error ?? error} />
       {!data.data ? (
         <Spinner />
@@ -498,7 +549,7 @@ function ImportCard({ onAdminLost }: { onAdminLost: () => void }) {
   const { busy, error, run } = useAction();
   const items: Any[] = data.data?.items ?? [];
   return (
-    <Card icon="download" title={t('codexAdmin.import')}>
+    <Card id="import" icon="download" title={t('codexAdmin.import')}>
       <ErrorAlert error={data.error ?? error} />
       <Unavailable data={data.data} />
       {!data.data ? (
@@ -553,7 +604,7 @@ function ConfigCard({ onAdminLost }: { onAdminLost: () => void }) {
   const [parseError, setParseError] = useState(false);
   const layers: Any[] = cfg.data?.layers ?? [];
   return (
-    <Card icon="file" title={t('codexAdmin.config')}>
+    <Card id="config" icon="file" title={t('codexAdmin.config')}>
       <ErrorAlert error={cfg.error ?? error} />
       {cfg.data ? (
         <>
@@ -609,6 +660,7 @@ function DiagnosticsCard({ onAdminLost }: { onAdminLost: () => void }) {
   const { busy, error, run } = useAction();
   return (
     <Card
+      id="diagnostics"
       icon="activity"
       title={t('codexAdmin.diagnostics')}
       actions={
@@ -647,31 +699,62 @@ function DiagnosticsCard({ onAdminLost }: { onAdminLost: () => void }) {
 }
 
 export function CodexTab({ onAdminLost }: { onAdminLost: () => void }) {
+  const { t } = useI18n();
   useEffect(() => {
-    const id = location.hash.slice(1);
-    if (id) setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
+    let timer: ReturnType<typeof setTimeout>;
+    const revealHash = () => {
+      clearTimeout(timer);
+      let id: string;
+      try {
+        id = decodeURIComponent(location.hash.slice(1));
+      } catch {
+        return;
+      }
+      const target = id ? document.getElementById(id) : null;
+      if (!target) return;
+      // Keep cards mounted inside native details so forms and action state survive folding.
+      const tools = target.closest<HTMLDetailsElement>('details.codex-more-tools');
+      if (tools) tools.open = true;
+      timer = setTimeout(() => target.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }), 150);
+    };
+    revealHash();
+    window.addEventListener('hashchange', revealHash);
+    window.addEventListener('popstate', revealHash);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('hashchange', revealHash);
+      window.removeEventListener('popstate', revealHash);
+    };
   }, []);
   return (
     <div className="codex-admin">
-      <div className="grid-2">
+      <div className="grid-2 codex-primary">
         <AccountCard onAdminLost={onAdminLost} />
         <DefaultsCard onAdminLost={onAdminLost} />
       </div>
-      <FeaturesCard onAdminLost={onAdminLost} />
-      <div className="grid-2">
+      <div className="codex-catalogs">
+        <FeaturesCard onAdminLost={onAdminLost} />
         <PluginsCard onAdminLost={onAdminLost} />
         <AppsCard onAdminLost={onAdminLost} />
       </div>
-      <div className="grid-2">
-        <SkillsCard onAdminLost={onAdminLost} />
-        <HooksCard onAdminLost={onAdminLost} />
-      </div>
-      <div className="grid-2">
-        <MemoriesCard onAdminLost={onAdminLost} />
-        <ImportCard onAdminLost={onAdminLost} />
-      </div>
-      <ConfigCard onAdminLost={onAdminLost} />
-      <DiagnosticsCard onAdminLost={onAdminLost} />
+      <details className="codex-more-tools">
+        <summary>
+          <span className="strong">{t('codexAdmin.moreTools' as MessageKey)}</span>
+          <span className="muted small-text codex-more-tools-hint">{t('codexAdmin.moreToolsHint' as MessageKey)}</span>
+        </summary>
+        <div className="codex-more-tools-content">
+          <div className="grid-2">
+            <SkillsCard onAdminLost={onAdminLost} />
+            <HooksCard onAdminLost={onAdminLost} />
+          </div>
+          <div className="grid-2">
+            <MemoriesCard onAdminLost={onAdminLost} />
+            <ImportCard onAdminLost={onAdminLost} />
+          </div>
+          <ConfigCard onAdminLost={onAdminLost} />
+          <DiagnosticsCard onAdminLost={onAdminLost} />
+        </div>
+      </details>
     </div>
   );
 }

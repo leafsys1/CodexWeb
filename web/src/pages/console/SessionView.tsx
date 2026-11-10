@@ -25,7 +25,8 @@ export function SessionView({
   onSessionUpdated,
   onSessionCreated,
   onDeleted,
-  onOpenSidebar,
+  onToggleSidebar,
+  sidebarExpanded,
   onImport,
 }: {
   session: SessionInfo;
@@ -34,7 +35,8 @@ export function SessionView({
   onSessionUpdated: (s: SessionInfo) => void;
   onSessionCreated: (s: SessionInfo) => void;
   onDeleted: () => void;
-  onOpenSidebar: () => void;
+  onToggleSidebar: () => void;
+  sidebarExpanded: boolean;
   onImport: () => void;
 }) {
   const { t } = useI18n();
@@ -282,8 +284,8 @@ export function SessionView({
     <>
       <div className="main">
         <div className="session-head">
-          <button type="button" className="btn ghost icon small only-mobile" onClick={onOpenSidebar} aria-label={t('sessions.title')}>
-            <Icon name="menu" />
+          <button id="session-sidebar-toggle" type="button" className="btn ghost icon small" onClick={onToggleSidebar} aria-label={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} title={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} aria-controls="session-sidebar" aria-expanded={sidebarExpanded}>
+            <Icon name="panelLeft" />
           </button>
           <div className="titles">
             <h2 title={session.title}>{session.title || t('sessions.untitled')}</h2>

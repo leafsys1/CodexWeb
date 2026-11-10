@@ -2445,3 +2445,12 @@ details.advanced summary {
     display: none;
   }
 }
+
+/* Session navigation: desktop preference is independent from the mobile drawer. */
+.sidebar-actions { display: flex; align-items: center; gap: 8px; }
+.sidebar-actions > .primary { flex: 1; min-width: 0; }
+#session-sidebar-toggle { flex-shrink: 0; margin-right: 6px; }
+@media (min-width: 861px) {
+  .console.sidebar-collapsed { grid-template-columns: 0 minmax(0, 1fr) auto; }
+  .console.sidebar-collapsed > .sidebar { visibility: hidden; overflow: hidden; border-right: 0; }
+}

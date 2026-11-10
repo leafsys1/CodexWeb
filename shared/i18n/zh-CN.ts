@@ -120,7 +120,7 @@ export const zhCN: Record<MessageKey, string> = {
   'security.limit_reset_used': '已使用用量限制重置',
 
   'error.network': '无法连接到控制台，请检查网络。',
-  'app.name': 'Codex 控制台',
+  'app.name': 'CodexWeb',
   'app.tagline': '你的私人 Codex 远程控制台',
   'common.loading': '加载中…',
   'common.cancel': '取消',
@@ -154,7 +154,7 @@ export const zhCN: Record<MessageKey, string> = {
   'lang.en': 'English',
   'lang.zh-CN': '简体中文',
 
-  'nav.console': '控制台',
+  'nav.console': '会话',
   'nav.admin': '管理后台',
   'nav.signOut': '退出登录',
   'nav.menu': '菜单',
@@ -209,6 +209,15 @@ export const zhCN: Record<MessageKey, string> = {
   'codex.networkOff': '关闭',
   'codex.approvals': '审批策略：{policy}',
 
+  'sessions.hideSidebar': '收起会话列表',
+  'sessions.showSidebar': '展开会话列表',
+  'codexAdmin.searchFeatures': '搜索功能…',
+  'codexAdmin.searchPlugins': '搜索插件…',
+  'codexAdmin.searchApps': '搜索应用…',
+  'codexAdmin.noMatches': '没有匹配的内容。',
+  'codexAdmin.catalogCount': '{shown} / {total}',
+  'codexAdmin.moreTools': '其他工具与诊断',
+  'codexAdmin.moreToolsHint': '技能、钩子、记忆、导入和高级配置，按需展开查看。',
   'sessions.title': '会话',
   'sessions.new': '新建会话',
   'sessions.search': '搜索会话',

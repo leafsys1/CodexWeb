@@ -134,7 +134,7 @@ export const en = {
   ...securityKinds,
 
   'error.network': 'Cannot reach the console. Check your connection.',
-  'app.name': 'Codex Console',
+  'app.name': 'CodexWeb',
   'app.tagline': 'Your private remote console for Codex',
   'common.loading': 'Loading…',
   'common.cancel': 'Cancel',
@@ -168,7 +168,7 @@ export const en = {
   'lang.en': 'English',
   'lang.zh-CN': '简体中文',
 
-  'nav.console': 'Console',
+  'nav.console': 'Sessions',
   'nav.admin': 'Admin',
   'nav.signOut': 'Sign out',
   'nav.menu': 'Menu',
@@ -223,6 +223,15 @@ export const en = {
   'codex.networkOff': 'off',
   'codex.approvals': 'Approvals: {policy}',
 
+  'sessions.hideSidebar': 'Hide session list',
+  'sessions.showSidebar': 'Show session list',
+  'codexAdmin.searchFeatures': 'Search features…',
+  'codexAdmin.searchPlugins': 'Search plugins…',
+  'codexAdmin.searchApps': 'Search apps…',
+  'codexAdmin.noMatches': 'No matching items.',
+  'codexAdmin.catalogCount': '{shown} / {total}',
+  'codexAdmin.moreTools': 'Other tools and diagnostics',
+  'codexAdmin.moreToolsHint': 'Skills, hooks, memory, imports and advanced configuration; expand when needed.',
   'sessions.title': 'Sessions',
   'sessions.new': 'New session',
   'sessions.search': 'Search sessions',

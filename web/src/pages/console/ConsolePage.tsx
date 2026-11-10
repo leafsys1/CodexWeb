@@ -23,6 +23,32 @@ export function ConsolePage() {
   const [error, setError] = useState<unknown>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try { return localStorage.getItem('codexweb.sidebar.collapsed') === 'true'; } catch { return false; }
+  });
+  const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 860px)').matches);
+  const sidebarExpanded = isMobile ? sidebarOpen : !sidebarCollapsed;
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 860px)');
+    const change = () => { setIsMobile(media.matches); setSidebarOpen(false); };
+    media.addEventListener('change', change);
+    return () => media.removeEventListener('change', change);
+  }, []);
+  useEffect(() => {
+    try { localStorage.setItem('codexweb.sidebar.collapsed', String(sidebarCollapsed)); } catch { /* storage may be unavailable */ }
+  }, [sidebarCollapsed]);
+  const toggleSidebar = () => isMobile ? setSidebarOpen((open) => !open) : setSidebarCollapsed((collapsed) => !collapsed);
+  const closeSidebar = () => {
+    if (isMobile) setSidebarOpen(false); else setSidebarCollapsed(true);
+    requestAnimationFrame(() => document.getElementById('session-sidebar-toggle')?.focus({ preventScroll: true }));
+  };
+  useEffect(() => {
+    if (!isMobile || !sidebarOpen) return;
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') closeSidebar(); };
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [isMobile, sidebarOpen]);
+
   const [dialog, setDialog] = useState<'new' | 'import' | null>(null);
   const [selected, setSelected] = useState<SessionInfo | null>(null);
   const [waiting, setWaiting] = useState<Array<{ sessionId: string; count: number }>>([]);
@@ -116,14 +142,19 @@ export function ConsolePage() {
   const titleOf = (id: string) => sessions?.find((s) => s.id === id)?.title || t('sessions.untitled');
 
   return (
-    <div className="console">
-      {sidebarOpen ? <div className="scrim only-mobile" onClick={() => setSidebarOpen(false)} /> : null}
-      <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`} aria-label={t('sessions.title')}>
+    <div className={`console ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+      {sidebarOpen ? <div className="scrim only-mobile" onClick={closeSidebar} /> : null}
+      <aside id="session-sidebar" className={`sidebar ${sidebarOpen ? 'open' : ''}`} aria-label={t('sessions.title')} aria-hidden={!sidebarExpanded} inert={!sidebarExpanded}>
         <div className="sidebar-head">
-          <button type="button" className="btn primary" onClick={() => setDialog('new')}>
-            <Icon name="plus" size={16} />
-            {t('sessions.new')}
-          </button>
+          <div className="sidebar-actions">
+            <button type="button" className="btn primary" onClick={() => setDialog('new')}>
+              <Icon name="plus" size={16} />
+              {t('sessions.new')}
+            </button>
+            <button type="button" className="btn ghost icon" onClick={closeSidebar} aria-label={t('sessions.hideSidebar')} title={t('sessions.hideSidebar')} aria-controls="session-sidebar">
+              <Icon name="panelLeft" size={18} />
+            </button>
+          </div>
           <div className="search">
             <Icon name="search" size={16} />
             <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('sessions.search')} aria-label={t('sessions.search')} />
@@ -212,14 +243,15 @@ export function ConsolePage() {
             navigate('/', true);
             void load();
           }}
-          onOpenSidebar={() => setSidebarOpen(true)}
+          onToggleSidebar={toggleSidebar}
+          sidebarExpanded={sidebarExpanded}
           onImport={() => (canImport ? setDialog('import') : undefined)}
         />
       ) : (
         <div className="main">
-          <div className="session-head only-mobile">
-            <button type="button" className="btn ghost icon small" onClick={() => setSidebarOpen(true)} aria-label={t('sessions.title')}>
-              <Icon name="menu" />
+          <div className="session-head">
+            <button id="session-sidebar-toggle" type="button" className="btn ghost icon small" onClick={toggleSidebar} aria-label={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} title={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} aria-controls="session-sidebar" aria-expanded={sidebarExpanded}>
+              <Icon name="panelLeft" />
             </button>
             <h2>{t('sessions.title')}</h2>
           </div>

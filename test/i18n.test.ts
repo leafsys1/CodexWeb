@@ -10,6 +10,7 @@ const placeholders = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1
 
 // Strings that are legitimately identical in both languages.
 const SAME_IN_BOTH = new Set([
+  'app.name', // CodexWeb is the same brand in both languages.
   'codex.status',
   'lang.en',
   'lang.zh-CN',
@@ -25,6 +26,13 @@ const SAME_IN_BOTH = new Set([
 ]);
 
 describe('translations', () => {
+  it('uses the CodexWeb brand and session navigation in both languages', () => {
+    expect(en['app.name']).toBe('CodexWeb');
+    expect(zhCN['app.name']).toBe('CodexWeb');
+    expect(en['nav.console']).toBe('Sessions');
+    expect(zhCN['nav.console']).toBe('会话');
+  });
+
   it('has a Chinese string for every English key and nothing extra', () => {
     expect(Object.keys(zhCN).sort()).toEqual(Object.keys(en).sort());
   });
