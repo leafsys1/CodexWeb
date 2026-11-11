@@ -155,7 +155,7 @@ export function ConsolePage() {
               <Icon name="plus" size={16} />
               {t('sessions.new')}
             </button>
-            <button type="button" className="btn ghost icon" onClick={closeSidebar} aria-label={t('sessions.hideSidebar')} title={t('sessions.hideSidebar')} aria-controls="session-sidebar">
+            <button type="button" className="btn ghost icon only-mobile" onClick={closeSidebar} aria-label={t('sessions.hideSidebar')} title={t('sessions.hideSidebar')} aria-controls="session-sidebar">
               <Icon name="panelLeft" size={18} />
             </button>
           </div>
