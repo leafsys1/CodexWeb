@@ -40,7 +40,7 @@ export function OverviewTab({ onAdminLost }: { onAdminLost: () => void }) {
   const extraLimits = Object.entries(codex.rateLimitsByLimitId).filter(([id]) => id !== codex.rateLimits?.limitId);
 
   return (
-    <div style={{ opacity: loading ? 0.85 : 1 }}>
+    <div className="overview-page" style={{ opacity: loading ? 0.85 : 1 }}>
       <div className="toolbar">
         <button
           type="button"
@@ -142,7 +142,29 @@ export function OverviewTab({ onAdminLost }: { onAdminLost: () => void }) {
         </section>
       </div>
 
-      <section className="card" style={{ marginTop: 16 }}>
+      <div className="kpis">
+        <Kpi label={t('overview.requests24h')} value={fmtCompact(lang, totals.requests24h)} />
+        <Kpi label={t('overview.requests7d')} value={fmtCompact(lang, totals.requests7d)} />
+        <Kpi label={t('overview.tokens24h')} value={`${fmtCompact(lang, totals.tokens24h.input)} / ${fmtCompact(lang, totals.tokens24h.output)}`} />
+        <Kpi label={t('overview.tokens7d')} value={`${fmtCompact(lang, totals.tokens7d.input)} / ${fmtCompact(lang, totals.tokens7d.output)}`} />
+        <Kpi label={t('overview.failed7d')} value={fmtCompact(lang, totals.failed7d)} />
+        <Kpi label={t('overview.transfer7d')} value={`${fmtBytes(t, totals.uploadBytes7d)} / ${fmtBytes(t, totals.downloadBytes7d)}`} />
+        <Kpi label={t('overview.activeSignIns')} value={String(totals.activeSignIns)} />
+        <Kpi label={t('overview.securityEvents')} value={String(totals.securityEvents24h)} />
+      </div>
+
+      <div className="grid-2">
+        <section className="card">
+          <h2 className="section-title">{t('overview.daily')}</h2>
+          <DailyColumns data={data.daily} />
+        </section>
+        <section className="card">
+          <h2 className="section-title">{t('overview.limitHistory')}</h2>
+          <LimitLines points={data.limitHistory} />
+        </section>
+      </div>
+
+      <section id="overview-public-api" className="card" style={{ marginTop: 16 }}>
         <h2 className="section-title">
           <Icon name="globe" /> {t('keys.publicApi')}
           <span className={`badge ${publicApi.enabled ? 'good' : ''}`}>{publicApi.enabled ? t('keys.apiOn') : t('keys.apiOff')}</span>
@@ -166,28 +188,6 @@ export function OverviewTab({ onAdminLost }: { onAdminLost: () => void }) {
         </dl>
         {!publicApi.enabled ? <p className="muted" style={{ marginBottom: 0 }}>{t('keys.apiOffHint')}</p> : null}
       </section>
-
-      <div className="kpis">
-        <Kpi label={t('overview.requests24h')} value={fmtCompact(lang, totals.requests24h)} />
-        <Kpi label={t('overview.requests7d')} value={fmtCompact(lang, totals.requests7d)} />
-        <Kpi label={t('overview.tokens24h')} value={`${fmtCompact(lang, totals.tokens24h.input)} / ${fmtCompact(lang, totals.tokens24h.output)}`} />
-        <Kpi label={t('overview.tokens7d')} value={`${fmtCompact(lang, totals.tokens7d.input)} / ${fmtCompact(lang, totals.tokens7d.output)}`} />
-        <Kpi label={t('overview.failed7d')} value={fmtCompact(lang, totals.failed7d)} />
-        <Kpi label={t('overview.transfer7d')} value={`${fmtBytes(t, totals.uploadBytes7d)} / ${fmtBytes(t, totals.downloadBytes7d)}`} />
-        <Kpi label={t('overview.activeSignIns')} value={String(totals.activeSignIns)} />
-        <Kpi label={t('overview.securityEvents')} value={String(totals.securityEvents24h)} />
-      </div>
-
-      <div className="grid-2">
-        <section className="card">
-          <h2 className="section-title">{t('overview.daily')}</h2>
-          <DailyColumns data={data.daily} />
-        </section>
-        <section className="card">
-          <h2 className="section-title">{t('overview.limitHistory')}</h2>
-          <LimitLines points={data.limitHistory} />
-        </section>
-      </div>
     </div>
   );
 }

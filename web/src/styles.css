@@ -1275,6 +1275,12 @@ dialog::backdrop {
   font-weight: 600;
   margin-top: 2px;
 }
+.overview-page .kpi .k-value {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
 .section-title {
   font-size: 15px;
   margin: 0 0 10px;
