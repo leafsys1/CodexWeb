@@ -15,11 +15,8 @@ export function getTheme(): Theme {
 export function applyTheme(theme: Theme = getTheme()): void {
   if (theme === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
-  const dark = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-  const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-  if (icon) icon.href = dark ? '/codexweb-favicon-dark-32.png' : '/codexweb-favicon-32.png';
-  const touch = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
-  if (touch) touch.href = dark ? '/codexweb-touch-icon-dark.png' : '/codexweb-touch-icon.png';
+  // Browser tabs can remain light when the web page is dark (and vice versa).
+  // Keep the fixed, high-contrast favicon independent of the page theme.
 }
 
 export function setTheme(theme: Theme): void {
@@ -30,11 +27,4 @@ export function setTheme(theme: Theme): void {
     // storage unavailable
   }
   applyTheme(theme);
-}
-
-// Keep tab/home-screen icons in sync when the OS theme changes in system mode.
-if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-    if (getTheme() === 'system') applyTheme('system');
-  });
 }
