@@ -783,7 +783,7 @@ export const zhCN: Record<MessageKey, string> = {
   'keys.usage.daily': '每日提示数',
   'keys.usage.recent': '最近的提示',
 
-  'adminTab.codex': 'Codex',
+  'adminTab.codex': '订阅配置',
   'common.on': '开',
   'common.off': '关',
   'theme.label': '主题',

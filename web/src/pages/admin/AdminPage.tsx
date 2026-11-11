@@ -13,7 +13,7 @@ import { SecurityTab, TransfersTab } from './LogTabs';
 import { McpTab } from './McpTab';
 import { SettingsTab } from './SettingsTab';
 
-const TABS = ['overview', 'codex', 'requests', 'keys', 'mcp', 'files', 'security', 'settings'] as const;
+const TABS = ['overview', 'codex', 'mcp', 'keys', 'files', 'requests', 'security', 'settings'] as const;
 type Tab = (typeof TABS)[number];
 
 /** Keys never open the admin area: it needs the owner password and an authenticator code. */

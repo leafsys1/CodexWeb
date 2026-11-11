@@ -797,7 +797,7 @@ export const en = {
   'keys.usage.daily': 'Prompts per day',
   'keys.usage.recent': 'Recent prompts',
 
-  'adminTab.codex': 'Codex',
+  'adminTab.codex': 'Subscription settings',
   'common.on': 'On',
   'common.off': 'Off',
   'theme.label': 'Theme',
