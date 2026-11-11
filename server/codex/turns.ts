@@ -29,7 +29,7 @@ import type { RequestLog } from '../services/requests.js';
 import type { SessionRow, SessionStore } from '../services/sessions.js';
 import type { Workspace } from '../services/workspace.js';
 import type { BridgeLogger, CodexBridge } from './bridge.js';
-import type { RpcId } from './rpc.js';
+import { RpcError, type RpcId } from './rpc.js';
 
 const MAX_LIVE_OUTPUT = 256 * 1024;
 // Streamed reply/reasoning text kept in memory; the completed item still carries the full text.
@@ -593,7 +593,9 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     if (!t || t.finished) return null;
     if (typeof turnId === 'string') {
       if (t.turnId && t.turnId !== turnId) return null;
-      if (!t.turnId) this.setTurnId(t, turnId);
+      // Usage and other notifications may still refer to the previous turn.
+      // Only turn/started or the start response may establish ownership.
+      if (!t.turnId) return null;
     }
     return t;
   }
@@ -605,9 +607,12 @@ export class TurnManager extends EventEmitter<TurnEvents> {
 
   private onNotification(method: string, p: any): void {
     switch (method) {
-      case 'turn/started':
+      case 'turn/started': {
+        const pending = this.byThread.get(p?.threadId);
+        if (pending && !pending.finished && !pending.turnId && typeof p?.turn?.id === 'string') this.setTurnId(pending, p.turn.id);
         if (!this.turnFor(p?.threadId, p?.turn?.id)) this.adoptTurn(p?.threadId, p?.turn?.id);
         return;
+      }
       case 'item/started': {
         const t = this.turnFor(p?.threadId, p?.turnId);
         if (!t || !p?.item?.id) return;
@@ -896,8 +901,24 @@ export class TurnManager extends EventEmitter<TurnEvents> {
   private async stopTurn(t: ActiveTurn): Promise<void> {
     const turnId = t.turnId ?? (await this.waitTurnId(t));
     if (!turnId || !t.threadId || t.finished) throw new ApiError(404, 'no_active_turn');
-    await this.deps.bridge.request('turn/interrupt', { threadId: t.threadId, turnId });
+    try {
+      await this.deps.bridge.request('turn/interrupt', { threadId: t.threadId, turnId });
+    } catch (err) {
+      if (!(err instanceof RpcError) || err.code !== -32600 || err.message !== 'no active turn to interrupt') {
+        throw new ApiError(502, 'codex_error', (err as Error).message);
+      }
+      // Codex is already idle. Release the stale binding and recover any completed
+      // turns whose notifications were missed, including their assistant replies.
+      await this.finish(t, null, { status: 'interrupted', error: 'Codex reports no active turn to interrupt' });
+      await this.syncHistory(t.session).catch((error) => {
+        this.deps.logger.warn({ err: (error as Error).message, session: t.session.id }, 'Could not recover completed Codex history after Stop');
+      });
+      this.emitTranscriptChanged(t.session.id);
+      return;
+    }
+    if (t.finished) return;
     // If Codex never confirms, close the turn ourselves.
+    if (t.interruptTimer) clearTimeout(t.interruptTimer);
     t.interruptTimer = setTimeout(() => void this.finish(t, null, { status: 'interrupted', error: 'interrupt not confirmed' }), 20_000);
     t.interruptTimer.unref();
   }
