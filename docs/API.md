@@ -84,9 +84,9 @@ Limits:
 ## Quick start
 
 ```bash
-export CODEX_CONSOLE_KEY='cck_…'          # from Admin → Keys
+export CODEXWEB_KEY='cck_…'          # from Admin → Keys
 BASE=https://console.example.com/v1       # your server; http://127.0.0.1:8788/v1 on the host itself
-AUTH="Authorization: Bearer $CODEX_CONSOLE_KEY"
+AUTH="Authorization: Bearer $CODEXWEB_KEY"
 
 curl -s "$BASE/me" -H "$AUTH"
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Codex Console server installer: installs or updates the console on this server.
+# CodexWeb server installer: installs or updates the console on this server.
 # The deploy program (deployer/) or deploy/deploy.sh copies the app here and runs this as root
 # over SSH. Re-running it is safe: the database, workspace, Codex sign-in and secrets stay where they are.
 #
@@ -31,7 +31,7 @@ CADDYFILE=/etc/caddy/Caddyfile
 SITE_FILE=/etc/caddy/codex-console.caddy
 SSHD_DROPIN=/etc/ssh/sshd_config.d/10-codex-console.conf
 APPARMOR_PROFILE=/etc/apparmor.d/codex-console-codex
-MARK='# Managed by the Codex Console installer: re-running it rewrites this file.'
+MARK='# Managed by the CodexWeb installer: re-running it rewrites this file.'
 
 SRC='' DOMAIN='' IP='' EMAIL='' SSH_PORT='' NEW_KEY='' UI_LANG=''
 CHECK=0 HARDEN_SSH=0 KEY_LOGIN_OK=0 FIREWALL=1
@@ -187,7 +187,7 @@ ok "Caddy $CADDY_VERSION" "Caddy $CADDY_VERSION"
 
 # ---- the app --------------------------------------------------------------
 
-step 'Installing Codex Console' '安装 Codex Console'
+step 'Installing CodexWeb' '安装 CodexWeb'
 getent group "$SHARED_GROUP" >/dev/null || groupadd --system "$SHARED_GROUP"
 id -u "$APP_USER" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE" --shell /usr/sbin/nologin "$APP_USER"
 id -u "$AGENT_USER" >/dev/null 2>&1 || useradd --system --gid "$SHARED_GROUP" --home-dir "$STATE/agent" --shell /usr/sbin/nologin "$AGENT_USER"
@@ -264,15 +264,15 @@ EOF
 chmod 0644 "$ETC/agent.env"
 write_env "$SITE"
 if [ ! -f "$ETC/local.env" ]; then
-  printf '%s\n' '# Your own Codex Console settings (see .env.example in the app). The installer never changes this file.' >"$ETC/local.env"
+  printf '%s\n' '# Your own CodexWeb settings (see .env.example in the app). The installer never changes this file.' >"$ETC/local.env"
   chgrp "$APP_USER" "$ETC/local.env" && chmod 0640 "$ETC/local.env"
 fi
 
 cat >/usr/local/bin/codex-console <<EOF
 #!/usr/bin/env bash
-# Manage Codex Console on this server (run with sudo):
-#   codex-console setup [--new-key NAME | --list-keys | --revoke-key ID | --sign-out-all | --reset-password | --reset-totp]
-#   codex-console status | logs | restart | confirm
+# Manage CodexWeb on this server (run with sudo):
+#   codexweb setup [--new-key NAME | --list-keys | --revoke-key ID | --sign-out-all | --reset-password | --reset-totp]
+#   codexweb status | logs | restart | confirm
 set -euo pipefail
 [ "\$(id -u)" = 0 ] || { echo "Run with sudo: sudo codex-console \$*" >&2; exit 1; }
 cmd=\${1:-help}
@@ -293,11 +293,13 @@ case "\$cmd" in
 esac
 EOF
 chmod 0755 /usr/local/bin/codex-console
+# Canonical product command; the historical executable remains for existing automation.
+ln -sfn /usr/local/bin/codex-console /usr/local/bin/codexweb
 
 cat >/etc/systemd/system/codex-console-codex.service <<EOF
 $MARK
 [Unit]
-Description=Codex for Codex Console (runs Codex as its own user)
+Description=Codex for CodexWeb (runs Codex as its own user)
 After=network-online.target
 Wants=network-online.target
 
@@ -338,7 +340,7 @@ EOF
 cat >/etc/systemd/system/codex-console.service <<EOF
 $MARK
 [Unit]
-Description=Codex Console
+Description=CodexWeb
 After=network-online.target codex-console-codex.service
 Wants=network-online.target codex-console-codex.service
 # Same /tmp as Codex, so the console can show images Codex saved there.
@@ -629,7 +631,7 @@ SETUP_URL=''
 /usr/local/bin/codex-console setup --is-set-up || SETUP_URL=$(/usr/local/bin/codex-console setup --setup-link)
 trap - ERR
 
-printf '\n%s%s%s\n' "$B" "$(t 'Codex Console is ready' 'Codex Console 已就绪')" "$N"
+printf '\n%s%s%s\n' "$B" "$(t 'CodexWeb is ready' 'CodexWeb 已就绪')" "$N"
 printf '  %s  %shttps://%s%s\n' "$(t 'Open:' '打开：')" "$G" "$SITE" "$N"
 if [ -n "$SETUP_URL" ]; then
   info '1. Finish setup in your browser: admin password, authenticator and your first key. Link (works once):' '1. 在浏览器中完成设置：管理员密码、验证器和你的第一把密钥。链接（只能用一次）：'
@@ -643,5 +645,5 @@ info 'More devices: Admin → Keys → New key.   Logs: sudo codex-console logs'
 printf 'CODEX_CONSOLE_URL=https://%s\n' "$SITE"
 [ -z "$SETUP_URL" ] || printf 'CODEX_CONSOLE_SETUP_URL=%s\n' "$SETUP_URL"
 if [ "$GUARDED" = 1 ]; then
-  warn "Safety timer: the firewall and SSH changes undo themselves in $GUARD_MINUTES minutes unless a new SSH login confirms them (deploy.sh does this; by hand: sudo codex-console confirm)." "安全计时器：除非有新的 SSH 登录确认（deploy.sh 会自动完成；手动：sudo codex-console confirm），防火墙和 SSH 的修改会在 $GUARD_MINUTES 分钟后自动撤销。"
+  warn "Safety timer: the firewall and SSH changes undo themselves in $GUARD_MINUTES minutes unless a new SSH login confirms them (deploy.sh does this; by hand: sudo codexweb confirm)." "安全计时器：除非有新的 SSH 登录确认（deploy.sh 会自动完成；手动：sudo codexweb confirm），防火墙和 SSH 的修改会在 $GUARD_MINUTES 分钟后自动撤销。"
 fi

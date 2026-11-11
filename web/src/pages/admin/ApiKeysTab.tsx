@@ -370,10 +370,10 @@ function SecretDialog({ secret, onClose }: { secret: ApiKeySecret; onClose: () =
   const forConsole = secret.key.consoleAccess !== 'none';
   const forApi = secret.key.scopes.length > 0;
   const base = `${secret.baseUrl}/v1`;
-  const auth = '-H "Authorization: Bearer $CODEX_CONSOLE_KEY"';
+  const auth = '-H "Authorization: Bearer $CODEXWEB_KEY"';
   const json = "-H 'Content-Type: application/json'";
   const example = [
-    `export CODEX_CONSOLE_KEY='${secret.secret}'`,
+    `export CODEXWEB_KEY='${secret.secret}'`,
     `curl -s ${base}/me ${auth}`,
     `SID=$(curl -s -X POST ${base}/sessions ${auth} ${json} -d '{"title":"test"}' | jq -r .session.id)`,
     `curl -s -X POST ${base}/sessions/$SID/turns ${auth} ${json} -d '{"text":"Hello","wait":true}'`,

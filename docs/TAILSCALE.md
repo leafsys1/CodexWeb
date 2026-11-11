@@ -2,12 +2,12 @@
 
 [中文版](TAILSCALE.zh-CN.md)
 
-No server and no domain: Codex Console runs on your own computer (Windows, macOS or Linux), and [Tailscale](https://tailscale.com) gives it a fixed https address, `https://<computer>.<tailnet>.ts.net`. The address stays the same as long as the computer keeps its name in Tailscale.
+No server and no domain: CodexWeb runs on your own computer (Windows, macOS or Linux), and [Tailscale](https://tailscale.com) gives it a fixed https address, `https://<computer>.<tailnet>.ts.net`. The address stays the same as long as the computer keeps its name in Tailscale.
 
 | Mode | Who can open the address | Start with |
 | --- | --- | --- |
-| **Funnel** (default) | Any browser on the internet | `Start Codex Console.cmd`, or `npm run tailscale` |
-| **Tailnet only** | Only devices signed in to your Tailscale account | `Start Codex Console (tailnet only).cmd`, or `npm run tailscale -- --tailnet-only` |
+| **Funnel** (default) | Any browser on the internet | `Start CodexWeb.cmd`, or `npm run tailscale` |
+| **Tailnet only** | Only devices signed in to your Tailscale account | `Start CodexWeb (tailnet only).cmd`, or `npm run tailscale -- --tailnet-only` |
 
 Either way, a browser still needs one of your API keys, and the admin area your password and an authenticator code.
 
@@ -19,8 +19,8 @@ Either way, a browser still needs one of your API keys, and the admin area your 
 
 ## Windows
 
-1. Unzip `codex-console-windows-x64.zip` from the project's Releases page (right-click → **Extract All**). It contains Node.js, the console with Codex for Windows, and two launchers.
-2. Double-click **Start Codex Console.cmd**. If "Windows protected your PC" appears, choose **More info → Run anyway** (the launcher is not signed).
+1. Unzip `codexweb-windows-x64.zip` from the project's Releases page (right-click → **Extract All**). It contains Node.js, the console with Codex for Windows, and two launchers.
+2. Double-click **Start CodexWeb.cmd**. If "Windows protected your PC" appears, choose **More info → Run anyway** (the launcher is not signed).
 3. The window shows the address and, the first time, opens the setup page: choose an admin password, scan the QR code with your authenticator app, and save your first key. Then **Admin → Codex → sign in with ChatGPT**.
 4. Keep the window open while you use the console; close it to stop.
 
@@ -28,16 +28,16 @@ Your data stays in `%USERPROFILE%\.codexconsole`, Codex's files in `%USERPROFILE
 
 ## macOS
 
-1. Download `codex-console-macos-arm64.zip` (Apple silicon) or `codex-console-macos-x64.zip` (Intel) and double-click it to unpack. It contains Node.js, the console with Codex for macOS, and two launchers.
-2. Double-click **Start Codex Console.command**; it runs in a Terminal window. The first time, macOS can't verify it: **System Settings → Privacy & Security → Open Anyway** (macOS 14 and earlier: Control-click → **Open**). The launcher clears the download quarantine for its own folder only, so Codex and its helpers aren't blocked one by one.
-3. As on Windows, the window shows the address and, the first time, opens the setup page. **Start Codex Console (tailnet only).command** keeps it private.
+1. Download `codexweb-macos-arm64.zip` (Apple silicon) or `codexweb-macos-x64.zip` (Intel) and double-click it to unpack. It contains Node.js, the console with Codex for macOS, and two launchers.
+2. Double-click **Start CodexWeb.command**; it runs in a Terminal window. The first time, macOS can't verify it: **System Settings → Privacy & Security → Open Anyway** (macOS 14 and earlier: Control-click → **Open**). The launcher clears the download quarantine for its own folder only, so Codex and its helpers aren't blocked one by one.
+3. As on Windows, the window shows the address and, the first time, opens the setup page. **Start CodexWeb (tailnet only).command** keeps it private.
 
 Your data stays in `~/.codexconsole`, Codex's files in `~/codex-workspace`, Codex's sign-in in `~/.codex`.
 
 ## Linux
 
 ```bash
-tar -xzf codex-console-linux-x64.tar.gz   # or codex-console-linux-arm64.tar.gz
+tar -xzf codexweb-linux-x64.tar.gz   # or codexweb-linux-arm64.tar.gz
 cd codex-console
 ./start.sh                                 # public through Funnel
 ./start.sh --tailnet-only                  # only your Tailscale devices

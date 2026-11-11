@@ -1,6 +1,6 @@
 # 本地修复与维护说明
 
-本仓保留原项目的完整历史与 MIT 许可。当前维护版本基于上游 `2328312928-commits/CodexConsole` 的 `c9f62046873ab2022553c9ce196efa0fa4079a28`。
+本项目的品牌与维护入口统一为 CodexWeb，源代码历史继续保留。必要的授权与来源说明见 [NOTICE](../NOTICE)，既有运行标识见 [兼容说明](COMPATIBILITY.md)。
 
 ## 本地修复
 
@@ -11,7 +11,7 @@
 
 ## 安装与验证
 
-要求 Node.js >=22.13；CodexConsole 使用项目锁定的本地 Codex，不要求升级全局 CLI。
+要求 Node.js >=22.13；CodexWeb 使用项目锁定的本地 Codex，不要求升级全局 CLI。
 
 ```bash
 npm ci --include=dev

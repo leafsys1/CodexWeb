@@ -54,7 +54,7 @@ export async function startConsole(config: AppConfig, opts: { logLevel?: string 
       sandbox: config.codex.sandbox,
       approvalPolicy: config.codex.approvalPolicy,
     },
-    'Codex Console listening',
+    'CodexWeb listening',
   );
 
   return {

@@ -1,8 +1,8 @@
 {
-  "name": "codex-console-deploy",
+  "name": "codexweb-deploy",
   "private": true,
   "version": "0.1.0",
-  "description": "Deploys Codex Console to your own server from a page in your browser, without a terminal.",
+  "description": "Deploys CodexWeb to your own server from a page in your browser, without a terminal.",
   "license": "MIT",
   "type": "module",
   "scripts": {

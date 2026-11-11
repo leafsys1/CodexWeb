@@ -2,7 +2,7 @@ import { detectLang, translate, type Lang, type MessageKey, type Vars } from '..
 import { loadDotEnv } from '../config.js';
 import { openInBrowser, startWithTailscale, TailscaleModeError } from '../tailscale.js';
 
-// `npm run tailscale` (or "Start Codex Console" on Windows): the console on this computer, with a fixed
+// `npm run tailscale` (or "Start CodexWeb" on Windows): the console on this computer, with a fixed
 // https address from Tailscale. Public through Funnel; --tailnet-only keeps it to your own devices.
 //   --tailnet-only   only your Tailscale devices can open it (Serve instead of Funnel)
 //   --no-open        do not open the setup page in this computer's browser

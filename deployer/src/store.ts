@@ -24,10 +24,22 @@ interface State {
 }
 
 export function configDir(): string {
+  if (process.env.CODEXWEB_DEPLOY_HOME) return process.env.CODEXWEB_DEPLOY_HOME;
+  // Historical locations are compatibility identifiers, not product branding.
   if (process.env.CODEX_CONSOLE_DEPLOY_HOME) return process.env.CODEX_CONSOLE_DEPLOY_HOME;
-  if (process.platform === 'win32') return path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'CodexConsoleDeploy');
-  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support', 'CodexConsoleDeploy');
-  return path.join(process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), '.config'), 'codex-console-deploy');
+  let current: string;
+  let legacy: string;
+  if (process.platform === 'win32') {
+    const base = process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming');
+    current = path.join(base, 'CodexWebDeploy'); legacy = path.join(base, 'CodexConsoleDeploy');
+  } else if (process.platform === 'darwin') {
+    const base = path.join(os.homedir(), 'Library', 'Application Support');
+    current = path.join(base, 'CodexWebDeploy'); legacy = path.join(base, 'CodexConsoleDeploy');
+  } else {
+    const base = process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), '.config');
+    current = path.join(base, 'codexweb-deploy'); legacy = path.join(base, 'codex-console-deploy');
+  }
+  return !fs.existsSync(path.join(current, 'state.json')) && fs.existsSync(path.join(legacy, 'state.json')) ? legacy : current;
 }
 
 export class Store implements KnownHosts {

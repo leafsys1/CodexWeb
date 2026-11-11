@@ -79,7 +79,7 @@ export function verifyTotp(secretB32: string, code: string, nowMs: number, lastU
   return matched;
 }
 
-export function otpauthUri(secretB32: string, label = 'owner', issuer = 'Codex Console'): string {
+export function otpauthUri(secretB32: string, label = 'owner', issuer = 'CodexWeb'): string {
   const i = encodeURIComponent(issuer);
   return `otpauth://totp/${i}:${encodeURIComponent(label)}?secret=${secretB32}&issuer=${i}&algorithm=SHA1&digits=${TOTP_DIGITS}&period=${TOTP_PERIOD_SEC}`;
 }

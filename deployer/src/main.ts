@@ -7,8 +7,8 @@ import page from './page.html';
 import { startServer, type RunningServer } from './server.js';
 import { Store } from './store.js';
 
-const USAGE = `Codex Console Deploy ${__DEPLOYER_VERSION__}
-Opens a page in your browser that deploys Codex Console to your own server.
+const USAGE = `CodexWeb Deploy ${__DEPLOYER_VERSION__}
+Opens a page in your browser that deploys CodexWeb to your own server.
 
   --no-open    print the link instead of opening the browser
   --port N     use this local port (default: any free one)
@@ -71,7 +71,7 @@ async function main(): Promise<void> {
 
   process.stdout.write(
     [
-      `Codex Console Deploy ${__DEPLOYER_VERSION__}`,
+      `CodexWeb Deploy ${__DEPLOYER_VERSION__}`,
       '',
       'Your browser opens by itself. If it does not, open this link:',
       '浏览器会自动打开。如果没有打开，请打开这个链接：',

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy Codex Console to your own Linux server in one command. Run it from this repository
+# Deploy CodexWeb to your own Linux server in one command. Run it from this repository
 # on your computer: it needs ssh and tar, and copies only the files git tracks (never .env,
 # data or keys). Run it again with the same options to update.
 #
@@ -56,7 +56,7 @@ q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 [[ $PORT =~ ^[0-9]{1,5}$ ]] || die "Not a port number: $PORT" "不是有效的端口号：$PORT"
 for tool in ssh tar; do command -v "$tool" >/dev/null || die "$tool is needed on this computer." "本机需要 $tool。"; done
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-if [ ! -f "$ROOT/package.json" ] || [ ! -f "$ROOT/deploy/install.sh" ]; then die 'Run this from the Codex Console repository.' '请在 Codex Console 仓库中运行。'; fi
+if [ ! -f "$ROOT/package.json" ] || [ ! -f "$ROOT/deploy/install.sh" ]; then die 'Run this from the CodexWeb repository.' '请在 CodexWeb 仓库中运行。'; fi
 
 CTL=$(mktemp -d "${TMPDIR:-/tmp}/cc-deploy.XXXXXX")
 SSH=(-p "$PORT" -o ConnectTimeout=15 -o ServerAliveInterval=30)
@@ -146,7 +146,7 @@ FRESH=(-o ControlMaster=no -o ControlPath=none)
 if ssh -t "${SSH[@]}" "${FRESH[@]}" "$TARGET" "$SUDO sh -c 'systemctl stop codex-console-guard.timer 2>/dev/null; ! systemctl is-active --quiet codex-console-guard.timer'" 2>/dev/null; then
   ok 'New SSH login works; firewall and SSH changes are kept' '新的 SSH 登录正常；防火墙和 SSH 的修改已保留'
 else
-  warn "Could not confirm a new SSH login. If you can still log in, run 'sudo codex-console confirm' on the server within 10 minutes, or the firewall and SSH changes undo themselves." "无法确认新的 SSH 登录。如果你仍能登录，请在 10 分钟内在服务器上运行 'sudo codex-console confirm'，否则防火墙和 SSH 的修改会自动撤销。"
+  warn "Could not confirm a new SSH login. If you can still log in, run 'sudo codexweb confirm' on the server within 10 minutes, or the firewall and SSH changes undo themselves." "无法确认新的 SSH 登录。如果你仍能登录，请在 10 分钟内在服务器上运行 'sudo codexweb confirm'，否则防火墙和 SSH 的修改会自动撤销。"
 fi
 
 [ "$status" = 0 ] || die "The install stopped with an error (exit $status); fix it and run the same command again." "安装因错误而停止（退出码 $status）；解决后请重新运行同一命令。"

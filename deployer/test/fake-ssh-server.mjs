@@ -76,7 +76,7 @@ export async function startFakeServer(opts = {}) {
       if (o.installExit !== 0) return { out: '\n==> Installing system packages\n', err: '    x Stopped on an error (line 42)\n', code: o.installExit, delay };
       state.installed = true;
       const setupLine = state.setUp ? '' : `CODEX_CONSOLE_SETUP_URL=${o.site}/setup#token=first-link\n`;
-      return { out: `\n==> Installing system packages\n    ✓ Release 20261101 (args: ${m[2]})\n\nCodex Console is ready\nCODEX_CONSOLE_URL=${o.site}\n${setupLine}`, delay };
+      return { out: `\n==> Installing system packages\n    ✓ Release 20261101 (args: ${m[2]})\n\nCodexWeb is ready\nCODEX_CONSOLE_URL=${o.site}\n${setupLine}`, delay };
     }
     if (/^rm -rf \/tmp\/codex-console-upload-\w+$/.test(cmd)) return {};
     if (cmd.startsWith("sh -c 'systemctl stop codex-console-guard.timer")) {

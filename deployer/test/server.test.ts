@@ -138,7 +138,7 @@ describe('deploying from the page', () => {
     const second = await call('/api/deploy', { connection, site: ipSite });
     const job = await finished(second.body.job);
     expect(job).toMatchObject({ ok: true, error: null, step: 'confirm', result: { ok: true, consoleUrl: 'https://203.0.113.7', setupUrl: 'https://203.0.113.7/setup#token=first-link', sshConfirmed: true } });
-    expect(job.lines.join('\n')).toContain('Codex Console is ready');
+    expect(job.lines.join('\n')).toContain('CodexWeb is ready');
     expect(job.lines.join('\n')).not.toContain('CODEX_CONSOLE_');
 
     const saved = fs.readFileSync(path.join(dir, 'state', 'state.json'), 'utf8');

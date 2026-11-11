@@ -1,5 +1,5 @@
 // Builds the console packages: Node.js, the console with that platform's dependencies, and launchers.
-// On a computer with Tailscale, unpack one and start it: "Start Codex Console" (Windows, macOS) or
+// On a computer with Tailscale, unpack one and start it: "Start CodexWeb" (Windows, macOS) or
 // ./start.sh (Linux). Files land in release/, with SHA256SUMS.txt.
 //
 //   npm run package:portable                              every platform
@@ -69,7 +69,7 @@ function windowsLauncher(extraArgs, comment) {
     [
       '@echo off',
       `rem ${comment}`,
-      'title Codex Console',
+      'title CodexWeb',
       'cd /d "%~dp0"',
       ...(tailscaleName ? [`set "CC_TAILSCALE_NAME=${tailscaleName}"`] : []),
       `"%~dp0node\\node.exe" "%~dp0app\\dist\\server\\cli\\tailscale.js"${extraArgs} %*`,
@@ -99,7 +99,7 @@ function macLauncher(extraArgs, comment) {
 function linuxLauncher() {
   return [
     '#!/bin/sh',
-    '# Starts Codex Console on this computer with a public address from Tailscale Funnel.',
+    '# Starts CodexWeb on this computer with a public address from Tailscale Funnel.',
     '# ./start.sh --tailnet-only keeps it to your own Tailscale devices.',
     'cd "$(dirname "$0")" || exit 1',
     ...(tailscaleName ? [`export CC_TAILSCALE_NAME="${tailscaleName}"`] : []),
@@ -151,11 +151,11 @@ function readme(t) {
   }[t.os];
   const start = {
     win32: [
-      '  Double-click "Start Codex Console.cmd". If Windows says it protected your PC, choose',
+      '  Double-click "Start CodexWeb.cmd". If Windows says it protected your PC, choose',
       '  "More info" > "Run anyway".',
     ],
     darwin: [
-      '  Double-click "Start Codex Console.command"; it runs in a Terminal window. The first time, macOS',
+      '  Double-click "Start CodexWeb.command"; it runs in a Terminal window. The first time, macOS',
       '  may say it cannot check the file: open System Settings > Privacy & Security, choose "Open Anyway"',
       '  and confirm (on macOS 14 and earlier: Control-click the file > Open > Open). The launcher clears',
       '  the download quarantine on this folder only, so Codex and its helpers are not blocked one by one.',
@@ -163,28 +163,28 @@ function readme(t) {
     linux: ['  ./start.sh                  public through Funnel', '  ./start.sh --tailnet-only   only your own Tailscale devices'],
   }[t.os];
   const startZh = {
-    win32: ['  双击 “Start Codex Console.cmd”。如果 Windows 提示已保护你的电脑，请选择', '  “更多信息” > “仍要运行”。'],
+    win32: ['  双击 “Start CodexWeb.cmd”。如果 Windows 提示已保护你的电脑，请选择', '  “更多信息” > “仍要运行”。'],
     darwin: [
-      '  双击 “Start Codex Console.command”，它会在终端窗口中运行。第一次运行时 macOS 可能提示无法检查',
+      '  双击 “Start CodexWeb.command”，它会在终端窗口中运行。第一次运行时 macOS 可能提示无法检查',
       '  该文件：请打开 系统设置 > 隐私与安全性，选择 “仍要打开” 并确认（macOS 14 及更早版本：按住 Control',
       '  点击该文件 > 打开 > 打开）。启动文件只会清除这个文件夹的下载隔离标记，避免 Codex 及其辅助程序被逐个拦截。',
     ],
     linux: ['  ./start.sh                  通过 Funnel 公开', '  ./start.sh --tailnet-only   只对你自己的 Tailscale 设备开放'],
   }[t.os];
   const privateLine = {
-    win32: ['"Start Codex Console (tailnet only).cmd" keeps the address private to your Tailscale devices.', '“Start Codex Console (tailnet only).cmd” 会让地址只对你自己的 Tailscale 设备开放。'],
-    darwin: ['"Start Codex Console (tailnet only).command" keeps the address private to your Tailscale devices.', '“Start Codex Console (tailnet only).command” 会让地址只对你自己的 Tailscale 设备开放。'],
+    win32: ['"Start CodexWeb (tailnet only).cmd" keeps the address private to your Tailscale devices.', '“Start CodexWeb (tailnet only).cmd” 会让地址只对你自己的 Tailscale 设备开放。'],
+    darwin: ['"Start CodexWeb (tailnet only).command" keeps the address private to your Tailscale devices.', '“Start CodexWeb (tailnet only).command” 会让地址只对你自己的 Tailscale 设备开放。'],
     linux: ['To keep it running after you log out, start it in tmux or screen, or as a systemd user service.', '要在退出登录后继续运行，请在 tmux 或 screen 中启动它，或把它设为 systemd 用户服务。'],
   }[t.os];
   const data = t.os === 'win32' ? ['%USERPROFILE%\\.codexconsole', '%USERPROFILE%\\codex-workspace'] : ['~/.codexconsole', '~/codex-workspace'];
   const nodeLicensePath = t.os === 'win32' ? 'node\\LICENSE.txt' : 'node/LICENSE.txt';
-  const title = `Codex Console for ${t.name}`;
-  const titleZh = `Codex 控制台 ${t.name.replace('Apple silicon', 'Apple 芯片')} 版`;
+  const title = `CodexWeb for ${t.name}`;
+  const titleZh = `CodexWeb ${t.name.replace('Apple silicon', 'Apple 芯片')} 版`;
   const text = [
     title,
     '='.repeat(title.length),
     '',
-    'Runs Codex Console on this computer and gives it a fixed public https address through',
+    'Runs CodexWeb on this computer and gives it a fixed public https address through',
     'Tailscale Funnel, so any browser can open it. Your API keys, rate limits and the admin',
     'password protect it.',
     '',
@@ -196,7 +196,7 @@ function readme(t) {
     '  The first time, Tailscale may show a link to allow Funnel: open it and confirm. The window',
     `  then shows the address${addr} and opens the setup page: choose an admin`,
     '  password, scan the QR code with your authenticator app and save your first key.',
-    '  Then: Admin > Codex > sign in with ChatGPT.',
+    '  Then: Console > Subscription settings > sign in with ChatGPT.',
     '',
     'Use it',
     '  On any computer or phone, open the address and sign in with an API key.',
@@ -205,14 +205,14 @@ function readme(t) {
     '',
     privateLine[0],
     `Your data stays in ${data[0]}, Codex's files in ${data[1]}.`,
-    `Licenses: Codex Console is MIT (LICENSE.txt), Node.js has ${nodeLicensePath}, and Codex`,
+    `Licenses: CodexWeb is MIT (LICENSE.txt), Node.js has ${nodeLicensePath}, and Codex`,
     "(app/node_modules/@openai) is OpenAI's, under Apache-2.0.",
     '',
     '',
     titleZh,
     '='.repeat(titleZh.length + 8),
     '',
-    '在这台电脑上运行 Codex 控制台，并通过 Tailscale Funnel 提供一个固定的公网 https 地址，',
+    '在这台电脑上运行 CodexWeb，并通过 Tailscale Funnel 提供一个固定的公网 https 地址，',
     '任何浏览器都能打开。由你的 API 密钥、限流和管理员密码保护。',
     '',
     '第一次启动之前',
@@ -222,7 +222,7 @@ function readme(t) {
     ...startZh,
     '  第一次运行时，Tailscale 可能会给出一个允许 Funnel 的链接：打开并确认即可。随后窗口会',
     `  显示访问地址${addrZh}，并打开设置页面：设置管理员密码，用验证器应用`,
-    '  扫描二维码，保存你的第一把密钥。然后：管理后台 > Codex > 用 ChatGPT 登录。',
+    '  扫描二维码，保存你的第一把密钥。然后：控制台 > 订阅配置 > 用 ChatGPT 登录。',
     '',
     '使用',
     '  在任何电脑或手机上打开这个地址，用 API 密钥登录。',
@@ -231,7 +231,7 @@ function readme(t) {
     '',
     privateLine[1],
     `数据保存在 ${data[0]}，Codex 的文件在 ${data[1]}。`,
-    `许可证：Codex 控制台使用 MIT 许可证（LICENSE.txt），Node.js 的许可证见 ${nodeLicensePath}，`,
+    `许可证：CodexWeb使用 MIT 许可证（LICENSE.txt），Node.js 的许可证见 ${nodeLicensePath}，`,
     'Codex（app/node_modules/@openai）属于 OpenAI，使用 Apache-2.0 许可证。',
     '',
   ].join('\n');
@@ -243,7 +243,7 @@ function readme(t) {
 
 async function build(target) {
   const t = TARGETS[target];
-  const top = t.os === 'linux' ? 'codex-console' : 'Codex Console';
+  const top = t.os === 'linux' ? 'codexweb' : 'CodexWeb';
   const stage = path.join(release, '.work', target);
   const pkg = path.join(stage, top);
   const app = path.join(pkg, 'app');
@@ -267,15 +267,16 @@ async function build(target) {
   const projectLicense = fs.readFileSync(path.join(root, 'LICENSE'), 'utf8');
   fs.writeFileSync(path.join(pkg, 'node', 'LICENSE.txt'), t.os === 'win32' ? crlf(licenseText) : licenseText);
   fs.writeFileSync(path.join(pkg, 'LICENSE.txt'), t.os === 'win32' ? crlf(projectLicense) : projectLicense);
+  fs.copyFileSync(path.join(root, 'NOTICE'), path.join(pkg, 'NOTICE.txt'));
   fs.writeFileSync(path.join(pkg, 'README.txt'), readme(t));
-  const publicComment = 'Starts Codex Console on this computer with a public address from Tailscale Funnel.';
-  const privateComment = 'Starts Codex Console on this computer, reachable only from your own Tailscale devices.';
+  const publicComment = 'Starts CodexWeb on this computer with a public address from Tailscale Funnel.';
+  const privateComment = 'Starts CodexWeb on this computer, reachable only from your own Tailscale devices.';
   if (t.os === 'win32') {
-    fs.writeFileSync(path.join(pkg, 'Start Codex Console.cmd'), windowsLauncher('', publicComment));
-    fs.writeFileSync(path.join(pkg, 'Start Codex Console (tailnet only).cmd'), windowsLauncher(' --tailnet-only', privateComment));
+    fs.writeFileSync(path.join(pkg, 'Start CodexWeb.cmd'), windowsLauncher('', publicComment));
+    fs.writeFileSync(path.join(pkg, 'Start CodexWeb (tailnet only).cmd'), windowsLauncher(' --tailnet-only', privateComment));
   } else if (t.os === 'darwin') {
-    fs.writeFileSync(path.join(pkg, 'Start Codex Console.command'), macLauncher('', publicComment), { mode: 0o755 });
-    fs.writeFileSync(path.join(pkg, 'Start Codex Console (tailnet only).command'), macLauncher(' --tailnet-only', privateComment), { mode: 0o755 });
+    fs.writeFileSync(path.join(pkg, 'Start CodexWeb.command'), macLauncher('', publicComment), { mode: 0o755 });
+    fs.writeFileSync(path.join(pkg, 'Start CodexWeb (tailnet only).command'), macLauncher(' --tailnet-only', privateComment), { mode: 0o755 });
   } else {
     fs.writeFileSync(path.join(pkg, 'start.sh'), linuxLauncher(), { mode: 0o755 });
   }
@@ -283,7 +284,7 @@ async function build(target) {
   const files = listFiles(stage);
   const longest = files.reduce((a, b) => (b.name.length > a.length ? b.name : a), '');
   if (longest.length > 180) console.warn(`Warning: a path inside is ${longest.length} characters long: ${longest}`);
-  const out = path.join(release, `codex-console-${t.label}.${t.os === 'linux' ? 'tar.gz' : 'zip'}`);
+  const out = path.join(release, `codexweb-${t.label}.${t.os === 'linux' ? 'tar.gz' : 'zip'}`);
   console.log(`${t.name}: packing ${files.length} files…`);
   if (t.os === 'linux') await tarGzToFile(out, files);
   else zipToFile(out, files, { unix: t.os === 'darwin' });
@@ -298,6 +299,6 @@ for (const target of targets) await build(target);
 fs.rmSync(path.join(release, '.work'), { recursive: true, force: true });
 
 // Checksums for every console package here, so a download can be checked.
-const packages = fs.readdirSync(release).filter((f) => /^codex-console-.+\.(zip|tar\.gz)$/.test(f)).sort();
+const packages = fs.readdirSync(release).filter((f) => /^codexweb-.+\.(zip|tar\.gz)$/.test(f)).sort();
 fs.writeFileSync(path.join(release, 'SHA256SUMS.txt'), packages.map((f) => `${sha256(fs.readFileSync(path.join(release, f)))}  ${f}\n`).join(''));
 console.log('Wrote release/SHA256SUMS.txt');

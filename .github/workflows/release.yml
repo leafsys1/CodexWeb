@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: gh release create "$GITHUB_REF_NAME" --draft --title "Codex Console ${GITHUB_REF_NAME#v}" --notes-file .github/release-notes.md
+      - run: gh release create "$GITHUB_REF_NAME" --draft --title "CodexWeb ${GITHUB_REF_NAME#v}" --notes-file .github/release-notes.md
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -62,7 +62,7 @@ jobs:
       - run: npm test
       - run: npm run package -- ${{ matrix.targets }}
       - if: startsWith(github.ref, 'refs/tags/v')
-        run: gh release upload "$GITHUB_REF_NAME" release/codex-console-deploy-* --clobber
+        run: gh release upload "$GITHUB_REF_NAME" release/codexweb-deploy-* --clobber
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -85,7 +85,7 @@ jobs:
       # All five platforms: each package carries that platform's own Node.js and Codex, so no Mac is needed.
       - run: npm run package:portable
       - if: startsWith(github.ref, 'refs/tags/v')
-        run: gh release upload "$GITHUB_REF_NAME" release/codex-console-*.zip release/codex-console-*.tar.gz --clobber
+        run: gh release upload "$GITHUB_REF_NAME" release/codexweb-*.zip release/codexweb-*.tar.gz --clobber
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -99,8 +99,8 @@ jobs:
       # From the files as uploaded, so the list matches exactly what people download.
       - run: |
           mkdir files && cd files
-          gh release download "$GITHUB_REF_NAME" --pattern 'codex-console-*'
-          sha256sum codex-console-* > SHA256SUMS.txt
+          gh release download "$GITHUB_REF_NAME" --pattern 'codexweb-*'
+          sha256sum codexweb-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
           gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --clobber
         env:

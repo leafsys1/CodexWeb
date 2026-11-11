@@ -75,7 +75,7 @@ tailscale funnel status
 
 ```bash
 curl -s https://<机器名>.<tailnet>.ts.net:8443/v1/health
-curl -s https://<机器名>.<tailnet>.ts.net:8443/v1/me -H "Authorization: Bearer $CODEX_CONSOLE_KEY"
+curl -s https://<机器名>.<tailnet>.ts.net:8443/v1/me -H "Authorization: Bearer $CODEXWEB_KEY"
 ```
 
 这时 **管理后台 → 密钥** 的“最近使用”下应该显示手机的公网 IP。如果显示的是 `127.0.0.1`，说明 PROXY 头没有送达：检查 `--proxy-protocol=2` 参数。下一步：[API.zh-CN.md](API.zh-CN.md)。

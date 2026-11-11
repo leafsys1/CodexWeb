@@ -84,9 +84,9 @@ Authorization: Bearer cck_0123456789abcdef.<43 个字符>
 ## 快速开始
 
 ```bash
-export CODEX_CONSOLE_KEY='cck_…'          # 来自 管理后台 → 密钥
+export CODEXWEB_KEY='cck_…'          # 来自 管理后台 → 密钥
 BASE=https://console.example.com/v1       # 你的服务器；在主机本身上可用 http://127.0.0.1:8788/v1
-AUTH="Authorization: Bearer $CODEX_CONSOLE_KEY"
+AUTH="Authorization: Bearer $CODEXWEB_KEY"
 
 curl -s "$BASE/me" -H "$AUTH"
 

@@ -75,7 +75,7 @@ From a device that is **not** on your tailnet, for example a phone on mobile dat
 
 ```bash
 curl -s https://<machine>.<tailnet>.ts.net:8443/v1/health
-curl -s https://<machine>.<tailnet>.ts.net:8443/v1/me -H "Authorization: Bearer $CODEX_CONSOLE_KEY"
+curl -s https://<machine>.<tailnet>.ts.net:8443/v1/me -H "Authorization: Bearer $CODEXWEB_KEY"
 ```
 
 **Admin → Keys** should now show your phone's public IP under *Last used*. If it shows `127.0.0.1`, the PROXY header isn't arriving: check the `--proxy-protocol=2` flag. Next steps: [API.md](API.md).

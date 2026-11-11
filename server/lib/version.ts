@@ -9,7 +9,7 @@ export function appVersion(): string {
     const file = path.join(dir, 'package.json');
     if (fs.existsSync(file)) {
       const pkg = JSON.parse(fs.readFileSync(file, 'utf8')) as { name?: string; version?: string };
-      if (pkg.name === 'codex-console') return pkg.version ?? '0.0.0';
+      if (pkg.name === 'codexweb' || pkg.name === 'codex-console') return pkg.version ?? '0.0.0';
     }
     dir = path.dirname(dir);
   }

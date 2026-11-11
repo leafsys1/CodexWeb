@@ -1061,7 +1061,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       this.onQuestion(id, method, p);
       return;
     }
-    bridge.respondError(id, -32601, `Codex Console does not support ${method}`);
+    bridge.respondError(id, -32601, `CodexWeb does not support ${method}`);
   }
 
   private onQuestion(id: RpcId, method: string, p: any): void {

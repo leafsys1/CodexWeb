@@ -85,7 +85,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
     }
     return reply
       .header('Content-Type', 'text/csv; charset=utf-8')
-      .header('Content-Disposition', `attachment; filename="codex-console-requests-${new Date().toISOString().slice(0, 10)}.csv"`)
+      .header('Content-Disposition', `attachment; filename="codexweb-requests-${new Date().toISOString().slice(0, 10)}.csv"`)
       .send('﻿' + lines.join('\r\n'));
   });
 

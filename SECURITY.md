@@ -2,7 +2,7 @@
 
 [中文版](SECURITY.zh-CN.md)
 
-Codex Console is a remote control for a coding agent that runs commands on the server. Treat access to the console like SSH access to that server: whoever is signed in can make Codex read files, run programs and change things. The design goal is that **only the owner, with keys the owner issued to their own devices, can get in**, that the admin area needs more than a key, and that every action leaves a trace.
+CodexWeb is a remote control for a coding agent that runs commands on the server. Treat access to the console like SSH access to that server: whoever is signed in can make Codex read files, run programs and change things. The design goal is that **only the owner, with keys the owner issued to their own devices, can get in**, that the admin area needs more than a key, and that every action leaves a trace.
 
 ## Reporting a vulnerability
 
@@ -107,7 +107,7 @@ The admin area can do everything the Codex CLI can do to Codex itself; each chan
 
 ## Codex itself
 
-- **Login.** Codex keeps its login in its `CODEX_HOME` (`~/.codex` on your own machine, `/var/lib/codex-console/codex-home` on a deployed server). The console never reads, copies or logs it. It starts a sign-in or sign-out only when you do so in **Admin → Codex**.
+- **Login.** Codex keeps its login in its `CODEX_HOME` (`~/.codex` on your own machine, `/var/lib/codex-console/codex-home` on a deployed server). The console never reads, copies or logs it. It starts a sign-in or sign-out only when you do so in **Console → Subscription settings**.
 - **Sandbox.** By default Codex runs with the `workspace-write` sandbox (writes limited to the session folder, no network) and approval policy `on-request`. Requests to go beyond the sandbox appear in the UI and are **denied automatically after 10 minutes**. *Full access* removes the sandbox and is flagged in the UI. Keys never go above their own caps.
 - **Shell commands.** `!command` runs a command in the session folder directly, not through the model. It is always written to the security log.
 - **Reads.** The sandbox limits writes, not reads. Codex can still read files elsewhere on the machine, including its own `auth.json`. This is why console access must be guarded like shell access.
@@ -127,7 +127,7 @@ The repository contains no secrets: `.env`, data folders, databases, keys and ce
 
 ## If something goes wrong
 
-On a deployed server use `sudo codex-console setup …`; on your own machine `npm run setup -- …`.
+On a deployed server use `sudo codexweb setup …`; on your own machine `npm run setup -- …`.
 
 | Situation | What to do |
 | --- | --- |
@@ -152,3 +152,8 @@ Codex's sandbox limits writes and network access, not reads, so what Codex can r
 - A full-console key in the wrong hands: it can do whatever Codex can do. Keep keys like passwords, give each device its own, use expiry, caps or an IP allowlist where they fit, and revoke a key as soon as a device is gone.
 - Malicious content that Codex reads and acts on (prompt injection from files or web pages). Review approval requests before allowing them.
 - Exposure without HTTPS. The server refuses plain HTTP on non-loopback addresses, but a misconfigured proxy in front can still leak traffic. The deploy script sets up Caddy for you.
+
+
+## Explicit browser trust
+
+The default short-lived console unlock remains for untrusted browsers. An owner may explicitly create a persistent trusted-browser credential after key authentication; console privileges still require a real password/TOTP verification before being remembered. Records are bound to live keys and are revocable under Console → Keys. The server stores only HMACs; display metadata is not authentication. Revocation terminates derived sessions, sign-out revokes the current browser, and console lock removes its remembered console privilege. Cookies are HTTPS-only, HttpOnly and SameSite=Strict with renewal, not a promise that browsers will never clear them. Existing encrypted state and protocol identifiers are retained for compatibility; see [compatibility notes](docs/COMPATIBILITY.md).

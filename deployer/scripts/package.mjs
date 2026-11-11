@@ -80,7 +80,7 @@ async function seaBlob() {
 async function packageFor(target, blob) {
   const windows = target.startsWith('win');
   const mac = target.startsWith('darwin');
-  const name = windows ? 'codex-console-deploy.exe' : 'codex-console-deploy';
+  const name = windows ? 'codexweb-deploy.exe' : 'codexweb-deploy';
   const dir = path.join(work, target);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
@@ -98,7 +98,7 @@ async function packageFor(target, blob) {
   }
 
   // Windows runs the .exe as it is; a download loses the "executable" bit, so the others come in an archive.
-  const base = path.join(release, `codex-console-deploy-${TARGETS[target].label}`);
+  const base = path.join(release, `codexweb-deploy-${TARGETS[target].label}`);
   if (windows) {
     fs.copyFileSync(exe, `${base}.exe`);
     return `${base}.exe`;
@@ -124,6 +124,6 @@ const blob = await seaBlob();
 for (const target of targets) console.log(`Packaged ${path.relative(deployer, await packageFor(target, blob))}`);
 
 // Checksums for every packaged file here, so a download can be checked.
-const files = fs.readdirSync(release).filter((f) => f.startsWith('codex-console-deploy-')).sort();
+const files = fs.readdirSync(release).filter((f) => f.startsWith('codexweb-deploy-')).sort();
 fs.writeFileSync(path.join(release, 'SHA256SUMS.txt'), files.map((f) => `${sha256(fs.readFileSync(path.join(release, f)))}  ${f}\n`).join(''));
 console.log('Wrote release/SHA256SUMS.txt');

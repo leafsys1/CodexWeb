@@ -1,0 +1,115 @@
+# CodexWeb
+
+**A self-hosted web workspace for your own Codex CLI.**
+
+Use Codex from a desktop or phone: manage conversations, select models and reasoning effort, run native Goals, inspect commands and file changes, and control access from a dedicated console.
+
+[中文](README.md) · [Security](SECURITY.md) · [API](docs/API.md) · [Maintenance](docs/LOCAL_MAINTENANCE.zh-CN.md)
+
+![CodexWeb workspace](docs/images/codexweb-workbench.png)
+
+> Real UI captured with isolated demo conversations and test files, without reading production conversations, keys or business data.
+
+## What it does
+
+- **Persistent native runtime:** threads are managed through a resident `codex app-server`, rather than ending the host after each `codex exec` turn. The project pins a CLI version; a custom binary can be selected when needed.
+- **Native Goals:** define an objective and budget, inspect progress, pause, resume or clear it. Continuation is managed by the native runtime within its permissions and limits.
+- **Responsive three-pane workspace:** collapsible sessions, conversation and files; draggable pane widths are remembered per browser, with drawers on mobile.
+- **Execution visibility:** Markdown, code, command output, file changes, approvals, uploads/downloads, native history import, forks and rollback.
+- **Subscription settings:** account and usage information, models, reasoning effort, skills, hooks and configuration. Large catalogs have local search and bounded scrolling.
+- **Trusted browsers:** explicit persistent browser trust with first-use key authentication and password/TOTP for console privileges; view and revoke records under Keys.
+- **Access control:** full or folder-scoped keys, permissions, quotas, IP policies and security audit. The separate public API is optional.
+- **Monochrome UI:** light/dark logos, readable controls and a fixed high-contrast tab icon that stays visible independently of page theme.
+
+Console tabs: **Overview → Subscription settings → MCP servers → Keys → File transfers → Requests → Security log → Settings**.
+
+## Start from source
+
+Requirements: Node.js **22.13+** (a recent LTS is recommended), npm, Git, and your own Codex sign-in or API configuration. Platform availability also depends on native CLI and dependency support.
+
+```bash
+git clone git@github.com:leafsys1/CodexWeb.git
+cd CodexWeb
+npm ci --include=dev
+npm run build
+npm start
+```
+
+On first start, open the one-time setup link printed in the terminal, set the owner password, enroll an authenticator and save the console key. Never publish setup links, keys, cookies or raw logs. Local access defaults to `http://127.0.0.1:8787`; `npm run setup` is also available for CLI initialization. Manage your Codex account under **Console → Subscription settings**.
+
+Copy `.env.example` to `.env` for customization. Do not commit `.env`, runtime databases or local validation material.
+
+### HTTPS and reverse proxy
+
+Use HTTPS for non-local access. Example using the built-in HTTPS listener:
+
+```dotenv
+CC_HOST=0.0.0.0
+CC_PORT=8787
+CC_PUBLIC_ORIGIN=https://codex.example.com
+CC_ALLOWED_HOSTS=codex.example.com
+CC_TLS_CERT=/absolute/path/fullchain.pem
+CC_TLS_KEY=/absolute/path/privkey.pem
+CC_DATA_DIR=/absolute/private/state
+CC_WORKSPACE_ROOT=/absolute/workspace
+```
+
+Your public hostname and any non-default port must match `CC_PUBLIC_ORIGIN` and the exact Host allowlist. Binding `0.0.0.0` does not configure NAT, certificates or firewall rules. Trust only the actual reverse proxy; do not disable Host, Origin or CSRF protection.
+
+See [server deployment](docs/DEPLOY.md), [Tailscale](docs/TAILSCALE.md) and [optional public API/Funnel](docs/FUNNEL.md).
+
+### Persistent service
+
+For a new installation, adapt the working directory and Node path in `deploy/codexweb.service`:
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/codexweb.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now codexweb.service
+```
+
+Enable user linger when required by your system. Some SSH/web terminals also need the user runtime directory and D-Bus environment. Do not move an existing database or start a duplicate service just because the repository was renamed; read [compatibility notes](docs/COMPATIBILITY.md).
+
+## Native Goals: behavior and limits
+
+```text
+/goal Complete this task and provide evidence against the agreed acceptance criteria
+/goal
+/goal pause
+/goal resume
+/goal clear
+```
+
+A saved plan is not an active Goal. Use an explicit objective, budget and acceptance criteria. The host stays alive across completed turns, allowing native successor turns without a separate Hermes cron loop.
+
+User pauses, approvals, budgets, rate limits, failures and genuine blockers can still stop progress. Preserve checkpoints. **Persisted Goal state is not an OS process supervisor**: a service restart does not promise automatic recovery of every unfinished Goal. Pause safely before upgrading.
+
+## Browser trust
+
+Choose **Trust this browser** at key sign-in. When unlocking the console, complete a real password/TOTP check once and optionally choose **Trust this browser for console access**. Manage records under **Console → Keys → Trusted browsers**.
+
+The credential uses an HTTPS-only HttpOnly, Secure, SameSite=Strict cookie; the server stores an HMAC, not the raw token. Displayed browser details and record IDs are not authentication. Cookies have a maximum 400-day lifetime with renewal on use, but clearing browser data, key invalidation, sign-out or revocation requires fresh authentication.
+
+Treat remote access as access to a command-executing development agent. Use least-privilege keys; do not connect a public demo to a private workspace or enable dangerous execution settings, MCP servers or plugins without review.
+
+## Development
+
+```bash
+npm run typecheck
+TMPDIR=/tmp npm test
+npm run build
+npm run codex:check
+```
+
+`--include=dev` prevents inherited production environments from skipping build tools. Windows users can run `npm test` directly; `TMPDIR=/tmp` is a Unix example. Protocol checks are not a substitute for a bounded real Goal-continuation test with actual tool output.
+
+Cross-platform packaging and a separate deployment tool are included. Build workflows do not imply that binaries for every platform have already been released: use only assets actually present in this repository's Releases.
+
+## Layout
+
+`web/` contains the React workspace and console; `server/` contains HTTP, authentication, runtime and persistence; `shared/` contains API types and translations; `test/` contains regression tests; `deploy/`, `deployer/` and `docs/` contain deployment and maintenance tools.
+
+## License
+
+[MIT License](LICENSE). Required copyright notices, third-party provenance and maintenance information are preserved in [NOTICE](NOTICE). Codex CLI is a separate OpenAI project; CodexWeb is not an official OpenAI product.

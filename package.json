@@ -1,8 +1,8 @@
 {
-  "name": "codex-console",
+  "name": "codexweb",
   "version": "0.1.0",
   "private": true,
-  "description": "Self-hosted, single-owner web console for your own Codex CLI (ChatGPT plan login).",
+  "description": "Self-hosted CodexWeb workspace with native Goals, scoped keys, browser trust and a responsive console.",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -46,5 +46,13 @@
     "typescript": "5.9.3",
     "vite": "8.3.5",
     "vitest": "4.1.12"
+  },
+  "homepage": "https://github.com/leafsys1/CodexWeb#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leafsys1/CodexWeb.git"
+  },
+  "bugs": {
+    "url": "https://github.com/leafsys1/CodexWeb/issues"
   }
 }

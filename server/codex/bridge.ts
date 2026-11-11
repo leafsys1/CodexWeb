@@ -299,7 +299,7 @@ export class CodexBridge extends EventEmitter<BridgeEvents> {
       const init = await peer.request<{ userAgent: string }>(
         'initialize',
         {
-          clientInfo: { name: 'codex_console', title: 'Codex Console', version: this.opts.clientVersion },
+          clientInfo: { name: 'codexweb', title: 'CodexWeb', version: this.opts.clientVersion },
           // Plan mode, background terminals and memories are only on the experimental API.
           // The Codex version is pinned and `npm run codex:check` verifies every method used.
           capabilities: { experimentalApi: true, requestAttestation: false },

@@ -1,24 +1,24 @@
-# systemd *user* service for Codex Console on your own machine (runs as you, so Codex uses
+# systemd *user* service for CodexWeb on your own machine (runs as you, so Codex uses
 # your ~/.codex login). For a public server use deploy/deploy.sh instead: it installs a
 # hardened system service under its own user.
 #
 # Install:
 #   mkdir -p ~/.config/systemd/user
-#   cp deploy/codex-console.service ~/.config/systemd/user/
-#   # edit WorkingDirectory below if the project is not in ~/CodexConsole
+#   cp deploy/codexweb.service ~/.config/systemd/user/
+#   # edit WorkingDirectory below if the project is not in ~/CodexWeb
 #   systemctl --user daemon-reload
-#   systemctl --user enable --now codex-console
+#   systemctl --user enable --now codexweb
 #   loginctl enable-linger "$USER"     # keep it running after you log out
 # Logs:
-#   journalctl --user -u codex-console -f
+#   journalctl --user -u codexweb -f
 
 [Unit]
-Description=Codex Console (private remote console for Codex)
+Description=CodexWeb (private remote console for Codex)
 After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/CodexConsole
+WorkingDirectory=%h/CodexWeb
 # Settings come from .env in WorkingDirectory. Node 22.13+ must be on PATH (or use an absolute path).
 ExecStart=/usr/bin/env node dist/server/index.js
 Restart=on-failure

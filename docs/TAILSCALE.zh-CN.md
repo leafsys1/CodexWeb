@@ -2,12 +2,12 @@
 
 [English](TAILSCALE.md)
 
-不需要服务器，也不需要域名：Codex 控制台运行在你自己的电脑上（Windows、macOS 或 Linux），[Tailscale](https://tailscale.com) 为它提供一个固定的 https 地址：`https://<电脑名>.<tailnet>.ts.net`。只要这台电脑在 Tailscale 中的名称不变，地址就不会变。
+不需要服务器，也不需要域名：CodexWeb运行在你自己的电脑上（Windows、macOS 或 Linux），[Tailscale](https://tailscale.com) 为它提供一个固定的 https 地址：`https://<电脑名>.<tailnet>.ts.net`。只要这台电脑在 Tailscale 中的名称不变，地址就不会变。
 
 | 模式 | 谁能打开这个地址 | 启动方式 |
 | --- | --- | --- |
-| **Funnel**（默认） | 互联网上的任何浏览器 | `Start Codex Console.cmd`，或 `npm run tailscale` |
-| **仅限 tailnet** | 只有登录了你 Tailscale 账号的设备 | `Start Codex Console (tailnet only).cmd`，或 `npm run tailscale -- --tailnet-only` |
+| **Funnel**（默认） | 互联网上的任何浏览器 | `Start CodexWeb.cmd`，或 `npm run tailscale` |
+| **仅限 tailnet** | 只有登录了你 Tailscale 账号的设备 | `Start CodexWeb (tailnet only).cmd`，或 `npm run tailscale -- --tailnet-only` |
 
 无论哪种模式，浏览器都需要你的一把 API 密钥才能登录，进入管理后台还需要你的密码和验证器动态码。
 
@@ -19,8 +19,8 @@
 
 ## Windows
 
-1. 从项目的 Releases 页面下载 `codex-console-windows-x64.zip` 并解压（右键 → **全部解压缩**）。里面包含 Node.js、带有 Windows 版 Codex 的控制台，以及两个启动文件。
-2. 双击 **Start Codex Console.cmd**。如果出现“Windows 已保护你的电脑”，请选择**更多信息 → 仍要运行**（启动文件没有签名）。
+1. 从项目的 Releases 页面下载 `codexweb-windows-x64.zip` 并解压（右键 → **全部解压缩**）。里面包含 Node.js、带有 Windows 版 Codex 的控制台，以及两个启动文件。
+2. 双击 **Start CodexWeb.cmd**。如果出现“Windows 已保护你的电脑”，请选择**更多信息 → 仍要运行**（启动文件没有签名）。
 3. 窗口会显示访问地址；第一次还会打开设置页面：设置管理员密码，用验证器应用扫描二维码，保存你的第一把密钥。然后：**管理后台 → Codex → 用 ChatGPT 登录**。
 4. 使用控制台期间请保持窗口打开；关闭窗口即可停止。
 
@@ -28,16 +28,16 @@
 
 ## macOS
 
-1. 下载 `codex-console-macos-arm64.zip`（Apple 芯片）或 `codex-console-macos-x64.zip`（Intel），双击解压。里面包含 Node.js、带有 macOS 版 Codex 的控制台，以及两个启动文件。
-2. 双击 **Start Codex Console.command**，它会在终端窗口中运行。第一次运行时 macOS 无法验证它：**系统设置 → 隐私与安全性 → 仍要打开**（macOS 14 及更早版本：按住 Control 点按 → **打开**）。启动文件只会清除它自己所在文件夹的下载隔离标记，避免 Codex 及其辅助程序被逐个拦截。
-3. 和 Windows 一样，窗口会显示访问地址，第一次还会打开设置页面。**Start Codex Console (tailnet only).command** 会让地址只对你的设备开放。
+1. 下载 `codexweb-macos-arm64.zip`（Apple 芯片）或 `codexweb-macos-x64.zip`（Intel），双击解压。里面包含 Node.js、带有 macOS 版 Codex 的控制台，以及两个启动文件。
+2. 双击 **Start CodexWeb.command**，它会在终端窗口中运行。第一次运行时 macOS 无法验证它：**系统设置 → 隐私与安全性 → 仍要打开**（macOS 14 及更早版本：按住 Control 点按 → **打开**）。启动文件只会清除它自己所在文件夹的下载隔离标记，避免 Codex 及其辅助程序被逐个拦截。
+3. 和 Windows 一样，窗口会显示访问地址，第一次还会打开设置页面。**Start CodexWeb (tailnet only).command** 会让地址只对你的设备开放。
 
 数据保存在 `~/.codexconsole`，Codex 的文件在 `~/codex-workspace`，Codex 的登录信息在 `~/.codex`。
 
 ## Linux
 
 ```bash
-tar -xzf codex-console-linux-x64.tar.gz   # 或 codex-console-linux-arm64.tar.gz
+tar -xzf codexweb-linux-x64.tar.gz   # 或 codexweb-linux-arm64.tar.gz
 cd codex-console
 ./start.sh                                 # 通过 Funnel 公开
 ./start.sh --tailnet-only                  # 只对你的 Tailscale 设备开放

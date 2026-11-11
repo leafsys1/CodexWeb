@@ -406,7 +406,7 @@ function searchFiles(root, query, out, rel = '', depth = 0) {
 }
 
 const handlers = {
-  initialize: () => ({ userAgent: `codex_console/0.164.0 (fake; ${process.platform}) fake`, codexHome: '/tmp/fake-codex-home', platformFamily: 'unix', platformOs: process.platform }),
+  initialize: () => ({ userAgent: `codexweb/0.164.0 (fake; ${process.platform}) fake`, codexHome: '/tmp/fake-codex-home', platformFamily: 'unix', platformOs: process.platform }),
   'account/read': () => ({ account, requiresOpenaiAuth: true }),
   'account/rateLimits/read': () => {
     if (!account) throw rpcError(-32600, 'codex account authentication required to read rate limits');

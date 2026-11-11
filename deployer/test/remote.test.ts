@@ -63,7 +63,7 @@ describe('deploy over SSH', () => {
     const r = await deploy(conn, known, bundle, site, (l) => lines.push(l), (s) => steps.push(s));
     expect(r).toEqual({ ok: true, consoleUrl: 'https://203.0.113.7', setupUrl: 'https://203.0.113.7/setup#token=first-link', sshConfirmed: true });
     expect(steps).toEqual(['connect', 'upload', 'install', 'confirm']);
-    expect(lines).toContain('Codex Console is ready');
+    expect(lines).toContain('CodexWeb is ready');
     expect(lines.join('\n')).not.toContain('CODEX_CONSOLE_'); // the machine-readable lines stay out of the log
     expect(server.state.uploads[0]).toEqual(['package.json', 'deploy/install.sh']);
     const install = server.state.commands.find((c) => c.includes('/deploy/install.sh'));

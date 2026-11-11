@@ -51,7 +51,7 @@ async function main(): Promise<void> {
   const version = versionOut.trim().split(/\s+/).pop() ?? '';
   console.log(`Version: ${version} (console tested with ${TESTED_CODEX_VERSION})`);
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-console-schema-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codexweb-schema-'));
   let problems = 0;
   try {
     // The console uses the experimental API (Plan mode, background terminals, memories).
@@ -85,7 +85,7 @@ async function main(): Promise<void> {
   peer.on('request', (id) => peer.respondError(id, -32601, 'not supported by codex:check'));
   try {
     await peer.request('initialize', {
-      clientInfo: { name: 'codex_console_check', title: 'Codex Console check', version: '1' },
+      clientInfo: { name: 'codexweb_check', title: 'CodexWeb check', version: '1' },
       capabilities: { experimentalApi: true, requestAttestation: false },
     });
     peer.notify('initialized');

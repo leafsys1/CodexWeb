@@ -1,4 +1,4 @@
-# Codex Console behind Caddy with automatic HTTPS (Let's Encrypt), for a server you
+# CodexWeb behind Caddy with automatic HTTPS (Let's Encrypt), for a server you
 # set up by hand. deploy/deploy.sh writes the same thing for you
 # (/etc/caddy/codex-console.caddy). Needs a DNS name pointing at this machine and
 # ports 80/443 reachable. Without a key nobody gets past the sign-in page, and the
