@@ -7,6 +7,8 @@ export const ADMIN_MAX_MS = 12 * 3_600_000;
 export interface LoginSessionRow {
   id: string;
   id_hash: string;
+  trusted_browser_id: string | null;
+  mfa_verified_at: number | null;
   api_key_id: string;
   created_at: number;
   last_seen_at: number;
@@ -68,7 +70,14 @@ export class LoginSessionStore {
   }
 
   isLive(row: LoginSessionRow, now = Date.now()): boolean {
-    return row.revoked_at === null && now < row.expires_at && now - row.last_seen_at <= this.timeouts.idleMs;
+    if (row.revoked_at !== null || now >= row.expires_at || now - row.last_seen_at > this.timeouts.idleMs) return false;
+    if (row.trusted_browser_id) {
+      // Check the binding even when only an ordinary cookie is supplied (including SSE).
+      return Boolean(this.db.get(`SELECT t.id FROM trusted_browsers t JOIN api_keys k ON k.id = t.api_key_id
+        WHERE t.id = ? AND t.revoked_at IS NULL AND t.key_hash = k.secret_hash AND t.console_access = k.console_access
+        AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?) AND k.console_access != 'none'`, row.trusted_browser_id, now));
+    }
+    return true;
   }
 
   touch(row: LoginSessionRow, ip: string, now = Date.now()): void {
@@ -77,6 +86,8 @@ export class LoginSessionStore {
   }
 
   isAdmin(row: LoginSessionRow, now = Date.now()): boolean {
+    if (!this.isLive(row, now)) return false;
+    if (row.trusted_browser_id && this.db.get('SELECT id FROM trusted_browsers WHERE id = ? AND revoked_at IS NULL AND admin_granted_at IS NOT NULL', row.trusted_browser_id)) return true;
     if (row.admin_verified_at === null) return false;
     if (now - row.admin_verified_at > ADMIN_MAX_MS) return false;
     const lastAdmin = row.admin_seen_at ?? row.admin_verified_at;
@@ -84,7 +95,7 @@ export class LoginSessionStore {
   }
 
   markAdminVerified(id: string, now = Date.now()): void {
-    this.db.run('UPDATE login_sessions SET admin_verified_at = ?, admin_seen_at = ? WHERE id = ?', now, now, id);
+    this.db.run('UPDATE login_sessions SET admin_verified_at = ?, admin_seen_at = ?, mfa_verified_at = ? WHERE id = ?', now, now, now, id);
   }
 
   touchAdmin(row: LoginSessionRow, now = Date.now()): void {
@@ -93,23 +104,38 @@ export class LoginSessionStore {
   }
 
   dropAdmin(id: string): void {
-    this.db.run('UPDATE login_sessions SET admin_verified_at = NULL, admin_seen_at = NULL WHERE id = ?', id);
+    this.db.run('UPDATE login_sessions SET admin_verified_at = NULL, admin_seen_at = NULL, mfa_verified_at = NULL WHERE id = ?', id);
   }
 
   revoke(id: string, now = Date.now()): boolean {
-    const ok = this.db.run('UPDATE login_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL', now, id).changes === 1;
+    const ok = this.db.tx(() => {
+      const trust = this.get(id)?.trusted_browser_id;
+      if (trust) {
+        const n = this.db.run('UPDATE trusted_browsers SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL', now, trust).changes;
+        const sessions = this.db.run('UPDATE login_sessions SET revoked_at = ? WHERE trusted_browser_id = ? AND revoked_at IS NULL', now, trust).changes;
+        return n + sessions > 0;
+      }
+      return this.db.run('UPDATE login_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL', now, id).changes === 1;
+    });
     if (ok) this.changes.emit('changed');
     return ok;
   }
 
   revokeAll(exceptId: string | null, now = Date.now()): number {
-    const n = this.db.run('UPDATE login_sessions SET revoked_at = ? WHERE revoked_at IS NULL AND id IS NOT ?', now, exceptId).changes;
-    if (n) this.changes.emit('changed');
-    return n;
+    const { sessions, trusts } = this.db.tx(() => {
+      // Credentials outlive login rows: also revoke dormant browsers after housekeeping.
+      const trusts = this.db.run(`UPDATE trusted_browsers SET revoked_at = ? WHERE revoked_at IS NULL
+        AND id IS NOT (SELECT trusted_browser_id FROM login_sessions WHERE id = ?)`, now, exceptId).changes;
+      const sessions = this.db.run('UPDATE login_sessions SET revoked_at = ? WHERE revoked_at IS NULL AND id IS NOT ?', now, exceptId).changes;
+      return { sessions, trusts };
+    });
+    if (sessions || trusts) this.changes.emit('changed');
+    return sessions;
   }
 
   /** Sign a key out everywhere (revoked, rotated, or no longer allowed in the console). */
   endForKey(apiKeyId: string, now = Date.now()): number {
+    this.db.run('UPDATE trusted_browsers SET revoked_at = ? WHERE api_key_id = ? AND revoked_at IS NULL', now, apiKeyId);
     const n = this.db.run('UPDATE login_sessions SET revoked_at = ? WHERE api_key_id = ? AND revoked_at IS NULL', now, apiKeyId).changes;
     // Fire even when no rows changed: the key itself may have changed (IP allowlist, expiry).
     this.changes.emit('changed');

@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState, type DragEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type DragEvent, type FormEvent, type CSSProperties } from 'react';
 import type { FileEntry } from '../../../../shared/api.js';
 import { fileUrl, get, post, qs, uploadFiles } from '../../api';
 import { ConfirmDialog, ErrorAlert, Modal, Spinner } from '../../components/ui';
 import { fmtBytes, fmtRelative } from '../../format';
 import { useI18n } from '../../i18n';
 import { Icon, type IconName } from '../../icons';
+import { PanelResizer } from '../../components/PanelResizer';
+import { usePanelWidth } from '../../components/panelSizing';
 
 const TEXT_PREVIEW_MAX = 1024 * 1024;
 
@@ -68,6 +70,7 @@ export function PreviewDialog({ entry, sessionId, onClose, onAttach }: { entry: 
 }
 
 export function FilesPanel({ startPath, sessionId, onAttach, onClose }: { startPath: string; sessionId?: string; onAttach?: (e: FileEntry) => void; onClose: () => void }) {
+  const panel = usePanelWidth('files');
   const { t, lang } = useI18n();
   const [dir, setDir] = useState(startPath);
   const [entries, setEntries] = useState<FileEntry[] | null>(null);
@@ -126,6 +129,8 @@ export function FilesPanel({ startPath, sessionId, onAttach, onClose }: { startP
   return (
     <aside
       className={`files-panel ${dragging ? 'dragging' : ''}`}
+      id="workspace-files-panel"
+      style={{ '--files-panel-width': `${panel.width}px` } as CSSProperties}
       aria-label={t('files.title')}
       onDragOver={(e) => {
         e.preventDefault();
@@ -134,6 +139,7 @@ export function FilesPanel({ startPath, sessionId, onAttach, onClose }: { startP
       onDragLeave={() => setDragging(false)}
       onDrop={onDrop}
     >
+      <PanelResizer edge="left" controls="workspace-files-panel" label={t('layout.resizeFiles')} {...panel} onChange={panel.setWidth} onReset={panel.reset} />
       <div className="panel-head">
         <Icon name="folder" />
         <h2>{t('files.title')}</h2>

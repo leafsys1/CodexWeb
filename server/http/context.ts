@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AuthState } from '../../shared/api.js';
 import { keyCanAllow, type ApiKey, type ApiKeyStore } from '../auth/apiKeys.js';
 import type { LoginSessionRow, LoginSessionStore } from '../auth/loginSessions.js';
+import type { TrustedBrowserStore } from '../auth/trustedBrowsers.js';
 import type { OwnerStore } from '../auth/owner.js';
 import type { SetupLinkStore } from '../auth/setupLink.js';
 import type { CodexBridge } from '../codex/bridge.js';
@@ -47,6 +48,7 @@ export interface AppDeps {
   owner: OwnerStore;
   setupLinks: SetupLinkStore;
   logins: LoginSessionStore;
+  trustedBrowsers: TrustedBrowserStore;
   sessions: SessionStore;
   requests: RequestLog;
   audit: AuditLog;
@@ -85,6 +87,12 @@ export function eventCtx(req: FastifyRequest): EventContext {
 export function authState(deps: AppDeps, req: FastifyRequest): AuthState {
   const k = req.auth.key;
   return {
+    trustedBrowserSupported: deps.config.secureCookies,
+    trustedBrowser: (() => {
+      const id = req.auth.login?.trusted_browser_id;
+      const row = id ? deps.trustedBrowsers.get(id) : undefined;
+      return row && deps.trustedBrowsers.isLive(row) ? { id: row.id, admin: row.admin_granted_at !== null } : null;
+    })(),
     setupComplete: deps.owner.exists(),
     loggedIn: req.auth.login !== null,
     admin: req.auth.admin,

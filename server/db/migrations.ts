@@ -231,4 +231,25 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX login_sessions_key ON login_sessions(api_key_id);
   `,
+  // v5: revocable browser credentials; no server-side idle expiry. Secrets are HMACs only.
+  `
+  CREATE TABLE trusted_browsers (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    api_key_id TEXT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    key_hash TEXT NOT NULL,
+    console_access TEXT NOT NULL,
+    admin_granted_at INTEGER,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL,
+    cookie_renewed_at INTEGER NOT NULL,
+    user_agent TEXT,
+    ip TEXT,
+    revoked_at INTEGER
+  );
+  CREATE INDEX trusted_browsers_key ON trusted_browsers(api_key_id);
+  ALTER TABLE login_sessions ADD COLUMN trusted_browser_id TEXT REFERENCES trusted_browsers(id);
+  ALTER TABLE login_sessions ADD COLUMN mfa_verified_at INTEGER;
+  CREATE INDEX login_sessions_trust ON login_sessions(trusted_browser_id);
+  `,
 ];

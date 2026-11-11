@@ -17,9 +17,10 @@ const TABS = ['overview', 'codex', 'requests', 'keys', 'mcp', 'files', 'security
 type Tab = (typeof TABS)[number];
 
 /** Keys never open the admin area: it needs the owner password and an authenticator code. */
-function Unlock({ onAuth }: { onAuth: (s: AuthState) => void }) {
+function Unlock({ onAuth, supported }: { onAuth: (s: AuthState) => void; supported?: boolean }) {
   const { t } = useI18n();
   const [password, setPassword] = useState('');
+  const [trustBrowser, setTrustBrowser] = useState(false);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -28,7 +29,7 @@ function Unlock({ onAuth }: { onAuth: (s: AuthState) => void }) {
     setBusy(true);
     setError(null);
     try {
-      onAuth(await post<AuthState>('/api/auth/admin', { password, code: code.replace(/\s/g, '') }));
+      onAuth(await post<AuthState>('/api/auth/admin', { password, code: code.replace(/\s/g, ''), ...(supported ? { trustBrowser } : {}) }));
     } catch (err) {
       setError(err);
       setCode('');
@@ -61,6 +62,13 @@ function Unlock({ onAuth }: { onAuth: (s: AuthState) => void }) {
           />
           <span className="hint">{t('login.codeHint')}</span>
         </div>
+        {supported ? (
+          <div className="field">
+            <label className="checkbox"><input type="checkbox" checked={trustBrowser} onChange={(e) => setTrustBrowser(e.target.checked)} />{t('browserTrust.adminOption')}</label>
+            <span className="hint">{t('browserTrust.adminHint')}</span>
+            <span className="hint">{t('browserTrust.hint')}</span>
+          </div>
+        ) : null}
         <LockedOrError error={error} />
         <p />
         <button type="submit" className="btn primary" disabled={busy || !password || code.replace(/\s/g, '').length !== 6}>
@@ -80,6 +88,7 @@ export function AdminPage({ auth, onAuth }: { auth: AuthState; onAuth: (s: AuthS
   if (!auth.admin || expired) {
     return (
       <Unlock
+        supported={auth.trustedBrowserSupported}
         onAuth={(s) => {
           setExpired(false);
           onAuth(s);
@@ -112,7 +121,7 @@ export function AdminPage({ auth, onAuth }: { auth: AuthState; onAuth: (s: AuthS
           {tab === 'overview' ? <OverviewTab onAdminLost={onAdminLost} /> : null}
           {tab === 'codex' ? <CodexTab onAdminLost={onAdminLost} /> : null}
           {tab === 'requests' ? <RequestsTab onAdminLost={onAdminLost} /> : null}
-          {tab === 'keys' ? <ApiKeysTab onAdminLost={onAdminLost} /> : null}
+          {tab === 'keys' ? <ApiKeysTab onAdminLost={onAdminLost} auth={auth} onAuth={onAuth} /> : null}
           {tab === 'mcp' ? <McpTab onAdminLost={onAdminLost} /> : null}
           {tab === 'files' ? <TransfersTab onAdminLost={onAdminLost} /> : null}
           {tab === 'security' ? <SecurityTab onAdminLost={onAdminLost} /> : null}

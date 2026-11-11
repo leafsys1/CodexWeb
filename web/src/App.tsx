@@ -73,7 +73,7 @@ export function App() {
     return (
       <div className="app">
         <Topbar auth={auth} />
-        <main className="center-page">{!auth.setupComplete ? <SetupWizard onDone={setAuth} /> : <SignInPage onSignedIn={setAuth} />}</main>
+        <main className="center-page">{!auth.setupComplete ? <SetupWizard onDone={setAuth} /> : <SignInPage onSignedIn={setAuth} trustedBrowserSupported={auth.trustedBrowserSupported} />}</main>
       </div>
     );
   }

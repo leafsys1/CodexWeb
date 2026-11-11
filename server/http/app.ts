@@ -4,8 +4,9 @@ import cookie from '@fastify/cookie';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import Fastify, { LogController, type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from 'fastify';
+import { TRUST_COOKIE, trustCookieOptions } from '../auth/trustedBrowsers.js';
 import { ApiError } from '../lib/errors.js';
-import { clientIp, eventCtx, sessionCookie, type AppDeps } from './context.js';
+import { clientIp, cookieOptions, eventCtx, sessionCookie, type AppDeps } from './context.js';
 import { handleError } from './errorHandler.js';
 import { CSP } from './headers.js';
 import { registerAdminRoutes } from './routes/admin.js';
@@ -70,7 +71,19 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
     req.auth = { login: null, key: null, admin: false };
     const ip = clientIp(req);
     const secret = req.cookies[cookieName];
-    const login = secret ? deps.logins.validate(secret) : null;
+    let login = secret ? deps.logins.validate(secret) : null;
+    const trustSecret = config.secureCookies ? req.cookies[TRUST_COOKIE] : undefined;
+    const trust = trustSecret ? deps.trustedBrowsers.validate(trustSecret) : null;
+    // A live ordinary sign-in is never silently switched to a different key/browser.
+    if (!login && trust) {
+      const boundKey = deps.keys.get(trust.api_key_id);
+      if (boundKey && deps.keys.consoleProblem(boundKey, ip) === null) {
+        const restored = deps.logins.create(boundKey.id, ip, req.headers['user-agent']);
+        deps.trustedBrowsers.attach(restored.row.id, trust.id);
+        login = deps.logins.get(restored.row.id)!;
+        reply.setCookie(cookieName, restored.secret, cookieOptions(config, Math.floor(config.sessions.maxMs / 1000)));
+      }
+    }
     const key = login ? deps.keys.get(login.api_key_id) : undefined;
     if (login && key) {
       // The key is checked on every request: revoking it, letting it expire or taking away
@@ -80,6 +93,9 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
         req.auth = { login, key, admin: deps.logins.isAdmin(login) };
         deps.logins.touch(login, ip);
         deps.keys.touch(key, ip);
+        if (trust && trust.id === login.trusted_browser_id && deps.trustedBrowsers.touch(trust, ip)) {
+          reply.setCookie(TRUST_COOKIE, trustSecret!, trustCookieOptions);
+        }
       } else if (problem === 'ip_not_allowed') {
         audit.security('api_key_rejected', { apiKeyId: key.id, ip, userAgent: req.headers['user-agent'] }, { reason: problem, via: 'console' });
       } else {

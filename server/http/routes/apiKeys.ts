@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { API_KEY_SCOPES, CONSOLE_ACCESS, DANGEROUS_SCOPES, QUOTA_PERIODS, type ApiKeySecret } from '../../../shared/api.js';
+import { API_KEY_SCOPES, CONSOLE_ACCESS, DANGEROUS_SCOPES, QUOTA_PERIODS, type ApiKeySecret, type TrustedBrowserInfo } from '../../../shared/api.js';
 import type { ApiKeySettings } from '../../auth/apiKeys.js';
 import { ApiError } from '../../lib/errors.js';
 import { parseCidr } from '../../lib/net.js';
@@ -68,6 +68,24 @@ export function registerApiKeyRoutes(app: FastifyInstance, deps: AppDeps): void 
     if (!key) throw new ApiError(404, 'api_key_not_found');
     return queries.keyInfo(key, keys, signInCounts().get(id) ?? 0);
   };
+
+  app.get('/api/admin/trusted-browsers', ADMIN, async (req) => {
+    const rows: TrustedBrowserInfo[] = deps.trustedBrowsers.list().map((row) => {
+      const key = keys.get(row.api_key_id);
+      return { id: row.id, apiKeyId: row.api_key_id, apiKeyLabel: key?.label ?? null,
+        access: key?.consoleAccess ?? 'none', admin: row.admin_granted_at !== null,
+        current: row.id === req.auth.login!.trusted_browser_id, valid: deps.trustedBrowsers.isLive(row),
+        createdAt: row.created_at, lastUsedAt: row.last_used_at, ip: row.ip, userAgent: row.user_agent };
+    });
+    return { browsers: rows };
+  });
+
+  app.delete('/api/admin/trusted-browsers/:id', ADMIN, async (req) => {
+    const { id } = z.object({ id: z.string().min(1).max(100) }).parse(req.params);
+    if (!deps.trustedBrowsers.revoke(id)) throw new ApiError(404, 'not_found');
+    audit.security('sessions_revoked', eventCtx(req), { action: 'browserTrust.revoked', browser: id });
+    return { ok: true };
+  });
 
   app.get('/api/admin/api-keys', ADMIN, async () => {
     const counts = signInCounts();

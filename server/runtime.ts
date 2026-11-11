@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { ApiKeyStore } from './auth/apiKeys.js';
+import { TrustedBrowserStore } from './auth/trustedBrowsers.js';
 import { LoginSessionStore } from './auth/loginSessions.js';
 import { OwnerStore } from './auth/owner.js';
 import { SetupLinkStore } from './auth/setupLink.js';
@@ -27,12 +28,14 @@ import { Workspace } from './services/workspace.js';
 export function openStores(config: AppConfig, warn: (msg: string) => void = console.warn) {
   const secrets = loadOrCreateSecrets(config.dataDir, warn);
   const db = new Db(path.join(config.dataDir, 'codexconsole.db'));
+  const logins = new LoginSessionStore(db, secrets.pepper, config.sessions);
   return {
     db,
     secrets,
     owner: new OwnerStore(db, secrets.pepper),
     setupLinks: new SetupLinkStore(db, secrets.pepper),
-    logins: new LoginSessionStore(db, secrets.pepper, config.sessions),
+    logins,
+    trustedBrowsers: new TrustedBrowserStore(db, secrets.pepper, logins),
     keys: new ApiKeyStore(db, secrets.pepper),
     audit: new AuditLog(db),
   };
@@ -120,6 +123,7 @@ export async function createRuntime(config: AppConfig, opts: RuntimeOptions): Pr
     owner: stores.owner,
     setupLinks: stores.setupLinks,
     logins: stores.logins,
+    trustedBrowsers: stores.trustedBrowsers,
     keys: stores.keys,
     audit: stores.audit,
     sessions,

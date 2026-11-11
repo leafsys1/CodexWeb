@@ -5,6 +5,7 @@ import {
   DANGEROUS_SCOPES,
   QUOTA_PERIODS,
   type ApiKeyInfo,
+  type AuthState,
   type ApiKeyLimits,
   type ApiKeyScope,
   type ApiKeySecret,
@@ -25,6 +26,7 @@ import { Icon } from '../../icons';
 import { navigate } from '../../router';
 import { DailyColumns } from './charts';
 import { useAdminData } from './common';
+import { TrustedBrowsers } from './TrustedBrowsers';
 import { statusTone } from './RequestsTab';
 
 const SANDBOXES: SandboxMode[] = ['read-only', 'workspace-write', 'danger-full-access'];
@@ -660,7 +662,7 @@ function SignIns({ logins, reload, onError }: { logins: LoginSessionInfo[] | nul
   );
 }
 
-export function ApiKeysTab({ onAdminLost }: { onAdminLost: () => void }) {
+export function ApiKeysTab({ onAdminLost, auth, onAuth }: { onAdminLost: () => void; auth: AuthState; onAuth: (s: AuthState) => void }) {
   const { t, lang } = useI18n();
   const me = useSignedInKey();
   const { data, error, reload } = useAdminData<{ keys: ApiKeyInfo[]; api: { enabled: boolean; baseUrl: string }; console: { url: string } }>('/api/admin/api-keys', onAdminLost, 20_000);
@@ -807,6 +809,7 @@ export function ApiKeysTab({ onAdminLost }: { onAdminLost: () => void }) {
         </div>
       )}
 
+      {auth.trustedBrowserSupported ? <TrustedBrowsers auth={auth} onAuth={onAuth} onAdminLost={onAdminLost} /> : null}
       <SignIns logins={logins.data?.logins ?? null} reload={reloadAll} onError={setActionError} />
 
       {creating || editing ? (

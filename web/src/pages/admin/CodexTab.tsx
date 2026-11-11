@@ -442,36 +442,33 @@ function SkillsCard({ onAdminLost }: { onAdminLost: () => void }) {
   const { t } = useI18n();
   const data = useAdminData<{ skills: Any[] }>('/api/admin/codex/skills', onAdminLost);
   const { busy, error, run } = useAction();
+  const [query, setQuery] = useState('');
+  const skills = data.data?.skills ?? [];
+  const list = skills.filter((skill) => matchesCatalog(query, skill.name, skill.description, skill.path, skill.scope));
   return (
-    <Card id="skills" icon="sparkle" title={t('skills.title')}>
+    <Card id="skills" className="codex-catalog" icon="sparkle" title={t('skills.title')}>
       <ErrorAlert error={data.error ?? error} />
-      {!data.data ? (
-        <Spinner />
-      ) : data.data.skills.length === 0 ? (
-        <p className="empty compact">{t('skills.none')}</p>
-      ) : (
-        <ul className="list-rows">
-          {data.data.skills.map((s) => (
-            <li key={s.path}>
-              <div className="grow">
-                <div className="strong">
-                  {s.name} <span className="badge">{s.scope}</span>
+      <CatalogSearch id="codex-skills" label={t('codexAdmin.searchSkills')} query={query} onChange={setQuery} shown={list.length} total={skills.length} />
+      <CatalogResults id="codex-skills" label={t('skills.title')}>
+        {!data.data ? <Spinner /> : list.length === 0 ? (
+          <p className="empty compact">{t(skills.length ? 'codexAdmin.noMatches' : 'skills.none')}</p>
+        ) : (
+          <ul className="list-rows">
+            {list.map((skill) => (
+              <li key={skill.path}>
+                <div className="grow">
+                  <div className="strong">{skill.name} <span className="badge">{skill.scope}</span></div>
+                  <CatalogDescription text={skill.description || skill.path || ''} label={skill.name} />
                 </div>
-                <div className="muted small-text">{s.description}</div>
-              </div>
-              <Switch
-                checked={Boolean(s.enabled)}
-                label={s.name}
-                disabled={busy}
-                onChange={(v) => void run(async () => {
-                  await post('/api/admin/codex/skills', { path: s.path, enabled: v });
+                <Switch checked={Boolean(skill.enabled)} label={skill.name} disabled={busy} onChange={(enabled) => void run(async () => {
+                  await post('/api/admin/codex/skills', { path: skill.path, enabled });
                   await data.reload();
-                })}
-              />
-            </li>
-          ))}
-        </ul>
-      )}
+                })} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </CatalogResults>
     </Card>
   );
 }
@@ -479,29 +476,32 @@ function SkillsCard({ onAdminLost }: { onAdminLost: () => void }) {
 function HooksCard({ onAdminLost }: { onAdminLost: () => void }) {
   const { t } = useI18n();
   const data = useAdminData<{ data: Any[] }>('/api/admin/codex/hooks', onAdminLost);
-  const hooks = (data.data?.data ?? []).flatMap((e) => (e.hooks ?? []).map((h: Any) => ({ ...h, cwd: e.cwd })));
-  const problems = (data.data?.data ?? []).flatMap((e) => [...(e.errors ?? []), ...(e.warnings ?? [])]);
+  const [query, setQuery] = useState('');
+  const hooks = (data.data?.data ?? []).flatMap((entry) => (entry.hooks ?? []).map((hook: Any) => ({ ...hook, cwd: entry.cwd })));
+  const problems = (data.data?.data ?? []).flatMap((entry) => [...(entry.errors ?? []), ...(entry.warnings ?? [])]);
+  const list = hooks.filter((hook) => matchesCatalog(query, hook.event, hook.handlerType, hook.command, hook.tool, hook.server, hook.cwd));
   return (
-    <Card id="hooks" icon="link" title={t('codexAdmin.hooks')}>
+    <Card id="hooks" className="codex-catalog" icon="link" title={t('codexAdmin.hooks')}>
       <ErrorAlert error={data.error} />
-      {!data.data ? (
-        <Spinner />
-      ) : hooks.length === 0 ? (
-        <p className="empty compact">{t('codexAdmin.noHooks')}</p>
-      ) : (
-        <ul className="list-rows">
-          {hooks.map((h, i) => (
-            <li key={i}>
-              <div className="grow">
-                <div className="strong">{h.event ?? h.handlerType}</div>
-                <div className="muted small-text mono clip-text">{h.command ?? h.tool ?? h.server ?? JSON.stringify(h)}</div>
-              </div>
-              <span className="badge">{h.handlerType}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {problems.length ? <pre className="log">{problems.map((p) => (typeof p === 'string' ? p : JSON.stringify(p))).join('\n')}</pre> : null}
+      <CatalogSearch id="codex-hooks" label={t('codexAdmin.searchHooks')} query={query} onChange={setQuery} shown={list.length} total={hooks.length} />
+      <CatalogResults id="codex-hooks" label={t('codexAdmin.hooks')}>
+        {!data.data ? <Spinner /> : list.length === 0 ? (
+          <p className="empty compact">{t(hooks.length ? 'codexAdmin.noMatches' : 'codexAdmin.noHooks')}</p>
+        ) : (
+          <ul className="list-rows">
+            {list.map((hook, index) => (
+              <li key={index}>
+                <div className="grow">
+                  <div className="strong">{hook.event ?? hook.handlerType}</div>
+                  <div className="mono"><CatalogDescription text={hook.command ?? hook.tool ?? hook.server ?? JSON.stringify(hook)} label={hook.event ?? hook.handlerType ?? t('codexAdmin.hooks')} /></div>
+                </div>
+                <span className="badge">{hook.handlerType}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {problems.length ? <pre className="log">{problems.map((problem) => typeof problem === 'string' ? problem : JSON.stringify(problem)).join('\n')}</pre> : null}
+      </CatalogResults>
     </Card>
   );
 }
@@ -598,56 +598,46 @@ function ImportCard({ onAdminLost }: { onAdminLost: () => void }) {
 function ConfigCard({ onAdminLost }: { onAdminLost: () => void }) {
   const { t } = useI18n();
   const cfg = useAdminData<Any>('/api/admin/codex/config', onAdminLost);
+  const [query, setQuery] = useState('');
   const [key, setKey] = useState('');
   const [value, setValue] = useState('');
   const { busy, error, run } = useAction();
   const [parseError, setParseError] = useState(false);
   const layers: Any[] = cfg.data?.layers ?? [];
+  const lines = cfg.data ? JSON.stringify(cfg.data.config ?? {}, null, 2).split('\n') : [];
+  const needle = query.trim().toLocaleLowerCase();
+  const matched = lines.map((line, index) => ({ line, index })).filter(({ line }) => !needle || line.toLocaleLowerCase().includes(needle));
   return (
-    <Card id="config" icon="file" title={t('codexAdmin.config')}>
+    <Card id="config" className="codex-catalog" icon="file" title={t('codexAdmin.config')}>
       <ErrorAlert error={cfg.error ?? error} />
+      <CatalogSearch id="codex-config" label={t('codexAdmin.searchConfig')} query={query} onChange={setQuery} shown={matched.length} total={lines.length} />
+      <CatalogResults id="codex-config" label={t('codexAdmin.effectiveConfig')}>
+        {!cfg.data ? cfg.error ? null : <Spinner /> : matched.length === 0 ? <p className="empty compact">{t('codexAdmin.noMatches')}</p> : (
+          <pre className="codex-config-view mono">{needle ? matched.map(({ line, index }) => `${index + 1}  ${line}`).join('\n') : lines.join('\n')}</pre>
+        )}
+      </CatalogResults>
       {cfg.data ? (
-        <>
-          <div className="tag-list" style={{ marginBottom: 10 }}>
-            {layers.map((l, i) => (
-              <span key={i} className={`badge ${l.disabledReason ? 'warn' : ''}`} title={l.name?.file ?? l.disabledReason ?? undefined}>
-                {l.name?.type}
-                {l.name?.profile ? `:${l.name.profile}` : ''}
-              </span>
-            ))}
+        <details className="advanced config-editor">
+          <summary>{t('codexAdmin.editConfig')}</summary>
+          <div className="tag-list" style={{ margin: '10px 0' }}>
+            {layers.map((layer, index) => <span key={index} className={`badge ${layer.disabledReason ? 'warn' : ''}`} title={layer.name?.file ?? layer.disabledReason ?? undefined}>{layer.name?.type}{layer.name?.profile ? `:${layer.name.profile}` : ''}</span>)}
           </div>
-          <details className="advanced">
-            <summary>{t('codexAdmin.effectiveConfig')}</summary>
-            <pre className="log config-view">{JSON.stringify(cfg.data.config, null, 2)}</pre>
-          </details>
-          <form
-            className="config-edit"
-            onSubmit={(e) => {
-              e.preventDefault();
-              let parsed: unknown;
-              try {
-                parsed = value.trim() === '' ? null : JSON.parse(value);
-              } catch {
-                parsed = value;
-              }
-              setParseError(false);
-              void run(async () => {
-                await put('/api/admin/codex/config', { edits: [{ keyPath: key.trim(), value: parsed }] });
-                await cfg.reload();
-                setValue('');
-              });
-            }}
-          >
-            <input aria-label={t('codexAdmin.keyPath')} className="mono" value={key} onChange={(e) => setKey(e.target.value)} placeholder={t('codexAdmin.keyPathPlaceholder')} spellCheck={false} />
-            <input aria-label={t('codexAdmin.value')} className="mono grow" value={value} onChange={(e) => setValue(e.target.value)} placeholder={t('codexAdmin.valuePlaceholder')} spellCheck={false} aria-invalid={parseError} />
-            <button type="submit" className="btn primary" disabled={busy || !/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/.test(key.trim())}>
-              {t('common.save')}
-            </button>
+          <form className="config-edit" onSubmit={(event) => {
+            event.preventDefault();
+            let parsed: unknown;
+            try { parsed = value.trim() === '' ? null : JSON.parse(value); } catch { parsed = value; }
+            setParseError(false);
+            void run(async () => {
+              await put('/api/admin/codex/config', { edits: [{ keyPath: key.trim(), value: parsed }] });
+              await cfg.reload(); setValue('');
+            });
+          }}>
+            <input aria-label={t('codexAdmin.keyPath')} className="mono" value={key} onChange={(event) => setKey(event.target.value)} placeholder={t('codexAdmin.keyPathPlaceholder')} spellCheck={false} />
+            <input aria-label={t('codexAdmin.value')} className="mono grow" value={value} onChange={(event) => setValue(event.target.value)} placeholder={t('codexAdmin.valuePlaceholder')} spellCheck={false} aria-invalid={parseError} />
+            <button type="submit" className="btn primary" disabled={busy || !/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/.test(key.trim())}>{t('common.save')}</button>
           </form>
-        </>
-      ) : cfg.error ? null : (
-        <Spinner />
-      )}
+        </details>
+      ) : null}
     </Card>
   );
 }
@@ -732,10 +722,10 @@ export function CodexTab({ onAdminLost }: { onAdminLost: () => void }) {
         <AccountCard onAdminLost={onAdminLost} />
         <DefaultsCard onAdminLost={onAdminLost} />
       </div>
-      <div className="codex-catalogs">
-        <FeaturesCard onAdminLost={onAdminLost} />
-        <PluginsCard onAdminLost={onAdminLost} />
-        <AppsCard onAdminLost={onAdminLost} />
+      <div className="codex-catalogs codex-workbench">
+        <SkillsCard onAdminLost={onAdminLost} />
+        <HooksCard onAdminLost={onAdminLost} />
+        <ConfigCard onAdminLost={onAdminLost} />
       </div>
       <details className="codex-more-tools">
         <summary>
@@ -743,15 +733,15 @@ export function CodexTab({ onAdminLost }: { onAdminLost: () => void }) {
           <span className="muted small-text codex-more-tools-hint">{t('codexAdmin.moreToolsHint' as MessageKey)}</span>
         </summary>
         <div className="codex-more-tools-content">
-          <div className="grid-2">
-            <SkillsCard onAdminLost={onAdminLost} />
-            <HooksCard onAdminLost={onAdminLost} />
+          <div className="codex-catalogs">
+            <FeaturesCard onAdminLost={onAdminLost} />
+            <PluginsCard onAdminLost={onAdminLost} />
+            <AppsCard onAdminLost={onAdminLost} />
           </div>
           <div className="grid-2">
             <MemoriesCard onAdminLost={onAdminLost} />
             <ImportCard onAdminLost={onAdminLost} />
           </div>
-          <ConfigCard onAdminLost={onAdminLost} />
           <DiagnosticsCard onAdminLost={onAdminLost} />
         </div>
       </details>

@@ -1,5 +1,7 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
+import { ADMIN_MAX_MS } from '../../auth/loginSessions.js';
+import { TRUST_COOKIE, trustCookieOptions } from '../../auth/trustedBrowsers.js';
 import { ApiError } from '../../lib/errors.js';
 import { authState, clientIp, cookieOptions, eventCtx, sessionCookie, type AppDeps } from '../context.js';
 
@@ -13,11 +15,31 @@ const ADMIN_FAILS_GLOBAL = 20;
 const KEY_FAILS_PER_IP = 10;
 const KEY_FAILS_FLOOD = 100;
 
-const keyBody = z.object({ key: z.string().min(1).max(200) }).strict();
-const adminBody = z.object({ password: z.string().min(1).max(1024), code: z.string().min(1).max(16) }).strict();
+const keyBody = z.object({ key: z.string().min(1).max(200), trustBrowser: z.boolean().optional() }).strict();
+const adminBody = z.object({ password: z.string().min(1).max(1024), code: z.string().min(1).max(16), trustBrowser: z.boolean().optional() }).strict();
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
-  const { config, limiter, audit, owner, logins, keys } = deps;
+  const { config, limiter, audit, owner, logins, keys, trustedBrowsers } = deps;
+
+  function grantTrust(req: FastifyRequest, reply: FastifyReply, admin: boolean): void {
+    if (!config.secureCookies) throw new ApiError(400, 'bad_request', 'Browser trust requires HTTPS.');
+    const login = logins.get(req.auth.login!.id)!;
+    if (admin && (!req.auth.admin || login.mfa_verified_at === null || Date.now() - login.mfa_verified_at > ADMIN_MAX_MS)) {
+      throw new ApiError(403, 'admin_required');
+    }
+    // Replace, rather than accumulate, credentials for this browser. Revoke all descendants.
+    const old = login.trusted_browser_id ?? trustedBrowsers.validate(req.cookies[TRUST_COOKIE] ?? '')?.id;
+    const created = deps.db.tx(() => {
+      const created = trustedBrowsers.create(req.auth.key!.id, admin, clientIp(req), req.headers['user-agent']);
+      // Detach this authenticated session before revoking its former credential.
+      trustedBrowsers.attach(login.id, created.row.id);
+      if (old) trustedBrowsers.revoke(old);
+      return created;
+    });
+    req.auth.login = logins.get(login.id)!;
+    reply.setCookie(TRUST_COOKIE, created.secret, trustCookieOptions);
+    audit.security('login_success', eventCtx(req), { action: 'browserTrust.granted', browser: created.row.id, admin });
+  }
   const cookieName = sessionCookie(config);
 
   /** Throws login_locked when too many recent failures share this address (or overall, if `global` is set). */
@@ -38,7 +60,8 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
   // Sign in with an API key: the only thing a browser needs.
   app.post('/api/auth/key', { config: { auth: 'public' } }, async (req, reply) => {
     if (!owner.exists()) throw new ApiError(503, 'setup_required');
-    const { key: token } = keyBody.parse(req.body);
+    const { key: token, trustBrowser } = keyBody.parse(req.body);
+    if (trustBrowser && !config.secureCookies) throw new ApiError(400, 'bad_request');
     const ip = clientIp(req);
     const flood = limiter.usage('key:all', LOCK_WINDOW_MS) >= KEY_FAILS_FLOOD;
     try {
@@ -68,30 +91,38 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (problem) throw fail(401, problem, problem, key.id);
 
     // A new sign-in replaces whatever this browser was signed in with before.
-    const previous = req.cookies[cookieName] ? logins.validate(req.cookies[cookieName]!) : null;
+    const previous = req.auth.login;
+    const previousTrust = trustedBrowsers.validate(req.cookies[TRUST_COOKIE] ?? '');
+    if (previousTrust) trustedBrowsers.revoke(previousTrust.id);
+    reply.clearCookie(TRUST_COOKIE, { path: '/', secure: true, httpOnly: true, sameSite: 'strict' });
     if (previous) logins.revoke(previous.id);
     limiter.reset(`key:ip:${ip}`);
     const { row, secret } = logins.create(key.id, ip, req.headers['user-agent']);
     keys.touch(key, ip);
     reply.setCookie(cookieName, secret, cookieOptions(config, Math.floor(config.sessions.maxMs / 1000)));
     req.auth = { login: row, key, admin: false };
+    if (trustBrowser) grantTrust(req, reply, false);
     audit.security('login_success', eventCtx(req), { via: 'key', session: row.id, access: key.consoleAccess });
     return authState(deps, req);
   });
 
   app.post('/api/auth/logout', { config: { auth: 'public' } }, async (req, reply) => {
+    const trust = trustedBrowsers.validate(req.cookies[TRUST_COOKIE] ?? '');
+    if (trust) trustedBrowsers.revoke(trust.id);
     if (req.auth.login) {
       logins.revoke(req.auth.login.id);
       audit.security('logout', eventCtx(req));
     }
     reply.clearCookie(cookieName, { path: '/' });
+    reply.clearCookie(TRUST_COOKIE, { path: '/', secure: true, httpOnly: true, sameSite: 'strict' });
     req.auth = { login: null, key: null, admin: false };
     return authState(deps, req);
   });
 
   // The admin area needs the owner password and an authenticator code on top of a key sign-in.
-  app.post('/api/auth/admin', { config: { auth: 'login' } }, async (req) => {
-    const { password, code } = adminBody.parse(req.body);
+  app.post('/api/auth/admin', { config: { auth: 'login' } }, async (req, reply) => {
+    const { password, code, trustBrowser } = adminBody.parse(req.body);
+    if (trustBrowser && !config.secureCookies) throw new ApiError(400, 'bad_request');
     const ip = clientIp(req);
     try {
       assertNotLocked('admin', ip, ADMIN_FAILS_PER_IP, ADMIN_FAILS_GLOBAL);
@@ -111,10 +142,22 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
     logins.markAdminVerified(req.auth.login!.id);
     audit.security('admin_verify_success', eventCtx(req));
     req.auth.admin = true;
+    if (trustBrowser) grantTrust(req, reply, true);
+    return authState(deps, req);
+  });
+
+  app.post('/api/auth/trusted-browser', { config: { auth: 'login' } }, async (req, reply) => {
+    const { admin } = z.object({ admin: z.boolean() }).strict().parse(req.body);
+    grantTrust(req, reply, admin);
     return authState(deps, req);
   });
 
   app.post('/api/auth/admin/lock', { config: { auth: 'login' } }, async (req) => {
+    const trustId = req.auth.login!.trusted_browser_id;
+    if (trustId) {
+      trustedBrowsers.dropAdmin(trustId);
+      audit.security('sessions_revoked', eventCtx(req), { action: 'browserTrust.adminDropped', browser: trustId });
+    }
     logins.dropAdmin(req.auth.login!.id);
     req.auth.admin = false;
     return authState(deps, req);

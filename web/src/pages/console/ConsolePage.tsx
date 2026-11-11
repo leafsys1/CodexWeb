@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import type { ApprovalInfo, ModelInfo, PendingQuestion, SessionInfo } from '../../../../shared/api.js';
 import { get, qs } from '../../api';
 import { useSignedInKey } from '../../auth';
@@ -9,9 +9,12 @@ import { Icon } from '../../icons';
 import { navigate, usePath } from '../../router';
 import { ImportDialog, NewSessionDialog } from './dialogs';
 import { SessionView } from './SessionView';
+import { PanelResizer } from '../../components/PanelResizer';
+import { usePanelWidth } from '../../components/panelSizing';
 
 export function ConsolePage() {
   const { t, lang } = useI18n();
+  const panel = usePanelWidth('sessions');
   // Importing Codex sessions reaches folders anywhere on the host: full-console keys only.
   const canImport = useSignedInKey()?.access !== 'folder';
   const path = usePath();
@@ -142,9 +145,10 @@ export function ConsolePage() {
   const titleOf = (id: string) => sessions?.find((s) => s.id === id)?.title || t('sessions.untitled');
 
   return (
-    <div className={`console ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+    <div className={`console ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`} style={{ '--session-sidebar-width': `${panel.width}px` } as CSSProperties}>
       {sidebarOpen ? <div className="scrim only-mobile" onClick={closeSidebar} /> : null}
       <aside id="session-sidebar" className={`sidebar ${sidebarOpen ? 'open' : ''}`} aria-label={t('sessions.title')} aria-hidden={!sidebarExpanded} inert={!sidebarExpanded}>
+        <PanelResizer edge="right" controls="session-sidebar" label={t('layout.resizeSessions')} {...panel} onChange={panel.setWidth} onReset={panel.reset} />
         <div className="sidebar-head">
           <div className="sidebar-actions">
             <button type="button" className="btn primary" onClick={() => setDialog('new')}>

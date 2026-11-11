@@ -88,7 +88,31 @@ export const APPROVAL_DECISIONS: readonly ApprovalDecision[] = ['accept', 'accep
 export const SAFE_APPROVAL_DECISIONS: readonly ApprovalDecision[] = ['decline', 'cancel'];
 export type ApprovalKind = 'command' | 'fileChange' | 'permissions';
 
+/** GET /api/admin/trusted-browsers -> { browsers: TrustedBrowserInfo[] } (admin only).
+ * DELETE /api/admin/trusted-browsers/:id -> { ok: true }; ends ALL derived sessions.
+ * POST /api/auth/trusted-browser { admin: boolean } -> AuthState (login required).
+ * admin=true additionally requires this session to have performed MFA, not restored it.
+ * POST /api/auth/key and /api/auth/admin accept optional trustBrowser: boolean.
+ * Unchecked/omitted never grants long-term trust. Restoring trust never performs MFA.
+ */
+export interface TrustedBrowserInfo {
+  id: string;
+  apiKeyId: string;
+  apiKeyLabel: string | null;
+  access: ConsoleAccess;
+  admin: boolean;
+  current: boolean;
+  valid: boolean;
+  createdAt: number;
+  lastUsedAt: number;
+  ip: string | null;
+  userAgent: string | null;
+}
+
 export interface AuthState {
+  /** Missing on older backends; clients must not send new login fields in that case. HTTPS only. */
+  trustedBrowserSupported?: boolean;
+  trustedBrowser?: { id: string; admin: boolean } | null;
   setupComplete: boolean;
   loggedIn: boolean;
   /** Admin area unlocked with the owner password and an authenticator code. */

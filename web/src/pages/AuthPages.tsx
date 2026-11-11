@@ -163,9 +163,10 @@ export function LockedOrError({ error }: { error: unknown }) {
 }
 
 /** The only thing a browser needs: one of your API keys. */
-export function SignInPage({ onSignedIn }: { onSignedIn: (state: AuthState) => void }) {
+export function SignInPage({ onSignedIn, trustedBrowserSupported }: { onSignedIn: (state: AuthState) => void; trustedBrowserSupported?: boolean }) {
   const { t } = useI18n();
   const [key, setKey] = useState('');
+  const [trustBrowser, setTrustBrowser] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
@@ -174,7 +175,7 @@ export function SignInPage({ onSignedIn }: { onSignedIn: (state: AuthState) => v
     setBusy(true);
     setError(null);
     try {
-      onSignedIn(await post<AuthState>('/api/auth/key', { key: key.trim() }));
+      onSignedIn(await post<AuthState>('/api/auth/key', { key: key.trim(), ...(trustedBrowserSupported ? { trustBrowser } : {}) }));
     } catch (err) {
       setError(err);
       setBusy(false);
@@ -200,6 +201,12 @@ export function SignInPage({ onSignedIn }: { onSignedIn: (state: AuthState) => v
           autoFocus
         />
       </div>
+      {trustedBrowserSupported ? (
+        <div className="field">
+          <label className="checkbox"><input type="checkbox" checked={trustBrowser} onChange={(e) => setTrustBrowser(e.target.checked)} />{t('browserTrust.option')}</label>
+          <span className="hint">{t('browserTrust.hint')}</span>
+        </div>
+      ) : null}
       <LockedOrError error={error} />
       <p />
       <button type="submit" className="btn primary" disabled={busy || !key.trim()}>

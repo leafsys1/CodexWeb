@@ -65,9 +65,8 @@ export function Topbar({ auth, onSignOut }: { auth: AuthState; onSignOut?: () =>
   return (
     <header className="topbar">
       <a className="brand" href="/" onClick={loggedIn ? go('/') : undefined}>
-        <span className="brand-mark">
-          <Icon name="terminal" size={16} />
-        </span>
+        <img className="brand-logo brand-logo-light" src="/codex-logo.webp" width={30} height={30} alt="" aria-hidden="true" />
+        <img className="brand-logo brand-logo-dark" src="/codex-logo-dark.webp" width={30} height={30} alt="" aria-hidden="true" />
         <span className="name">{t('app.name')}</span>
       </a>
       {loggedIn ? (
