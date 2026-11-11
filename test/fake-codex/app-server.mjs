@@ -475,6 +475,9 @@ const handlers = {
   },
   'turn/start': (p) => {
     const t = getThread(p.threadId, true);
+    if (process.env.FAKE_CODEX_STALE_USAGE_ON_START === '1' && t.turns.length) {
+      notify('thread/tokenUsage/updated', { threadId: t.id, turnId: t.turns.at(-1).id, tokenUsage: { total: { ...t.tokens }, last: zeroTokens(), modelContextWindow: 200_000 } });
+    }
     const text = (p.input ?? []).filter((i) => i.type === 'text').map((i) => i.text).join('\n');
     if (!t.preview) t.preview = text.slice(0, 100);
     const handle = beginTurnDeferred(t, p.input ?? []);

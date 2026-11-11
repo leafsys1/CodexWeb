@@ -1,0 +1,110 @@
+CodexWeb stale-turn repair: sanitized validation transcript
+Date: 2026-11-11; timezone: Asia/Shanghai (UTC+8)
+Repository baseline: 3a37e69651722043a2e1765f58aaa307f7229d74
+Node: v26.5.0
+Architecture: x86_64
+package-lock.json SHA256: d71721baa6a94d5f0255eecbc11e486b6a76763529747046c1165ff448a08129
+
+Validated source SHA256:
+a6aebf8758fc63d7a49218e9f96a65aa16aa2ac01404417aa108835872aafb1f  server/codex/turns.ts
+3e67df7189ee49d2a0710bf6c64043cebac879ada876e0a20da6b063d9c1f88a  test/fake-codex/app-server.mjs
+722ac9af412430b69e528dc605284697247b1d147149d7b15a12e425587c8a1b  test/stale-turn-regression.test.ts
+
+--- regression-before.log (paths redacted; historical execution) ---
+> codexweb@0.1.0 test
+> vitest run test/stale-turn-regression.test.ts
+
+
+ RUN  v4.1.12 <repository>
+
+ ❯ test/stale-turn-regression.test.ts (2 tests | 2 failed) 3313ms
+   × does not bind a new prompt to the previous turn from a token usage notification 1835ms
+   × recovers a missing completion when Codex reports no active turn on Stop 1475ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/stale-turn-regression.test.ts > does not bind a new prompt to the previous turn from a token usage notification
+AssertionError: expected '8fb88f2c-faa7-4d7b-bea6-bdc551fea2c6' not to be '8fb88f2c-faa7-4d7b-bea6-bdc551fea2c6' // Object.is equality
+ ❯ test/stale-turn-regression.test.ts:23:29
+     21|   done = waitForEvent(h!, session.id, 'turn_completed');
+     22|   const second = (await client.post(`/api/sessions/${session.id}/turns…
+     23|   expect(second.turnId).not.toBe(first.turnId);
+       |                             ^
+     24|   const { event } = await done;
+     25|   expect(event.type === 'turn_completed' && event.end.status).toBe('co…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  test/stale-turn-regression.test.ts > recovers a missing completion when Codex reports no active turn on Stop
+AssertionError: expected 500 to be 200 // Object.is equality
+
+- Expected
++ Received
+
+- 200
++ 500
+
+ ❯ test/stale-turn-regression.test.ts:48:83
+     46|   await idle;
+     47|   expect(h!.runtime.turns.isRunning(session.id)).toBe(true);
+     48|   expect((await client.post(`/api/sessions/${session.id}/interrupt`)).…
+       |                                                                                   ^
+     49|   expect(h!.runtime.turns.isRunning(session.id)).toBe(false);
+     50| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed (2)
+   Start at  14:34:54
+   Duration  4.57s (transform 626ms, setup 0ms, import 988ms, tests 3.31s, environment 0ms)
+
+--- regression-after.log (paths redacted; historical execution) ---
+> codexweb@0.1.0 test
+> vitest run test/stale-turn-regression.test.ts test/goal-handoff-regression.test.ts test/bridge-sse.test.ts test/concurrency.test.ts
+
+
+ RUN  v4.1.12 <repository>
+
+
+ Test Files  4 passed (4)
+      Tests  8 passed (8)
+   Start at  14:35:23
+   Duration  16.20s (transform 574ms, setup 0ms, import 2.02s, tests 13.45s, environment 1ms)
+
+--- api-regression.log (paths redacted; historical execution) ---
+> codexweb@0.1.0 test
+> vitest run test/stale-turn-regression.test.ts test/codex-features.test.ts test/api.test.ts
+
+
+ RUN  v4.1.12 <repository>
+
+
+ Test Files  3 passed (3)
+      Tests  48 passed (48)
+   Start at  14:36:09
+   Duration  39.49s (transform 772ms, setup 0ms, import 3.53s, tests 34.77s, environment 1ms)
+
+--- typecheck.log (paths redacted; historical execution) ---
+> codexweb@0.1.0 typecheck
+> tsc -p server/tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit
+
+--- build.log (paths redacted; historical execution) ---
+> codexweb@0.1.0 build:server
+> tsc -p server/tsconfig.json --outDir <task-workspace>/build
+
+--- Deployment and recovery acceptance (sanitized) ---
+Backend service start: 2026-11-11 15:00:48 Asia/Shanghai
+Automatic acceptance: 2026-11-11 15:00:49 Asia/Shanghai
+Main-session acceptance recorded: 2026-11-11 15:02:17 Asia/Shanghai
+Deployed backend module and source map match staged validated build: true
+HTTPS health: passed
+Native Codex child readiness: passed
+Authenticated target session running: false
+Authenticated target activeTurn: null
+Recovered nonempty assistant reply: true
+Recovered completed turn record: true
+Frontend visual check: not performed
+First deployment false readiness failure and rollback: preserved in incident record
+No raw service log, credentials, database, session text or identifiers included.
