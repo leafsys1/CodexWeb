@@ -15,6 +15,8 @@ Use Codex from a desktop or phone: manage conversations, select models and reaso
 - **Persistent native runtime:** threads are managed through a resident `codex app-server`, rather than ending the host after each `codex exec` turn. The project pins a CLI version; a custom binary can be selected when needed.
 - **Native Goals:** define an objective and budget, inspect progress, pause, resume or clear it. Continuation is managed by the native runtime within its permissions and limits.
 - **Responsive three-pane workspace:** collapsible sessions, conversation and files; draggable pane widths are remembered per browser, with drawers on mobile.
+- **Message search:** matching user/assistant message snippets, keyword highlighting and direct navigation to bounded context, with older/newer paging and a return to the latest messages.
+- **Message input:** Enter sends; Shift+Enter inserts a newline. Ctrl+Enter still sends, with IME confirmation protected from accidental submission.
 - **Execution visibility:** Markdown, code, command output, file changes, approvals, uploads/downloads, native history import, forks and rollback.
 - **Subscription settings:** account and usage information, models, reasoning effort, skills, hooks and configuration. Large catalogs have local search and bounded scrolling.
 - **Trusted browsers:** explicit persistent browser trust with first-use key authentication and password/TOTP for console privileges; view and revoke records under Keys.
@@ -70,6 +72,16 @@ systemctl --user enable --now codexweb.service
 ```
 
 Enable user linger when required by your system. Some SSH/web terminals also need the user runtime directory and D-Bus environment. Do not move an existing database or start a duplicate service just because the repository was renamed; read [compatibility notes](docs/COMPATIBILITY.md).
+
+## Search and message input
+
+Use **Search sessions** in the sidebar to find matching message snippets alongside matching conversations. Click a message result to open and highlight it directly, including messages outside the currently loaded history. Load earlier or later context as needed, or return to the latest messages. Active and archived conversations are searched separately, within the current key's access scope.
+
+**Enter sends; Shift+Enter inserts a newline.** Ctrl+Enter remains available for sending, and Ctrl+Shift+Enter adds guidance to the running turn. Ordinary sends are queued while a turn is running. With slash-command suggestions open, Enter selects a command; Shift+Enter still inserts a newline. Confirming an IME candidate does not send the draft.
+
+The Goal editor stays open when clicking outside the dialog. Save with **Set goal**, or exit with **Cancel** or the close button.
+
+See the [2026-11-12 change and validation record](docs/fixes/2026-11-12-search-and-composer.md).
 
 ## Native Goals: behavior and limits
 

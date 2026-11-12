@@ -219,14 +219,18 @@ export function Composer({
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Enter confirms an IME candidate while composition is active, including
+    // browsers that report keyCode 229 instead of isComposing on that keydown.
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (matches.length > 0) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         setMenuIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length);
         return;
       }
-      if ((e.key === 'Enter' && !e.ctrlKey && !e.metaKey) || e.key === 'Tab') {
+      if ((e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) || e.key === 'Tab') {
         e.preventDefault();
+        if (e.repeat) return;
         pickCommand(matches[menuIndex] ?? matches[0]!);
         return;
       }
@@ -236,9 +240,10 @@ export function Composer({
         return;
       }
     }
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    if (e.key === 'Enter' && !e.altKey && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      void submit(e.shiftKey ? 'steer' : 'send');
+      if (e.repeat) return;
+      void submit(e.shiftKey && (e.ctrlKey || e.metaKey) ? 'steer' : 'send');
     }
   };
 
@@ -438,7 +443,7 @@ export function Composer({
               onClick={() => void submit('send')}
               disabled={sendDisabled}
               aria-label={sendLabel}
-              title={`${sendLabel} (Ctrl+Enter)`}
+              title={`${sendLabel} (Enter) · ${t('composer.hint')}`}
             >
               <Icon name={isCommand ? 'terminal' : running ? 'layers' : 'arrowUp'} size={17} />
             </button>

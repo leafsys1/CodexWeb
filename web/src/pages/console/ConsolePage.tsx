@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState, type CSSProperties } from 'react';
-import type { ApprovalInfo, ModelInfo, PendingQuestion, SessionInfo } from '../../../../shared/api.js';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import type { ApprovalInfo, MessageSearchMatch, MessageSearchResult, ModelInfo, PendingQuestion, SessionInfo } from '../../../../shared/api.js';
 import { get, qs } from '../../api';
 import { useSignedInKey } from '../../auth';
 import { ErrorAlert, Spinner } from '../../components/ui';
+import { HighlightedText } from '../../components/HighlightedText';
 import { fmtRelative } from '../../format';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
-import { navigate, usePath } from '../../router';
+import { navigate, useLocation } from '../../router';
 import { ImportDialog, NewSessionDialog } from './dialogs';
 import { SessionView } from './SessionView';
 import { PanelResizer } from '../../components/PanelResizer';
@@ -17,12 +18,24 @@ export function ConsolePage() {
   const panel = usePanelWidth('sessions');
   // Importing Codex sessions reaches folders anywhere on the host: full-console keys only.
   const canImport = useSignedInKey()?.access !== 'folder';
-  const path = usePath();
+  const path = useLocation();
+  const [jumpRevision, setJumpRevision] = useState(0);
   const selectedId = /^\/s\/([^/]+)/.exec(path)?.[1] ?? null;
+  const selectedSessionId = selectedId?.split('?')[0] ?? null;
+  const searchTarget = useMemo(() => {
+    const params = new URLSearchParams(path.split('?')[1] ?? '');
+    const id = Number(params.get('message'));
+    return Number.isSafeInteger(id) && id > 0 ? { entryId: id, query: (params.get('q') ?? '').slice(0, 200), revision: jumpRevision } : undefined;
+  }, [path, jumpRevision]);
   const [sessions, setSessions] = useState<SessionInfo[] | null>(null);
   const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(null);
   const [archived, setArchived] = useState(false);
   const [query, setQuery] = useState('');
+  const [messageMatches, setMessageMatches] = useState<MessageSearchMatch[]>([]);
+  const [nextMatchCursor, setNextMatchCursor] = useState<number | null>(null);
+  const [searchingMessages, setSearchingMessages] = useState(false);
+  const [loadingMatches, setLoadingMatches] = useState(false);
+  const requestVersion = useRef(0);
   const [error, setError] = useState<unknown>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -57,21 +70,54 @@ export function ConsolePage() {
   const [waiting, setWaiting] = useState<Array<{ sessionId: string; count: number }>>([]);
 
   const load = useCallback(async () => {
+    const version = ++requestVersion.current;
+    const term = query.trim();
+    setSearchingMessages(Boolean(term));
     try {
-      const res = await get<{ sessions: SessionInfo[]; workspaceRoot: string }>(`/api/sessions${qs({ archived: archived ? 1 : undefined, q: query.trim() || undefined })}`);
+      const [res, matches] = await Promise.all([
+        get<{ sessions: SessionInfo[]; workspaceRoot: string }>(`/api/sessions${qs({ archived: archived ? 1 : undefined, q: term || undefined })}`),
+        term ? get<MessageSearchResult>(`/api/sessions/search${qs({ q: term, archived: archived ? 1 : undefined })}`) : Promise.resolve({ matches: [], nextCursor: null }),
+      ]);
+      if (version !== requestVersion.current) return;
       setSessions(res.sessions);
       setWorkspaceRoot(res.workspaceRoot);
+      setMessageMatches(matches.matches);
+      setNextMatchCursor(matches.nextCursor);
       setError(null);
     } catch (err) {
+      if (version !== requestVersion.current) return;
       setError(err);
       setSessions((prev) => prev ?? []);
+    } finally {
+      if (version === requestVersion.current) setSearchingMessages(false);
     }
   }, [archived, query]);
 
   useEffect(() => {
+    ++requestVersion.current;
+    setMessageMatches([]);
+    setNextMatchCursor(null);
+    setSearchingMessages(Boolean(query.trim()));
+    setLoadingMatches(false);
     const timer = setTimeout(() => void load(), query ? 250 : 0);
-    return () => clearTimeout(timer);
+    return () => { clearTimeout(timer); ++requestVersion.current; };
   }, [load, query]);
+
+  const loadMoreMatches = async () => {
+    if (!nextMatchCursor || loadingMatches) return;
+    const version = requestVersion.current;
+    setLoadingMatches(true);
+    try {
+      const page = await get<MessageSearchResult>(`/api/sessions/search${qs({ q: query.trim(), archived: archived ? 1 : undefined, before: nextMatchCursor })}`);
+      if (version !== requestVersion.current) return;
+      setMessageMatches((prev) => [...new Map([...prev, ...page.matches].map((m) => [m.entryId, m])).values()]);
+      setNextMatchCursor(page.nextCursor);
+    } catch (err) {
+      if (version === requestVersion.current) setError(err);
+    } finally {
+      if (version === requestVersion.current) setLoadingMatches(false);
+    }
+  };
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -109,20 +155,22 @@ export function ConsolePage() {
 
   // Keep the open session even when it is not in the current (filtered) list.
   useEffect(() => {
-    if (!selectedId) {
+    if (!selectedSessionId) {
       setSelected(null);
       return;
     }
-    const inList = sessions?.find((s) => s.id === selectedId);
+    const inList = sessions?.find((s) => s.id === selectedSessionId);
     if (inList) {
       setSelected(inList);
       return;
     }
-    if (selected?.id === selectedId) return;
-    get<{ session: SessionInfo }>(`/api/sessions/${selectedId}`)
-      .then((r) => setSelected(r.session))
-      .catch(() => navigate('/', true));
-  }, [selectedId, sessions]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (selected?.id === selectedSessionId) return;
+    let cancelled = false;
+    get<{ session: SessionInfo }>(`/api/sessions/${selectedSessionId}`)
+      .then((r) => { if (!cancelled) setSelected(r.session); })
+      .catch(() => { if (!cancelled) navigate('/', true); });
+    return () => { cancelled = true; };
+  }, [selectedSessionId, sessions]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onSessionUpdated = useCallback((s: SessionInfo) => {
     setSessions((prev) => (prev ? prev.map((x) => (x.id === s.id ? s : x)) : prev));
@@ -134,6 +182,12 @@ export function ConsolePage() {
     setSidebarOpen(false);
   };
 
+  const openMatch = (match: MessageSearchMatch) => {
+    navigate(`/s/${match.sessionId}${qs({ message: match.entryId, q: query.trim() })}`);
+    setJumpRevision((value) => value + 1);
+    setSidebarOpen(false);
+  };
+
   const onSessionCreated = useCallback((s: SessionInfo) => {
     setArchived(false);
     setSessions((prev) => [s, ...(prev ?? []).filter((x) => x.id !== s.id)]);
@@ -141,7 +195,7 @@ export function ConsolePage() {
     navigate(`/s/${s.id}`);
   }, []);
 
-  const waitingElsewhere = waiting.filter((w) => w.sessionId !== selectedId);
+  const waitingElsewhere = waiting.filter((w) => w.sessionId !== selectedSessionId);
   const titleOf = (id: string) => sessions?.find((s) => s.id === id)?.title || t('sessions.untitled');
 
   return (
@@ -161,7 +215,7 @@ export function ConsolePage() {
           </div>
           <div className="search">
             <Icon name="search" size={16} />
-            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('sessions.search')} aria-label={t('sessions.search')} />
+            <input type="search" maxLength={200} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('sessions.search')} aria-label={t('sessions.search')} />
           </div>
           <div className="seg" role="group">
             <button type="button" aria-pressed={!archived} onClick={() => setArchived(false)}>
@@ -190,13 +244,33 @@ export function ConsolePage() {
           <div style={{ padding: 16 }}>
             <Spinner />
           </div>
-        ) : sessions.length === 0 ? (
+        ) : sessions.length === 0 && !query.trim() ? (
           <p className="empty">{query ? t('sessions.emptySearch') : t('sessions.empty')}</p>
         ) : (
           <ul className="session-list">
+            {query.trim() ? (
+              <>
+                <li className="search-heading">{t('search.messages')}</li>
+                {searchingMessages ? <li className="search-heading"><Spinner label={t('search.searching')} /></li> : null}
+                {!searchingMessages && messageMatches.length === 0 ? <li className="search-heading muted">{t('search.noMessages')}</li> : null}
+                {messageMatches.map((match) => (
+                  <li key={`message-${match.entryId}`}>
+                    <button type="button" className="session-item message-search-hit" onClick={() => openMatch(match)}>
+                      <div className="title"><span>{match.sessionTitle || t('sessions.untitled')}</span></div>
+                      <div className="meta">{t(match.role === 'user' ? 'search.user' : 'search.assistant')} · {fmtRelative(lang, t, match.createdAt)}</div>
+                      <div className="search-snippet"><HighlightedText text={match.snippet} query={query.trim()} /></div>
+                      <span className="search-jump">{t('search.jump')}</span>
+                    </button>
+                  </li>
+                ))}
+                {nextMatchCursor ? <li><button type="button" className="btn small" disabled={loadingMatches} onClick={() => void loadMoreMatches()}>{t(loadingMatches ? 'common.loading' : 'search.more')}</button></li> : null}
+                <li className="search-heading">{t('search.sessions')}</li>
+                {sessions.length === 0 ? <li className="search-heading muted">{t('sessions.emptySearch')}</li> : null}
+              </>
+            ) : null}
             {sessions.map((s) => (
               <li key={s.id}>
-                <button type="button" className="session-item" aria-current={s.id === selectedId ? 'true' : undefined} onClick={() => open(s.id)}>
+                <button type="button" className="session-item" aria-current={s.id === selectedSessionId ? 'true' : undefined} onClick={() => open(s.id)}>
                   <div className="title">
                     {s.running ? <span className="spinner" aria-label={t('sessions.running')} /> : null}
                     <span>{s.title || t('sessions.untitled')}</span>
@@ -239,6 +313,7 @@ export function ConsolePage() {
         <SessionView
           key={selected.id}
           session={selected}
+          searchTarget={selected.id === selectedSessionId ? searchTarget : undefined}
           workspaceRoot={workspaceRoot}
           models={models}
           onSessionUpdated={onSessionUpdated}

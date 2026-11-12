@@ -9,6 +9,7 @@
 3. **回归验证**：`test/goal-handoff-regression.test.ts` 覆盖异步收尾期间接管自动 Turn，以及暂停/恢复保持原目标与预算；fake app-server 的 Goal 更新支持局部更新。
 4. **依赖安全更新**：将 `@fastify/static` 固定到 `10.1.10` 并更新锁文件，处理部署时发现的间接依赖安全公告。
 5. **新请求错绑旧 Turn、停止时报服务器错误**：限制 Turn ID 的绑定来源，并在 Codex 已结束时清理残留状态、同步遗漏回复。原因、回归结果及上线记录见 [2026-11-11 修复记录](fixes/2026-11-11-stale-turn.md)。
+6. **消息搜索、目标编辑和发送快捷键**：消息级搜索与直达上下文、Goal 编辑框防误关闭、Enter 发送及 Shift+Enter 换行。范围与验证见 [2026-11-12 更新记录](fixes/2026-11-12-search-and-composer.md)。
 
 ## 安装与验证
 
