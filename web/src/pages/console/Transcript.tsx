@@ -516,7 +516,7 @@ function groupTurns(entries: TranscriptEntry[]): TurnGroup[] {
 }
 
 /** Completed turns from the stored transcript. Memoised: streaming never re-renders it. */
-export const History = memo(function History({ entries, ctx }: { entries: TranscriptEntry[]; ctx: ViewContext }) {
+export const History = memo(function History({ entries, ctx, highlightEntryId }: { entries: TranscriptEntry[]; ctx: ViewContext; highlightEntryId?: number }) {
   const groups = useMemo(() => groupTurns(entries), [entries]);
   return (
     <>
@@ -537,7 +537,10 @@ export const History = memo(function History({ entries, ctx }: { entries: Transc
               if (e.kind === 'autoReview') return <AutoReviewCard key={e.id} review={e.data as AutoReview} ctx={ctx} />;
               if (e.kind === 'steer') return echoed.has(String(e.data.text)) ? null : <SteerBubble key={e.id} text={String(e.data.text)} />;
               if (!e.data?.item) return null;
-              return <ItemView key={e.id} item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial} ctx={ctx} />;
+              const item = <ItemView item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial} ctx={ctx} />;
+              return e.kind === 'userMessage' || e.kind === 'agentMessage' ? (
+                <div key={e.id} data-entry-id={e.id} tabIndex={-1} className={`transcript-entry${e.id === highlightEntryId ? ' search-target' : ''}`}>{item}</div>
+              ) : <ItemView key={e.id} item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial} ctx={ctx} />;
             })}
             {end ? <TurnFooter end={end} turnId={turnId} ctx={ctx} /> : null}
           </section>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
-import type { ActiveTurnSnapshot, ApprovalInfo, AutoReview, LiveItem, PendingQuestion, QueuedPrompt, ServerEvent, SessionInfo, ThreadGoal, TranscriptEntry, TurnKind } from '../../../../shared/api.js';
+import type { ActiveTurnSnapshot, ApprovalInfo, AutoReview, LiveItem, PendingQuestion, QueuedPrompt, ServerEvent, SessionInfo, ThreadGoal, TranscriptEntry, TranscriptPage, TurnKind } from '../../../../shared/api.js';
 import type { ThreadItem, TokenUsageBreakdown, TurnPlanStep } from '../../../../shared/codex.js';
 import { authEvents, get, qs } from '../../api';
 
@@ -21,6 +21,7 @@ export interface LiveTurn {
 interface State {
   entries: TranscriptEntry[];
   hasMore: boolean;
+  hasNewer: boolean;
   loaded: boolean;
   error: unknown;
   live: LiveTurn | null;
@@ -36,8 +37,9 @@ interface State {
 
 type Action =
   | { type: 'reset' }
-  | { type: 'history'; entries: TranscriptEntry[]; hasMore: boolean; clearLive?: string }
+  | { type: 'history'; entries: TranscriptEntry[]; hasMore: boolean; hasNewer?: boolean; latestId?: number; preserveContext?: boolean; clearLive?: string }
   | { type: 'older'; entries: TranscriptEntry[]; hasMore: boolean }
+  | { type: 'newer'; entries: TranscriptEntry[]; hasNewer: boolean }
   | { type: 'error'; error: unknown }
   | { type: 'connected'; value: boolean }
   | { type: 'events'; events: ServerEvent[] }
@@ -47,6 +49,7 @@ type Action =
 const initial: State = {
   entries: [],
   hasMore: false,
+  hasNewer: false,
   loaded: false,
   error: null,
   live: null,
@@ -163,16 +166,22 @@ function applyEvent(state: State, ev: ServerEvent): State {
   }
 }
 
+function mergeEntries(a: TranscriptEntry[], b: TranscriptEntry[]): TranscriptEntry[] {
+  return [...new Map([...a, ...b].map((e) => [e.id, e])).values()].sort((x, y) => x.id - y.id);
+}
+
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'reset':
       return initial;
     case 'history': {
       const clear = action.clearLive !== undefined && state.live && (state.live.requestId === action.clearLive || state.live.requestId === '');
+      const entries = action.preserveContext ? mergeEntries(state.entries, action.entries) : action.entries;
       return {
         ...state,
-        entries: action.entries,
-        hasMore: action.hasMore,
+        entries,
+        hasMore: action.preserveContext && state.entries.length && action.entries.length && state.entries[0]!.id < action.entries[0]!.id ? state.hasMore : action.hasMore,
+        hasNewer: action.latestId !== undefined ? (entries.at(-1)?.id ?? 0) < action.latestId : (action.hasNewer ?? false),
         loaded: true,
         error: null,
         live: clear ? null : state.live,
@@ -180,7 +189,9 @@ function reducer(state: State, action: Action): State {
       };
     }
     case 'older':
-      return { ...state, entries: [...action.entries, ...state.entries], hasMore: action.hasMore };
+      return { ...state, entries: mergeEntries(action.entries, state.entries), hasMore: action.hasMore };
+    case 'newer':
+      return { ...state, entries: mergeEntries(state.entries, action.entries), hasNewer: action.hasNewer };
     case 'error':
       return { ...state, error: action.error, loaded: true };
     case 'connected':
@@ -203,8 +214,11 @@ const EVENT_TYPES: Array<ServerEvent['type']> = [
 ];
 
 /** History from the API plus the live SSE stream for one session. */
-export function useSessionStream(sessionId: string | null, onSessionUpdated: (s: SessionInfo) => void) {
+export function useSessionStream(sessionId: string | null, onSessionUpdated: (s: SessionInfo) => void, focusEntryId?: number) {
   const [state, dispatch] = useReducer(reducer, initial);
+  const viewKey = `${sessionId}:${focusEntryId ?? 'latest'}`;
+  const activeView = useRef(viewKey);
+  activeView.current = viewKey;
   const queue = useRef<ServerEvent[]>([]);
   const frame = useRef<number | null>(null);
   const onUpdated = useRef(onSessionUpdated);
@@ -214,20 +228,35 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
     async (clearLive?: string) => {
       if (!sessionId) return;
       try {
-        const res = await get<{ entries: TranscriptEntry[]; hasMore: boolean }>(`/api/sessions/${sessionId}/history${qs({ limit: PAGE })}`);
-        dispatch({ type: 'history', entries: res.entries, hasMore: res.hasMore, clearLive });
+        const res = await get<TranscriptPage>(`/api/sessions/${sessionId}/history${qs({ limit: PAGE, around: focusEntryId })}`);
+        if (activeView.current !== viewKey) return;
+        dispatch({ type: 'history', ...res, preserveContext: focusEntryId !== undefined, clearLive });
       } catch (err) {
-        dispatch({ type: 'error', error: err });
+        if (activeView.current === viewKey) dispatch({ type: 'error', error: err });
       }
     },
-    [sessionId],
+    [sessionId, focusEntryId, viewKey],
   );
 
   const loadOlder = useCallback(async () => {
     if (!sessionId || state.entries.length === 0) return;
-    const res = await get<{ entries: TranscriptEntry[]; hasMore: boolean }>(`/api/sessions/${sessionId}/history${qs({ limit: PAGE, before: state.entries[0]!.id })}`);
-    dispatch({ type: 'older', entries: res.entries, hasMore: res.hasMore });
-  }, [sessionId, state.entries]);
+    try {
+      const res = await get<TranscriptPage>(`/api/sessions/${sessionId}/history${qs({ limit: PAGE, before: state.entries[0]!.id })}`);
+      if (activeView.current === viewKey) dispatch({ type: 'older', entries: res.entries, hasMore: res.hasMore });
+    } catch (error) {
+      if (activeView.current === viewKey) dispatch({ type: 'error', error });
+    }
+  }, [sessionId, state.entries, viewKey]);
+
+  const loadNewer = useCallback(async () => {
+    if (!sessionId || state.entries.length === 0) return;
+    try {
+      const res = await get<TranscriptPage>(`/api/sessions/${sessionId}/history${qs({ limit: PAGE, after: state.entries.at(-1)!.id })}`);
+      if (activeView.current === viewKey) dispatch({ type: 'newer', entries: res.entries, hasNewer: res.hasNewer ?? false });
+    } catch (error) {
+      if (activeView.current === viewKey) dispatch({ type: 'error', error });
+    }
+  }, [sessionId, state.entries, viewKey]);
 
   useEffect(() => {
     dispatch({ type: 'reset' });
@@ -297,5 +326,5 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
   );
   const addSteer = useCallback((text: string) => dispatch({ type: 'steer', text }), []);
 
-  return { ...state, loadOlder, reload: loadHistory, optimistic, addSteer };
+  return { ...state, loadOlder, loadNewer, reload: loadHistory, optimistic, addSteer };
 }

@@ -527,7 +527,7 @@ export function GoalDialog({ sessionId, onClose }: { sessionId: string; onClose:
     }
   };
   return (
-    <Modal title={t('goal.title')} onClose={onClose}>
+    <Modal title={t('goal.title')} onClose={onClose} closeOnBackdropClick={false}>
       <p className="muted" style={{ marginTop: 0 }}>
         {t('goal.body')}
       </p>

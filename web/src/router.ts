@@ -13,15 +13,19 @@ window.addEventListener('popstate', () => {
   for (const l of listeners) l();
 });
 
-/** Current pathname, re-rendering on navigation. */
-export function usePath(): string {
-  const [path, setPath] = useState(location.pathname);
+/** Path and query, including navigation between hits in the same session. */
+export function useLocation(): string {
+  const [path, setPath] = useState(location.pathname + location.search);
   useEffect(() => {
-    const update = () => setPath(location.pathname);
+    const update = () => setPath(location.pathname + location.search);
     listeners.add(update);
     return () => {
       listeners.delete(update);
     };
   }, []);
   return path;
+}
+
+export function usePath(): string {
+  return useLocation().split('?')[0]!;
 }

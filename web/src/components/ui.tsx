@@ -43,12 +43,14 @@ export function Modal({
   children,
   footer,
   wide,
+  closeOnBackdropClick = true,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  closeOnBackdropClick?: boolean;
 }) {
   const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
@@ -68,7 +70,7 @@ export function Modal({
         onClose();
       }}
       onClick={(e) => {
-        if (e.target === ref.current) onClose();
+        if (closeOnBackdropClick && e.target === ref.current) onClose();
       }}
       aria-label={title}
     >

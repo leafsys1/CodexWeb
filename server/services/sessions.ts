@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { MediaRef, SessionInfo, SessionSettings, TranscriptEntry } from '../../shared/api.js';
+import type { MediaRef, MessageSearchResult, SessionInfo, SessionSettings, TranscriptEntry, TranscriptPage } from '../../shared/api.js';
 import type { AskForApproval, SandboxMode } from '../../shared/codex.js';
 import type { Db } from '../db/db.js';
 import { randomId } from '../lib/crypto.js';
@@ -144,6 +144,35 @@ export class SessionStore {
     return this.db.all<{ thread_id: string }>('SELECT thread_id FROM sessions WHERE thread_id IS NOT NULL').map((r) => r.thread_id);
   }
 
+  /** Search visible message text and return bounded snippets, never whole transcripts. */
+  searchMessages(opts: { q: string; archived: boolean; before?: number; limit?: number; apiKeyId?: string }): MessageSearchResult {
+    const limit = Math.max(1, Math.min(opts.limit ?? 30, 50));
+    const rows = this.db.all<{ id: number; session_id: string; title: string; kind: string; snippet: string; created_at: number }>(
+      `WITH messages AS (
+         SELECT t.id, t.session_id, s.title, t.kind, t.created_at,
+           CASE t.kind WHEN 'agentMessage' THEN COALESCE(json_extract(t.data, '$.item.text'), '')
+           ELSE COALESCE((SELECT group_concat(json_extract(c.value, '$.text'), char(10))
+             FROM json_each(t.data, '$.item.content') c WHERE json_extract(c.value, '$.type') = 'text'), '') END AS body
+         FROM transcript t JOIN sessions s ON s.id = t.session_id
+         WHERE t.kind IN ('userMessage', 'agentMessage') AND t.id < ?
+           AND s.archived_at IS ${opts.archived ? 'NOT NULL' : 'NULL'}
+           ${opts.apiKeyId ? 'AND s.api_key_id = ?' : ''}
+       ), hits AS (SELECT *, instr(lower(body), lower(?)) AS hit FROM messages)
+       SELECT id, session_id, title, kind, created_at,
+         (CASE WHEN hit > 61 THEN '…' ELSE '' END) || substr(body, MAX(1, hit - 60), length(?) + 160) ||
+         (CASE WHEN length(body) >= MAX(1, hit - 60) + length(?) + 160 THEN '…' ELSE '' END) AS snippet
+       FROM hits WHERE hit > 0 ORDER BY id DESC LIMIT ?`,
+      opts.before ?? Number.MAX_SAFE_INTEGER,
+      ...(opts.apiKeyId ? [opts.apiKeyId] : []),
+      opts.q, opts.q, opts.q, limit + 1,
+    );
+    return {
+      matches: rows.slice(0, limit).map((r) => ({ entryId: r.id, sessionId: r.session_id, sessionTitle: r.title,
+        role: r.kind === 'userMessage' ? 'user' : 'assistant', snippet: r.snippet, createdAt: r.created_at })),
+      nextCursor: rows.length > limit ? rows[limit - 1]!.id : null,
+    };
+  }
+
   setThread(id: string, threadId: string): void {
     this.db.run('UPDATE sessions SET thread_id = ? WHERE id = ?', threadId, id);
   }
@@ -271,6 +300,39 @@ export class SessionStore {
       .reverse()
       .map((r) => ({ id: r.id, requestId: r.request_id, turnId: r.turn_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at }));
     return { entries, hasMore };
+  }
+
+  /** Read a small window around a result regardless of how far back it is. */
+  historyAround(sessionId: string, entryId: number, limit = 300): TranscriptPage | null {
+    if (!this.db.get('SELECT id FROM transcript WHERE session_id = ? AND id = ?', sessionId, entryId)) return null;
+    limit = Math.max(1, Math.min(limit, 2000));
+    const older = this.db.all<TranscriptRow>(
+      'SELECT * FROM transcript WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT ?',
+      sessionId, entryId, Math.floor((limit - 1) / 2),
+    ).reverse();
+    const newer = this.db.all<TranscriptRow>(
+      'SELECT * FROM transcript WHERE session_id = ? AND id >= ? ORDER BY id LIMIT ?',
+      sessionId, entryId, limit - older.length,
+    );
+    return this.contextPage(sessionId, [...older, ...newer]);
+  }
+
+  historyAfter(sessionId: string, entryId: number, limit = 300): TranscriptPage {
+    const rows = this.db.all<TranscriptRow>(
+      'SELECT * FROM transcript WHERE session_id = ? AND id > ? ORDER BY id LIMIT ?',
+      sessionId, entryId, Math.max(1, Math.min(limit, 2000)),
+    );
+    return this.contextPage(sessionId, rows);
+  }
+
+  private contextPage(sessionId: string, rows: TranscriptRow[]): TranscriptPage {
+    const latestId = this.db.get<{ id: number | null }>('SELECT MAX(id) AS id FROM transcript WHERE session_id = ?', sessionId)?.id ?? 0;
+    return {
+      entries: rows.map((r) => ({ id: r.id, requestId: r.request_id, turnId: r.turn_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at })),
+      hasMore: rows.length > 0 && Boolean(this.db.get('SELECT id FROM transcript WHERE session_id = ? AND id < ? LIMIT 1', sessionId, rows[0]!.id)),
+      hasNewer: rows.length > 0 && rows[rows.length - 1]!.id < latestId,
+      latestId,
+    };
   }
 
   /** All transcript entries of one request (for the API's turn result). */

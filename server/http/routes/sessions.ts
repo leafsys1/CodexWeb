@@ -192,6 +192,14 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
     return { sessions: rows.map((r) => scope.info(r)), workspaceRoot: scope.rootAbs() };
   });
 
+  app.get('/api/sessions/search', async (req) => {
+    const scope = scopeOf(req);
+    const q = z.object({ q: z.string().trim().min(1).max(200), archived: z.enum(['0', '1']).optional(),
+      before: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(), limit: z.coerce.number().int().min(1).max(50).default(30) }).parse(req.query);
+    return sessions.searchMessages({ q: q.q, archived: q.archived === '1', before: q.before, limit: q.limit,
+      apiKeyId: scope.full ? undefined : scope.key.id });
+  });
+
   app.post('/api/sessions', async (req) => {
     const body = z
       .object({ title: z.string().max(200).optional(), folder: z.string().max(1000).optional() })
@@ -371,8 +379,17 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
     const scope = scopeOf(req);
     const s = scope.session(idParam.parse(req.params).id);
     const q = z
-      .object({ before: z.coerce.number().int().positive().optional(), limit: z.coerce.number().int().min(1).max(2000).optional() })
+      .object({ before: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+        after: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+        around: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(), limit: z.coerce.number().int().min(1).max(2000).optional() })
+      .refine((q) => [q.before, q.after, q.around].filter((v) => v !== undefined).length <= 1, 'Use only one history cursor')
       .parse(req.query);
+    if (q.around !== undefined) {
+      const page = sessions.historyAround(s.id, q.around, q.limit);
+      if (!page) throw new ApiError(404, 'not_found');
+      return scope.paths(page);
+    }
+    if (q.after !== undefined) return scope.paths(sessions.historyAfter(s.id, q.after, q.limit));
     return scope.paths(sessions.history(s.id, { beforeId: q.before, limit: q.limit }));
   });
 

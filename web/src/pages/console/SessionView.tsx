@@ -5,6 +5,7 @@ import { navigate } from '../../router';
 import { useCodexStatus } from '../../codexStatus';
 import { Menu, type MenuItem } from '../../components/Menu';
 import { ConfirmDialog, ErrorAlert, Spinner } from '../../components/ui';
+import { textMatches } from '../../components/HighlightedText';
 import { keyCapped, useSignedInKey } from '../../auth';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
@@ -20,6 +21,7 @@ type Started = { requestId: string; turnId: string | null };
 
 export function SessionView({
   session,
+  searchTarget,
   workspaceRoot,
   models,
   onSessionUpdated,
@@ -30,6 +32,7 @@ export function SessionView({
   onImport,
 }: {
   session: SessionInfo;
+  searchTarget?: { entryId: number; query: string; revision?: number };
   workspaceRoot: string | null;
   models: ModelInfo[];
   onSessionUpdated: (s: SessionInfo) => void;
@@ -41,7 +44,7 @@ export function SessionView({
 }) {
   const { t } = useI18n();
   const { status } = useCodexStatus();
-  const stream = useSessionStream(session.id, onSessionUpdated);
+  const stream = useSessionStream(session.id, onSessionUpdated, searchTarget?.entryId);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [filesOpen, setFilesOpen] = useState(() => window.innerWidth > 1100 && session.workspacePath !== null);
   const [dialog, setDialog] = useState<ToolDialog | 'rename' | 'delete' | 'terminals' | 'feedback' | 'folder' | null>(null);
@@ -53,14 +56,15 @@ export function SessionView({
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const scroller = useRef<HTMLDivElement>(null);
-  const atBottom = useRef(true);
+  const atBottom = useRef(!searchTarget);
+  const locatedSearch = useRef('');
   const { optimistic, reload, addSteer } = stream;
 
   useEffect(() => {
     setAttachments([]);
     setNotice(null);
     setActionError(null);
-    atBottom.current = true;
+    atBottom.current = !searchTarget;
   }, [session.id]);
 
   const settingsKey = JSON.stringify(session.settings);
@@ -88,8 +92,40 @@ export function SessionView({
 
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
-  }, [stream.entries, stream.live, stream.approvals, stream.questions]);
+    if (el && atBottom.current && !searchTarget) el.scrollTop = el.scrollHeight;
+  }, [stream.entries, stream.live, stream.approvals, stream.questions, searchTarget]);
+
+  useLayoutEffect(() => {
+    if (!searchTarget) { locatedSearch.current = ''; return; }
+    const root = scroller.current;
+    const target = root?.querySelector<HTMLElement>(`[data-entry-id="${searchTarget.entryId}"]`);
+    if (!root || !target || !stream.loaded) return;
+    atBottom.current = false;
+    const ranges: Range[] = [];
+    const needle = searchTarget.query;
+    if (needle) {
+      const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
+      while ((node = walker.nextNode()) && ranges.length < 400) {
+        if (node.parentElement?.closest('button')) continue;
+        for (const match of textMatches(node.textContent ?? '', needle, 400 - ranges.length)) {
+          const range = document.createRange();
+          range.setStart(node, match.start);
+          range.setEnd(node, match.end);
+          ranges.push(range);
+        }
+      }
+    }
+    if (typeof Highlight !== 'undefined' && CSS.highlights) CSS.highlights.set('session-search', new Highlight(...ranges));
+    const key = `${searchTarget.entryId}:${searchTarget.query}:${searchTarget.revision ?? 0}`;
+    if (locatedSearch.current !== key) {
+      const rect = ranges[0]?.getBoundingClientRect() ?? target.getBoundingClientRect();
+      root.scrollTop += rect.top - root.getBoundingClientRect().top - root.clientHeight / 2;
+      target.focus({ preventScroll: true });
+      locatedSearch.current = key;
+    }
+    return () => { if (CSS.highlights) CSS.highlights.delete('session-search'); };
+  }, [searchTarget, stream.entries, stream.loaded]);
 
   const running = stream.live !== null || session.running;
   // A capped key may look at other keys' sessions but only work in its own.
@@ -118,9 +154,10 @@ export function SessionView({
   const started = useCallback(
     (r: Started, label: string, kind: TurnKind) => {
       atBottom.current = true;
+      if (searchTarget) navigate(`/s/${session.id}`);
       optimistic(r.requestId, r.turnId, label, kind);
     },
-    [optimistic],
+    [optimistic, searchTarget, session.id],
   );
 
   const fork = useCallback(
@@ -350,6 +387,12 @@ export function SessionView({
           </div>
         ) : null}
 
+        {searchTarget ? (
+          <div className="search-context-bar" role="status">
+            <span>{t('search.context', { query: searchTarget.query })}</span>
+            <button type="button" className="btn small" onClick={() => navigate(`/s/${session.id}`)}>{t('search.latest')}</button>
+          </div>
+        ) : null}
         <div
           className="transcript"
           ref={scroller}
@@ -366,8 +409,10 @@ export function SessionView({
             ) : null}
             {!stream.loaded ? <Spinner label={t('common.loading')} /> : null}
             <ErrorAlert error={stream.error} />
-            <History entries={stream.entries} ctx={ctx} />
-            {stream.live ? (
+            <History entries={stream.entries} ctx={ctx} highlightEntryId={searchTarget?.entryId} />
+            {stream.hasNewer ? (
+              <button type="button" className="btn small" style={{ alignSelf: 'center' }} onClick={() => void stream.loadNewer()}>{t('search.newer')}</button>
+            ) : stream.live ? (
               <LiveTurnView live={stream.live} approvals={stream.approvals} questions={stream.questions} reviews={stream.reviews} ctx={ctx} />
             ) : (
               <PendingQuestions questions={stream.questions} />

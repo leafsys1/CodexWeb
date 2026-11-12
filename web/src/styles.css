@@ -2485,3 +2485,14 @@ html.resizing-panels, html.resizing-panels * { cursor: col-resize !important; us
 @media (max-width: 860px) { .sidebar > .panel-resizer { display: none; } }
 
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+
+.search-heading { padding: 10px 11px 5px; font-size: 12px; font-weight: 600; }
+.message-search-hit { margin-bottom: 5px; border-color: var(--border); }
+.search-snippet { margin-top: 6px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.search-snippet mark { background: #fde68a; color: #171717; border-radius: 2px; }
+.search-jump { display: block; margin-top: 5px; font-size: 11px; color: var(--muted); }
+.search-context-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
+.search-context-bar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.transcript-entry { display: flex; flex-direction: column; min-width: 0; }
+.transcript-entry.search-target { border-radius: 10px; outline: 2px solid var(--accent-ink); outline-offset: 5px; }
+::highlight(session-search) { background: #fde68a; color: #171717; }

@@ -246,6 +246,29 @@ export interface TranscriptEntry {
   createdAt: number;
 }
 
+export interface TranscriptPage {
+  entries: TranscriptEntry[];
+  /** More entries before this page. */
+  hasMore: boolean;
+  /** More entries after a page opened around a search result. */
+  hasNewer?: boolean;
+  latestId?: number;
+}
+
+export interface MessageSearchMatch {
+  entryId: number;
+  sessionId: string;
+  sessionTitle: string;
+  role: 'user' | 'assistant';
+  snippet: string;
+  createdAt: number;
+}
+
+export interface MessageSearchResult {
+  matches: MessageSearchMatch[];
+  nextCursor: number | null;
+}
+
 export interface ApprovalInfo {
   id: string;
   sessionId: string;
