@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
+import { readTurnModel } from './turnModel.js';
 import type {
   AutoReview,
   ActiveTurnSnapshot,
@@ -88,6 +89,9 @@ interface ActiveTurn {
   statusMessage: string | null;
   lastError: { message: string; info: unknown } | null;
   model: string | null;
+  runtimeEffort: string | null;
+  modelSource: 'turn_context' | 'rerouted' | 'unknown';
+  modelRead: Promise<void> | null;
   settings: EffectiveSettings;
   apiKey: KeyContext | null;
   quotaStop: boolean;
@@ -197,8 +201,10 @@ export class TurnManager extends EventEmitter<TurnEvents> {
   private readonly byThread = new Map<string, ActiveTurn>();
   private readonly approvals = new Map<string, PendingApproval>();
   private readonly questions = new Map<string, PendingQuestionState>();
-  /** Model Codex reported for each loaded thread (used when the prompt picks the default). */
-  private readonly threadModels = new Map<string, string>();
+  /** Rollout paths reported by native thread metadata, never derived from the UI. */
+  private readonly threadPaths = new Map<string, string>();
+  private readonly threadUpdates = new Map<string, Promise<void>>();
+  private readonly finalizing = new Set<Promise<void>>();
   /** Latest cumulative token totals and context window per thread. */
   readonly threadTotals = new Map<string, TokenUsageBreakdown>();
   /** Last collaboration mode sent per thread (Plan mode sticks until switched back). */
@@ -274,7 +280,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
   }
 
   private threadConfig(s: EffectiveSettings): Record<string, unknown> {
-    return { sandbox_workspace_write: { network_access: s.networkAccess }, ...(s.webSearch ? { web_search: s.webSearch } : {}) };
+    return { sandbox_workspace_write: { network_access: s.networkAccess }, ...(s.webSearch ? { web_search: s.webSearch } : {}),
+      ...(s.effort ? { model_reasoning_effort: s.effort } : {}), ...(s.summary ? { model_reasoning_summary: s.summary } : {}) };
   }
 
   /** Collaboration mode only needs sending to enter Plan mode, or to leave it again. */
@@ -303,7 +310,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
   }
 
   /** Make sure the session has a loaded Codex thread (starting or resuming one). */
-  async ensureThread(session: SessionRow, s: EffectiveSettings): Promise<string> {
+  async ensureThread(session: SessionRow, s: EffectiveSettings, syncSettings = true): Promise<string> {
     const { bridge, sessions } = this.deps;
     let threadId = session.thread_id;
     if (!threadId) {
@@ -315,7 +322,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
         config: this.threadConfig(s),
       });
       threadId = res.thread.id;
-      if (res.model) this.threadModels.set(threadId, res.model);
+      if (res.thread.path) this.threadPaths.set(threadId, res.thread.path);
       this.threadTotals.set(threadId, ZERO_USAGE);
       if (s.memory !== null) {
         await bridge.request('thread/memoryMode/set', { threadId, mode: s.memory ? 'enabled' : 'disabled' }).catch(() => undefined);
@@ -324,17 +331,59 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       session.thread_id = threadId;
       bridge.markThreadLoaded(threadId);
     } else if (!bridge.isThreadLoaded(threadId)) {
-      const resumed = await bridge.request<{ model?: string }>('thread/resume', {
+      const resumed = await bridge.request<{ thread: Thread; model?: string }>('thread/resume', {
         threadId,
+        ...(syncSettings ? { model: s.model ?? this.deps.policy.defaultModel ?? null } : {}),
         approvalPolicy: s.approvalPolicy,
         sandbox: s.sandbox,
-        config: this.threadConfig(s),
+        config: syncSettings ? this.threadConfig(s) : { sandbox_workspace_write: { network_access: s.networkAccess } },
         excludeTurns: true,
       });
-      if (resumed.model) this.threadModels.set(threadId, resumed.model);
+      if (resumed.thread.path) this.threadPaths.set(threadId, resumed.thread.path);
       bridge.markThreadLoaded(threadId);
     }
+    if (syncSettings) await this.confirmThreadSettings(threadId, s).catch((err) => {
+      throw new ApiError(502, 'codex_error', `Native thread settings were not confirmed: ${(err as Error).message}`);
+    });
     return threadId;
+  }
+
+  /** Ack alone is empty: also require Codex's effective-settings notification. */
+  private confirmThreadSettings(threadId: string, s: EffectiveSettings): Promise<void> {
+    const previous = this.threadUpdates.get(threadId) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(() => this.applyThreadSettings(threadId, s));
+    this.threadUpdates.set(threadId, next);
+    void next.finally(() => { if (this.threadUpdates.get(threadId) === next) this.threadUpdates.delete(threadId); }).catch(() => undefined);
+    return next;
+  }
+
+  private async applyThreadSettings(threadId: string, s: EffectiveSettings): Promise<void> {
+    const { bridge } = this.deps;
+    let receive!: (p: any) => void;
+    const notification = new Promise<any>((resolve) => { receive = resolve; });
+    const listener = (method: string, p: any) => {
+      if (method === 'thread/settings/updated' && p?.threadId === threadId) receive(p.threadSettings);
+    };
+    bridge.on('notification', listener);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await bridge.request('thread/settings/update', {
+        threadId, model: s.model, effort: s.effort, summary: s.summary, serviceTier: s.serviceTier,
+        approvalPolicy: s.approvalPolicy, approvalsReviewer: s.approvalsReviewer, sandboxPolicy: sandboxPolicyFor(s),
+        ...(s.model ? { collaborationMode: { mode: s.mode, settings: { model: s.model, reasoning_effort: s.effort, developer_instructions: null } } } : {}),
+      });
+      const actual = await Promise.race([notification, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Codex did not confirm thread settings.')), 5000);
+      })]);
+      if (!actual || (s.model !== null && actual.model !== s.model) || (s.effort !== null && actual.effort !== s.effort) ||
+          (s.model !== null && (actual.collaborationMode?.mode !== s.mode || actual.collaborationMode?.settings?.model !== s.model || actual.collaborationMode?.settings?.reasoning_effort !== s.effort))) {
+        throw new Error('Codex reported different model, effort or collaboration settings.');
+      }
+      this.threadModes.set(threadId, s.mode);
+    } finally {
+      if (timer) clearTimeout(timer);
+      bridge.off('notification', listener);
+    }
   }
 
   private newTurn(opts: {
@@ -362,7 +411,10 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       usageStart: null,
       statusMessage: null,
       lastError: null,
-      model: opts.settings.model,
+      model: null,
+      runtimeEffort: null,
+      modelSource: 'unknown',
+      modelRead: null,
       settings: opts.settings,
       apiKey: opts.apiKey,
       quotaStop: false,
@@ -409,8 +461,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       prompt: opts.text,
       attachmentCount: opts.attachments.length + (opts.extraInput?.length ?? 0),
       attachmentBytes: opts.attachments.reduce((s, a) => s + a.size, 0),
-      model: settings.model,
-      effort: settings.effort,
+      model: null,
+      effort: null,
       ip: opts.ctx.ip ?? null,
       kind: 'prompt' as const,
     };
@@ -501,8 +553,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       prompt: opts.label,
       attachmentCount: 0,
       attachmentBytes: 0,
-      model: settings.model,
-      effort: settings.effort,
+      model: null,
+      effort: null,
       ip: opts.ctx.ip ?? null,
       kind: opts.kind,
     });
@@ -533,9 +585,30 @@ export class TurnManager extends EventEmitter<TurnEvents> {
 
   private attachThread(turn: ActiveTurn, threadId: string): void {
     turn.threadId = threadId;
-    turn.model = turn.settings.model ?? this.threadModels.get(threadId) ?? null;
+    // Model identity is filled only from this turn's runtime evidence.
     turn.usageStart = this.threadTotals.get(threadId) ?? null;
     this.byThread.set(threadId, turn);
+  }
+
+  /** Read metadata only. This never resumes a thread or starts model work. */
+  private async captureTurnModel(t: ActiveTurn): Promise<void> {
+    if (!t.threadId || !t.turnId) return;
+    try {
+      let file = this.threadPaths.get(t.threadId);
+      if (!file) {
+        if (!this.deps.bridge.ready) return;
+        const res = await this.deps.bridge.request<{ thread: Thread }>('thread/read', { threadId: t.threadId, includeTurns: false });
+        file = res.thread.path ?? undefined;
+        if (file) this.threadPaths.set(t.threadId, file);
+      }
+      const actual = file ? await readTurnModel(file, t.turnId) : null;
+      if (actual && t.modelSource !== 'rerouted') {
+        t.model = actual.model;
+        t.runtimeEffort = actual.effort;
+        t.modelSource = 'turn_context';
+        this.deps.requests.setRuntimeModel(t.requestId, actual.model, actual.effort, 'turn_context');
+      }
+    } catch { /* Remote, absent, truncated or unreadable context stays unconfirmed. */ }
   }
 
   /** Add input to the running turn (Codex "steering"). */
@@ -611,6 +684,18 @@ export class TurnManager extends EventEmitter<TurnEvents> {
         const pending = this.byThread.get(p?.threadId);
         if (pending && !pending.finished && !pending.turnId && typeof p?.turn?.id === 'string') this.setTurnId(pending, p.turn.id);
         if (!this.turnFor(p?.threadId, p?.turn?.id)) this.adoptTurn(p?.threadId, p?.turn?.id);
+        const t = this.turnFor(p?.threadId, p?.turn?.id);
+        if (t) t.modelRead = this.captureTurnModel(t);
+        return;
+      }
+      case 'model/rerouted': {
+        const t = this.turnFor(p?.threadId, p?.turnId);
+        if (t && typeof p?.toModel === 'string' && p.toModel) {
+          t.model = p.toModel;
+          t.runtimeEffort = null; // Reroute notifications do not report effort.
+          t.modelSource = 'rerouted';
+          this.deps.requests.setRuntimeModel(t.requestId, t.model, null, 'rerouted');
+        }
         return;
       }
       case 'item/started': {
@@ -817,7 +902,19 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     this.emitEvent(t.session.id, { type: 'item_completed', turnId: t.turnId!, item: forStorage(item), media: live.media });
   }
 
-  private async finish(t: ActiveTurn, turn: Turn | null, override?: { status: RequestStatus; error: string }): Promise<void> {
+  /** Shutdown must keep the DB open until asynchronous turn evidence is saved. */
+  async drain(): Promise<void> {
+    await Promise.allSettled([...this.finalizing]);
+  }
+
+  private finish(t: ActiveTurn, turn: Turn | null, override?: { status: RequestStatus; error: string }): Promise<void> {
+    const pending = this.finishTurn(t, turn, override);
+    this.finalizing.add(pending);
+    void pending.finally(() => this.finalizing.delete(pending)).catch(() => undefined);
+    return pending;
+  }
+
+  private async finishTurn(t: ActiveTurn, turn: Turn | null, override?: { status: RequestStatus; error: string }): Promise<void> {
     if (t.finished) return;
     t.finished = true;
     if (t.interruptTimer) clearTimeout(t.interruptTimer);
@@ -829,6 +926,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     if (this.bySession.get(t.session.id) === t) this.bySession.delete(t.session.id);
     if (t.threadId && this.byThread.get(t.threadId) === t) this.byThread.delete(t.threadId);
     await Promise.allSettled([...t.pendingItems]);
+    await t.modelRead;
+    if (t.modelSource === 'unknown') await this.captureTurnModel(t);
     const { sessions, requests, workspace } = this.deps;
 
     for (const [id, a] of this.approvals) {
@@ -880,6 +979,10 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       durationMs,
       usage: t.usage,
       model: t.model,
+      effort: t.runtimeEffort,
+      modelSource: t.modelSource,
+      requestedModel: t.settings.model,
+      requestedEffort: t.settings.effort,
       kind: t.kind,
       diff: t.diff ? headTail(t.diff, MAX_STORED_DIFF * 2) : null,
     };
@@ -1004,8 +1107,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       prompt: '',
       attachmentCount: 0,
       attachmentBytes: 0,
-      model: settings.model,
-      effort: settings.effort,
+      model: null,
+      effort: null,
       ip: null,
       kind: 'auto',
     });
@@ -1274,6 +1377,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
   }
 
   private onBridgeExit(): void {
+    this.threadPaths.clear();
+    this.threadModes.clear();
     for (const id of [...this.approvals.keys()]) this.dropApproval(id, 'cancelled');
     for (const id of [...this.questions.keys()]) this.dropQuestion(id, 'cancelled');
     for (const t of [...this.bySession.values()]) void this.finish(t, null, { status: 'error', error: 'Codex app-server exited' });

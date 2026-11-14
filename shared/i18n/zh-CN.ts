@@ -337,6 +337,8 @@ export const zhCN: Record<MessageKey, string> = {
   'turn.compacted': '上下文已压缩',
   'turn.partial': '在完成前被中断',
   'turn.duration': '{duration}',
+  'requests.legacyModel': '未确认（历史标记：{model}）',
+  'turn.modelUnconfirmed': '模型未确认',
   'turn.tokens': '输入 {input} · 输出 {output}',
   'turn.diff': '当前改动',
   'turn.unknownItem': '{type}',

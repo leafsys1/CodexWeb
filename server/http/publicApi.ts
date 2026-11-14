@@ -321,7 +321,7 @@ export async function buildPublicApi(deps: AppDeps, opts: { logger?: FastifyServ
     const body = settingsBody.parse(req.body);
     // Keys work only in their own folder: no extra writable folders.
     if (body.writableRoots?.length) throw new ApiError(403, 'setting_not_allowed', 'extra writable folders are not available to API keys');
-    const row = ops.updateSettings(s, body, caps(k));
+    const row = await ops.updateSettings(s, body, caps(k));
     return { session: ops.info(row), effective: ops.effective(row, caps(k)) };
   });
 
@@ -374,7 +374,7 @@ export async function buildPublicApi(deps: AppDeps, opts: { logger?: FastifyServ
     const { model, effort, summary, serviceTier, mode } = body;
     if ([model, effort, summary, serviceTier, mode].some((v) => v !== undefined)) {
       need(req, 'settings');
-      session = ops.updateSettings(s, { model, effort, summary, serviceTier, mode }, caps(k));
+      session = await ops.updateSettings(s, { model, effort, summary, serviceTier, mode }, caps(k));
     }
     const started = await turns.startTurn({
       session,

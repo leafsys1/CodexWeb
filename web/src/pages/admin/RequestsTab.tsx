@@ -112,7 +112,7 @@ export function RequestsTab({ onAdminLost }: { onAdminLost: () => void }) {
                     <td className="num" title={fmtBytes(t, r.attachmentBytes)}>
                       {r.attachmentCount} / {r.mediaCount}
                     </td>
-                    <td className="nowrap mono">{r.model ?? '—'}</td>
+                    <td className="nowrap mono">{r.modelSource === 'legacy' || !r.modelSource ? t('requests.legacyModel', { model: r.model ?? '—' }) : r.modelSource === 'unknown' || !r.model ? t('turn.modelUnconfirmed') : `${r.model}${r.effort ? ` / ${r.effort}` : ''}`}</td>
                     <td className="nowrap mono">{r.ip ?? '—'}</td>
                   </tr>
                 ))}

@@ -351,6 +351,8 @@ export const en = {
   'turn.compacted': 'Context compacted',
   'turn.partial': 'Interrupted before finishing',
   'turn.duration': '{duration}',
+  'requests.legacyModel': 'Unconfirmed (historical label: {model})',
+  'turn.modelUnconfirmed': 'Model unconfirmed',
   'turn.tokens': '{input} in · {output} out',
   'turn.diff': 'Changes so far',
   'turn.unknownItem': '{type}',

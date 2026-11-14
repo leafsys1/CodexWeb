@@ -390,7 +390,7 @@ function TurnFooter({ end, turnId, ctx }: { end: TurnEndData; turnId: string | n
         {tone ? <span className={`badge ${tone}`}>{t(`status.${end.status}`)}</span> : null}
         {end.durationMs !== null ? <span>{fmtDuration(t, end.durationMs)}</span> : null}
         {end.usage ? <span>{t('turn.tokens', { input: fmtCompact(lang, end.usage.inputTokens), output: fmtCompact(lang, end.usage.outputTokens) })}</span> : null}
-        {end.model ? <span>{end.model}</span> : null}
+        {end.model && (end.modelSource === 'turn_context' || end.modelSource === 'rerouted') ? <span>{end.model}{end.effort ? ` / ${end.effort}` : ''}</span> : end.model ? <span>{t('requests.legacyModel', { model: end.model })}</span> : end.modelSource === 'unknown' ? <span>{t('turn.modelUnconfirmed')}</span> : null}
         {actions && turnId && ctx.session.threadId ? (
           <span className="turn-actions">
             <button type="button" className="btn ghost small" disabled={actions.busy} onClick={() => actions.fork(turnId)} title={t('turn.forkHint')}>

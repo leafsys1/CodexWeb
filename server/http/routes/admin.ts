@@ -73,7 +73,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AppDeps): void {
     const { rows } = queries.requests(toFilter(q), 100_000, 0);
     const cols = [
       'id', 'kind', 'startedAt', 'completedAt', 'durationMs', 'status', 'sessionId', 'sessionTitle', 'deviceName', 'apiKeyLabel', 'promptChars', 'promptBytes',
-      'attachmentCount', 'attachmentBytes', 'mediaCount', 'inputTokens', 'cachedInputTokens', 'outputTokens', 'reasoningTokens', 'model', 'error', 'ip',
+      'attachmentCount', 'attachmentBytes', 'mediaCount', 'inputTokens', 'cachedInputTokens', 'outputTokens', 'reasoningTokens', 'model', 'effort', 'modelSource', 'error', 'ip',
     ] as const;
     const lines = [cols.join(',')];
     for (const r of rows) {

@@ -97,6 +97,8 @@ export class AdminQueries {
         outputTokens: r.output_tokens,
         reasoningTokens: r.reasoning_tokens,
         model: r.model,
+        effort: r.effort,
+        modelSource: r.model_source,
         error: r.error,
         ip: r.ip,
       })),

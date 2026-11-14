@@ -274,7 +274,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
       .parse(req.body);
     if (body.title !== undefined) await ops.rename(s, body.title);
     if (body.archived !== undefined) await ops.archive(s, body.archived);
-    if (body.model !== undefined || body.effort !== undefined) ops.updateSettings(s, { model: body.model, effort: body.effort }, scope.caps);
+    if (body.model !== undefined || body.effort !== undefined) await ops.updateSettings(s, { model: body.model, effort: body.effort }, scope.caps);
     turns.emitSessionUpdated(s.id);
     return { session: scope.info(sessions.get(s.id)!) };
   });
@@ -286,7 +286,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
     // A folder key works only in its own folder.
     if (body.writableRoots?.length && !scope.full) throw new ApiError(403, 'setting_not_allowed', 'extra writable folders need a key with full console access');
     if (body.writableRoots !== undefined) body.writableRoots = await ops.checkWritableRoots(body.writableRoots);
-    const row = ops.updateSettings(s, body, scope.caps);
+    const row = await ops.updateSettings(s, body, scope.caps);
     return { session: scope.info(row), effective: ops.effective(row, scope.caps) };
   });
 
@@ -448,7 +448,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
     await ops.warm();
     let session = s;
     const { model, effort, summary, serviceTier, mode } = body;
-    if ([model, effort, summary, serviceTier, mode].some((v) => v !== undefined)) session = ops.updateSettings(s, { model, effort, summary, serviceTier, mode }, scope.caps);
+    if ([model, effort, summary, serviceTier, mode].some((v) => v !== undefined)) session = await ops.updateSettings(s, { model, effort, summary, serviceTier, mode }, scope.caps);
     if (session.archived_at !== null) await unarchive(session);
     return turns.startTurn({
       session,

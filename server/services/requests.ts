@@ -29,8 +29,8 @@ export class RequestLog {
     const finished = r.status !== undefined && r.status !== 'running';
     this.db.run(
       `INSERT INTO requests (id, session_id, session_title, device_id, api_key_id, kind, thread_id, started_at, completed_at, duration_ms, status,
-         prompt_chars, prompt_bytes, attachment_count, attachment_bytes, model, effort, error, ip)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         prompt_chars, prompt_bytes, attachment_count, attachment_bytes, model, effort, error, ip, model_source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown')`,
       id,
       r.sessionId,
       r.sessionTitle,
@@ -56,6 +56,11 @@ export class RequestLog {
 
   setTurn(id: string, threadId: string, turnId: string | null): void {
     this.db.run('UPDATE requests SET thread_id = ?, turn_id = ? WHERE id = ?', threadId, turnId, id);
+  }
+
+  /** Runtime evidence only; null explicitly means the turn model is unconfirmed. */
+  setRuntimeModel(id: string, model: string | null, effort: string | null, source: 'turn_context' | 'rerouted'): void {
+    this.db.run('UPDATE requests SET model = ?, effort = ?, model_source = ? WHERE id = ?', model, effort, source, id);
   }
 
   setUsage(id: string, u: TokenUsageBreakdown): void {
