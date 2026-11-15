@@ -172,7 +172,7 @@ function beginTurn(thread, input = []) {
   const turn = { id: uuid(), rootTurnId: null, items: [], itemsView: 'notLoaded', status: 'inProgress', error: null, startedAt: nowSec(), completedAt: null, durationMs: null, input };
   const ctl = { interrupted: false, steers: [], startedMs: Date.now() };
   activeTurns.set(turn.id, ctl);
-  persistTurnContext(thread, turn);
+  if (process.env.FAKE_CODEX_CONTEXT_AT_FINISH !== '1') persistTurnContext(thread, turn);
   notify('turn/started', { threadId: thread.id, turn: { ...wireTurn(turn) } });
   const itemStart = (item) => notify('item/started', { item, threadId: thread.id, turnId: turn.id, startedAtMs: Date.now() });
   const itemDone = (item) => {
@@ -180,6 +180,7 @@ function beginTurn(thread, input = []) {
     turn.items.push(item);
   };
   const finish = (status, error = null) => {
+    if (process.env.FAKE_CODEX_CONTEXT_AT_FINISH === '1') persistTurnContext(thread, turn);
     activeTurns.delete(turn.id);
     const done = { ...wireTurn(turn), status, error, completedAt: nowSec(), durationMs: Date.now() - ctl.startedMs, items: [] };
     thread.turns.push({ ...done, items: turn.items, itemsView: 'full' });
@@ -459,13 +460,14 @@ const handlers = {
   'thread/settings/update': async (p) => {
     if (process.env.FAKE_CODEX_REJECT_SETTINGS === '1') throw rpcError(-32600, 'settings update rejected');
     const t = getThread(p.threadId, true);
+    const previous = JSON.stringify([t.model, t.reasoningEffort, t.collaborationMode]);
     if (p.model) t.model = p.model;
     if (p.effort !== undefined) t.reasoningEffort = p.effort;
     if (p.collaborationMode) { t.collaborationMode = p.collaborationMode; t.mode = p.collaborationMode.mode; }
     const settings = { model: t.model, effort: t.reasoningEffort, collaborationMode: t.collaborationMode };
     if (process.env.FAKE_CODEX_MISMATCH_SETTINGS === '1') settings.model = 'gpt-unexpected';
     if (process.env.FAKE_CODEX_DELAY_SETTINGS === '1') await new Promise((r) => setTimeout(r, 50));
-    if (process.env.FAKE_CODEX_SILENT_SETTINGS !== '1') notify('thread/settings/updated', { threadId: t.id, threadSettings: settings });
+    if (process.env.FAKE_CODEX_SILENT_SETTINGS !== '1' && (process.env.FAKE_CODEX_MISMATCH_SETTINGS === '1' || previous !== JSON.stringify([t.model, t.reasoningEffort, t.collaborationMode]))) notify('thread/settings/updated', { threadId: t.id, threadSettings: settings });
     return {};
   },
   'thread/read': (p) => ({ thread: wire(getThread(p.threadId), Boolean(p.includeTurns)) }),

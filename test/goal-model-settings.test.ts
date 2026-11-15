@@ -112,6 +112,15 @@ it('leaves model and effort unconfirmed when this turn has no runtime evidence',
   expect(lastRequest(session.id)).toEqual({ model: null, effort: null });
 });
 
+it('reads late-written context at completion for prompts and automatic Goal turns', async () => {
+  const { client, session } = await setup({ FAKE_CODEX_CONTEXT_AT_FINISH: '1', FAKE_CODEX_CONTEXT_MODEL: 'gpt-runtime-late', FAKE_CODEX_CONTEXT_EFFORT: 'high' });
+  const prompt = await start(client, session.id);
+  expect(prompt.end).toMatchObject({ model: 'gpt-runtime-late', effort: 'high', modelSource: 'turn_context' });
+  const continuation = await auto(client, session.id);
+  expect(continuation.end).toMatchObject({ model: 'gpt-runtime-late', effort: 'high', modelSource: 'turn_context', requestedModel: 'gpt-fake-1' });
+  expect(lastRequest(session.id)).toEqual({ model: 'gpt-runtime-late', effort: 'high' });
+});
+
 it('keeps an explicit reroute instead of overwriting it with the original context', async () => {
   const { client, session } = await setup();
   const listener = (sid: string, event: ServerEvent) => {
@@ -141,13 +150,22 @@ it('waits for turn finalization before closing the database during shutdown', as
   await current.close();
 });
 
-it('does not confirm an update from an empty ack without an effective-settings notification', async () => {
+it('accepts a successful settings update without a change notification', async () => {
   const { client, session } = await setup({ FAKE_CODEX_SILENT_SETTINGS: '1' });
   const native = await h!.runtime.bridge.request<{ thread: { id: string } }>('thread/start', { cwd: h!.workspace });
   h!.runtime.sessions.setThread(session.id, native.thread.id);
   const result = await patch(client, `/api/sessions/${session.id}/settings`, { model: 'gpt-fake-mini' });
-  expect(result.statusCode).toBe(502);
-  expect(h!.runtime.sessions.get(session.id)!.model).toBeNull();
+  expect(result.statusCode).toBe(200);
+  expect(h!.runtime.sessions.get(session.id)!.model).toBe('gpt-fake-mini');
+  const state = await h!.runtime.bridge.request<{ thread: { model: string } }>('thread/read', { threadId: native.thread.id });
+  expect(state.thread.model).toBe('gpt-fake-mini');
+});
+
+it('allows a second prompt when unchanged native settings do not emit a notification', async () => {
+  const { client, session } = await setup();
+  await start(client, session.id);
+  const next = await start(client, session.id);
+  expect(next.end).toMatchObject({ model: 'gpt-fake-1', effort: 'medium', modelSource: 'turn_context' });
 });
 
 it('never uses a partial first record when the bounded tail begins in the middle of a context', async () => {

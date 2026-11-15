@@ -348,7 +348,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     return threadId;
   }
 
-  /** Ack alone is empty: also require Codex's effective-settings notification. */
+  /** Serialize updates; the RPC acknowledgement also covers unchanged settings. */
   private confirmThreadSettings(threadId: string, s: EffectiveSettings): Promise<void> {
     const previous = this.threadUpdates.get(threadId) ?? Promise.resolve();
     const next = previous.catch(() => undefined).then(() => this.applyThreadSettings(threadId, s));
@@ -372,11 +372,14 @@ export class TurnManager extends EventEmitter<TurnEvents> {
         approvalPolicy: s.approvalPolicy, approvalsReviewer: s.approvalsReviewer, sandboxPolicy: sandboxPolicyFor(s),
         ...(s.model ? { collaborationMode: { mode: s.mode, settings: { model: s.model, reasoning_effort: s.effort, developer_instructions: null } } } : {}),
       });
-      const actual = await Promise.race([notification, new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Codex did not confirm thread settings.')), 5000);
+      // Codex sends this notification only when effective settings change; its
+      // successful RPC response also accepts an unchanged selection. Allow a
+      // short interval for an accompanying notification and check it if present.
+      const actual = await Promise.race([notification, new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 100);
       })]);
-      if (!actual || (s.model !== null && actual.model !== s.model) || (s.effort !== null && actual.effort !== s.effort) ||
-          (s.model !== null && (actual.collaborationMode?.mode !== s.mode || actual.collaborationMode?.settings?.model !== s.model || actual.collaborationMode?.settings?.reasoning_effort !== s.effort))) {
+      if (actual && ((s.model !== null && actual.model !== s.model) || (s.effort !== null && actual.effort !== s.effort) ||
+          (s.model !== null && (actual.collaborationMode?.mode !== s.mode || actual.collaborationMode?.settings?.model !== s.model || actual.collaborationMode?.settings?.reasoning_effort !== s.effort)))) {
         throw new Error('Codex reported different model, effort or collaboration settings.');
       }
       this.threadModes.set(threadId, s.mode);

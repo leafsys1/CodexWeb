@@ -95,7 +95,7 @@ See the [2026-11-12 change and validation record](docs/fixes/2026-11-12-search-a
 
 A saved plan is not an active Goal. Use an explicit objective, budget and acceptance criteria. The host stays alive across completed turns, allowing native successor turns without a separate Hermes cron loop.
 
-Model and reasoning changes apply to subsequent turns and wait for native settings confirmation when a thread exists. They do not change an already-running turn. Missing execution evidence and legacy request labels are shown as unconfirmed; see the [model-settings fix](docs/fixes/2026-11-14-goal-model-settings.md).
+Model and reasoning changes apply to subsequent turns and are saved after the native runtime accepts the update when a thread exists. An unchanged update can succeed without a change notification, allowing consecutive messages. Updates do not change an already-running turn, and acceptance does not independently prove the model used by a turn. Missing execution evidence and legacy request labels are shown as unconfirmed; see the [model-settings fix](docs/fixes/2026-11-14-goal-model-settings.md).
 
 User pauses, approvals, budgets, rate limits, failures and genuine blockers can still stop progress. Preserve checkpoints. **Persisted Goal state is not an OS process supervisor**: a service restart does not promise automatic recovery of every unfinished Goal. Pause safely before upgrading.
 
