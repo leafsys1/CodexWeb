@@ -398,7 +398,6 @@ export function Composer({
               placeholder={running ? t('composer.steerPlaceholder') : t('composer.placeholder')}
               rows={2}
               enterKeyHint="enter"
-              aria-describedby="composer-key-hint"
               aria-autocomplete="list"
               aria-expanded={matches.length > 0}
             />
@@ -452,7 +451,6 @@ export function Composer({
               <Icon name={isCommand ? 'terminal' : running ? 'layers' : 'arrowUp'} size={17} />
             </button>
           </div>
-          <div id="composer-key-hint" className="composer-key-hint">{t('composer.hint')}</div>
         </div>
         <ErrorAlert error={error} />
       </div>

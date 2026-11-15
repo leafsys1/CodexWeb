@@ -1007,7 +1007,6 @@ textarea:focus {
   flex-wrap: wrap;
   padding: 6px 8px 8px;
 }
-.composer-key-hint { padding: 0 12px 8px; font-size: 12px; line-height: 1.4; color: var(--muted); }
 .composer-bar select {
   min-height: 32px;
   padding: 4px 8px;

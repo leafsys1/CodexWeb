@@ -77,7 +77,7 @@ Enable user linger when required by your system. Some SSH/web terminals also nee
 
 Use **Search sessions** in the sidebar to find matching message snippets alongside matching conversations. Click a message result to open and highlight it directly, including messages outside the currently loaded history. Load earlier or later context as needed, or return to the latest messages. Active and archived conversations are searched separately, within the current key's access scope.
 
-**Enter inserts a newline on every device; Ctrl+Enter or the arrow button sends.** Shift+Enter also inserts a newline. Device identity does not change this policy. Ctrl+Shift+Enter adds guidance to the running turn, while ordinary sends are queued. With slash-command suggestions open, Enter still inserts a newline; click or press Tab to select a command. IME candidate confirmation does not send. The current shortcuts are visible below the composer; reload an already-open page after a frontend update to load the new scripts.
+**Enter inserts a newline on every device; Ctrl+Enter or the arrow button sends.** Shift+Enter also inserts a newline. Device identity does not change this policy. Ctrl+Shift+Enter adds guidance to the running turn, while ordinary sends are queued. With slash-command suggestions open, Enter still inserts a newline; click or press Tab to select a command. IME candidate confirmation does not send. Reload an already-open page after a frontend update to load the new scripts.
 
 The Goal editor stays open when clicking outside the dialog. Save with **Set goal**, or exit with **Cancel** or the close button.
 
