@@ -79,7 +79,8 @@ describe('Codex features in the console', () => {
       expect(history.find((e) => e.kind === 'plan')?.data.item.text).toContain('Run the tests');
       await c.post(`/api/sessions/${s.id}/command`, { command: '/plan off' });
       await run(s.id, { text: 'do it' });
-      expect(spy.last('turn/start').collaborationMode).toMatchObject({ mode: 'default' });
+      expect(spy.last('thread/settings/update').collaborationMode).toMatchObject({ mode: 'default' });
+      expect(spy.last('turn/start').collaborationMode).toBeUndefined();
       await run(s.id, { text: 'and again' });
       expect(spy.last('turn/start').collaborationMode).toBeUndefined();
     } finally {

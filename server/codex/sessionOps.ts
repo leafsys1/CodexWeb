@@ -106,9 +106,9 @@ export class SessionOps {
   }
 
   /** What a turn runs with: the session's choices, then the console's and Codex's defaults, then the key's caps. */
-  effective(session: SessionRow, caps?: KeyCaps | null): EffectiveSettings {
+  effective(session: SessionRow, caps?: KeyCaps | null, selected?: SessionSettings): EffectiveSettings {
     const defaults = this.d.settings.get();
-    const s = this.d.sessions.settingsOf(session);
+    const s = selected ?? this.d.sessions.settingsOf(session);
     const cfg = this.codexDefaults;
     const models = this.modelCache?.models ?? [];
     // Always name the model and effort: Codex keeps a turn's override for the next turns, so
@@ -155,7 +155,18 @@ export class SessionOps {
     return this.d.sessions.toInfo(session, this.d.turns.isRunning(session.id));
   }
 
-  updateSettings(session: SessionRow, patch: Partial<SessionSettings>, caps?: KeyCaps | null): SessionRow {
+  private readonly settingsUpdates = new Map<string, Promise<SessionRow>>();
+
+  /** Serialize settings saves, merging against the last confirmed selection. */
+  updateSettings(session: SessionRow, patch: Partial<SessionSettings>, caps?: KeyCaps | null): Promise<SessionRow> {
+    const previous = this.settingsUpdates.get(session.id) ?? Promise.resolve(session);
+    const next = previous.catch(() => session).then(() => this.applySettings(this.d.sessions.get(session.id) ?? session, patch, caps));
+    this.settingsUpdates.set(session.id, next);
+    void next.finally(() => { if (this.settingsUpdates.get(session.id) === next) this.settingsUpdates.delete(session.id); }).catch(() => undefined);
+    return next;
+  }
+
+  private async applySettings(session: SessionRow, patch: Partial<SessionSettings>, caps?: KeyCaps | null): Promise<SessionRow> {
     const cur = this.d.sessions.settingsOf(session);
     const pick = <K extends keyof SessionSettings>(k: K): SessionSettings[K] => (patch[k] === undefined ? cur[k] : (patch[k] as SessionSettings[K]));
     const next: SessionSettings = {
@@ -182,6 +193,15 @@ export class SessionOps {
       if (next.writableRoots?.length && caps.maxSandbox !== 'danger-full-access') throw deny('extra writable folders need full access');
     }
     for (const rel of next.writableRoots ?? []) if (this.d.workspace.absOf(rel) === null) throw new ApiError(400, 'path_outside_workspace', rel);
+    // A loaded Goal can start turns without going through startTurn(). Apply and
+    // confirm its future settings before reporting a successful selection save.
+    if (session.thread_id && (['model', 'effort', 'summary', 'serviceTier', 'mode'] as const).some((k) => next[k] !== cur[k])) {
+      await this.warm();
+      const effective = this.effective(session, caps, next);
+      if (!effective.model) throw new ApiError(502, 'codex_error', 'Cannot confirm the default model from Codex.');
+      try { await this.d.turns.ensureThread(session, effective); }
+      catch (err) { throw new ApiError(502, 'codex_error', `Native thread settings were not confirmed: ${(err as Error).message}`); }
+    }
     this.d.sessions.setSettings(session.id, next);
     const threadId = session.thread_id;
     if (threadId && next.webSearch !== cur.webSearch) {
@@ -361,6 +381,7 @@ export class SessionOps {
   }
 
   async setGoal(session: SessionRow, objective: string, tokenBudget: number | null, caps?: KeyCaps | null): Promise<ThreadGoal | null> {
+    await this.warm();
     const threadId = await this.d.turns.ensureThread(session, this.effective(session, caps));
     const res = await this.d.bridge
       .request<{ goal: unknown }>('thread/goal/set', { threadId, objective, status: 'active', tokenBudget })
@@ -372,7 +393,8 @@ export class SessionOps {
 
   async changeGoalStatus(session: SessionRow, status: 'active' | 'paused', caps?: KeyCaps | null): Promise<ThreadGoal | null> {
     if (!session.thread_id) throw new ApiError(404, 'not_found', 'This session has no native Goal.');
-    const threadId = await this.d.turns.ensureThread(session, this.effective(session, caps));
+    if (status === 'active') await this.warm();
+    const threadId = await this.d.turns.ensureThread(session, this.effective(session, caps), status === 'active');
     const current = await this.d.bridge.request<{ goal: unknown }>('thread/goal/get', { threadId }).catch((err) => {
       throw new ApiError(502, 'codex_error', (err as Error).message);
     });

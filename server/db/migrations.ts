@@ -252,4 +252,8 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE login_sessions ADD COLUMN mfa_verified_at INTEGER;
   CREATE INDEX login_sessions_trust ON login_sessions(trusted_browser_id);
   `,
+  // v6: distinguish runtime evidence from historical requested-model labels.
+  `
+  ALTER TABLE requests ADD COLUMN model_source TEXT NOT NULL DEFAULT 'legacy';
+  `,
 ];

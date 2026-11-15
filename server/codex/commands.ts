@@ -109,13 +109,13 @@ export async function runCommand(c: CommandContext, input: string): Promise<Comm
     case '/plan': {
       const on = args === '' ? c.ops.effective(c.session, caps).mode !== 'plan' : args === 'on';
       if (args && args !== 'on' && args !== 'off') throw new ApiError(400, 'bad_request', 'on | off');
-      const row = c.ops.updateSettings(c.session, { mode: on ? 'plan' : 'default' }, caps);
+      const row = await c.ops.updateSettings(c.session, { mode: on ? 'plan' : 'default' }, caps);
       return { kind: 'settings', session: c.ops.info(row), effective: c.ops.effective(row, caps) };
     }
     case '/permissions': {
       const preset = PERMISSION_PRESETS[args];
       if (!preset) throw new ApiError(400, 'bad_request', Object.keys(PERMISSION_PRESETS).join(' | '));
-      const row = c.ops.updateSettings(c.session, preset, caps);
+      const row = await c.ops.updateSettings(c.session, preset, caps);
       return { kind: 'settings', session: c.ops.info(row), effective: c.ops.effective(row, caps) };
     }
     case '/rename':
@@ -153,7 +153,7 @@ export async function runCommand(c: CommandContext, input: string): Promise<Comm
       const models = await c.ops.models();
       const chosen = model === 'default' ? null : model!;
       if (chosen && models.length > 0 && !models.some((x) => x.id === chosen)) throw new ApiError(400, 'bad_request', `unknown model: ${chosen}`);
-      const row = c.ops.updateSettings(c.session, { model: chosen, ...(effort ? { effort: effort === 'default' ? null : effort } : {}) }, caps);
+      const row = await c.ops.updateSettings(c.session, { model: chosen, ...(effort ? { effort: effort === 'default' ? null : effort } : {}) }, caps);
       return { kind: 'settings', session: c.ops.info(row), effective: c.ops.effective(row, caps) };
     }
     case '/approvals':
@@ -170,7 +170,7 @@ export async function runCommand(c: CommandContext, input: string): Promise<Comm
         if (args !== 'on' && args !== 'off') throw new ApiError(400, 'bad_request', 'on | off');
         patch = { networkAccess: args === 'on' };
       }
-      const row = c.ops.updateSettings(c.session, patch, caps);
+      const row = await c.ops.updateSettings(c.session, patch, caps);
       return { kind: 'settings', session: c.ops.info(row), effective: c.ops.effective(row, caps) };
     }
     case '/review':

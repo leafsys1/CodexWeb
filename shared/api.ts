@@ -350,6 +350,11 @@ export interface ActiveTurnSnapshot {
 }
 
 export interface TurnEndData {
+  /** Local turn context or an explicit runtime reroute, never inferred from UI selection. */
+  modelSource?: 'turn_context' | 'rerouted' | 'unknown';
+  effort?: string | null;
+  requestedModel?: string | null;
+  requestedEffort?: string | null;
   status: RequestStatus;
   error: string | null;
   durationMs: number | null;
@@ -464,6 +469,8 @@ export interface RequestRow {
   outputTokens: number | null;
   reasoningTokens: number | null;
   model: string | null;
+  effort: string | null;
+  modelSource: 'turn_context' | 'rerouted' | 'unknown' | 'legacy';
   error: string | null;
   ip: string | null;
 }

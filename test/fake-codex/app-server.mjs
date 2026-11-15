@@ -80,7 +80,7 @@ function makeThread(cwd, extra = {}) {
     id: uuid(), sessionId: uuid(), forkedFromId: null, parentThreadId: null, preview: '', ephemeral: false,
     section: null, sectionEnteredAt: null, projectId: null, historyMode: 'full', modelProvider: 'openai',
     model: 'gpt-fake-1', reasoningEffort: 'medium', createdAt: nowSec(), updatedAt: nowSec(), recencyAt: null,
-    status: { type: 'idle' }, path: null, cwd, cliVersion: '0.164.0', originator: 'codex_cli_rs', source: 'cli',
+    status: { type: 'idle' }, path: path.join(process.env.CODEX_HOME ?? cwd, `rollout-${uuid()}.jsonl`), cwd, cliVersion: '0.164.0', originator: 'codex_cli_rs', source: 'cli',
     threadSource: null, agentNickname: null, agentRole: null, gitInfo: null, name: null, turns: [],
     tokens: zeroTokens(), goal: null, ...extra,
   };
@@ -159,11 +159,20 @@ async function streamText(threadId, turnId, itemId, method, text, extra, ctl, de
   return true;
 }
 
+function persistTurnContext(thread, turn) {
+  if (process.env.FAKE_CODEX_NO_TURN_CONTEXT === '1') return;
+  fs.mkdirSync(path.dirname(thread.path), { recursive: true });
+  const model = process.env.FAKE_CODEX_CONTEXT_MODEL ?? thread.model;
+  const effort = process.env.FAKE_CODEX_CONTEXT_EFFORT ?? thread.reasoningEffort;
+  fs.appendFileSync(thread.path, JSON.stringify({ type: 'turn_context', payload: { turn_id: turn.id, model, effort } }) + '\n');
+}
+
 /** Bookkeeping shared by prompts and Codex-initiated turns (review, compact, shell). */
 function beginTurn(thread, input = []) {
   const turn = { id: uuid(), rootTurnId: null, items: [], itemsView: 'notLoaded', status: 'inProgress', error: null, startedAt: nowSec(), completedAt: null, durationMs: null, input };
   const ctl = { interrupted: false, steers: [], startedMs: Date.now() };
   activeTurns.set(turn.id, ctl);
+  if (process.env.FAKE_CODEX_CONTEXT_AT_FINISH !== '1') persistTurnContext(thread, turn);
   notify('turn/started', { threadId: thread.id, turn: { ...wireTurn(turn) } });
   const itemStart = (item) => notify('item/started', { item, threadId: thread.id, turnId: turn.id, startedAtMs: Date.now() });
   const itemDone = (item) => {
@@ -171,6 +180,7 @@ function beginTurn(thread, input = []) {
     turn.items.push(item);
   };
   const finish = (status, error = null) => {
+    if (process.env.FAKE_CODEX_CONTEXT_AT_FINISH === '1') persistTurnContext(thread, turn);
     activeTurns.delete(turn.id);
     const done = { ...wireTurn(turn), status, error, completedAt: nowSec(), durationMs: Date.now() - ctl.startedMs, items: [] };
     thread.turns.push({ ...done, items: turn.items, itemsView: 'full' });
@@ -434,7 +444,7 @@ const handlers = {
     nextCursor: null,
   }),
   'thread/start': (p) => {
-    const t = makeThread(p?.cwd ?? process.cwd(), { model: p?.model ?? 'gpt-fake-1' });
+    const t = makeThread(p?.cwd ?? process.cwd(), { model: p?.model ?? 'gpt-fake-1', reasoningEffort: p?.config?.model_reasoning_effort ?? 'medium' });
     threads.set(t.id, t);
     loaded.add(t.id);
     notify('thread/started', { thread: wire(t) });
@@ -443,7 +453,22 @@ const handlers = {
   'thread/resume': (p) => {
     const t = getThread(p.threadId);
     loaded.add(t.id);
+    if (p.model) t.model = p.model;
+    if (p.config?.model_reasoning_effort) t.reasoningEffort = p.config.model_reasoning_effort;
     return { thread: wire(t, !p.excludeTurns), model: t.model, modelProvider: 'openai', cwd: t.cwd };
+  },
+  'thread/settings/update': async (p) => {
+    if (process.env.FAKE_CODEX_REJECT_SETTINGS === '1') throw rpcError(-32600, 'settings update rejected');
+    const t = getThread(p.threadId, true);
+    const previous = JSON.stringify([t.model, t.reasoningEffort, t.collaborationMode]);
+    if (p.model) t.model = p.model;
+    if (p.effort !== undefined) t.reasoningEffort = p.effort;
+    if (p.collaborationMode) { t.collaborationMode = p.collaborationMode; t.mode = p.collaborationMode.mode; }
+    const settings = { model: t.model, effort: t.reasoningEffort, collaborationMode: t.collaborationMode };
+    if (process.env.FAKE_CODEX_MISMATCH_SETTINGS === '1') settings.model = 'gpt-unexpected';
+    if (process.env.FAKE_CODEX_DELAY_SETTINGS === '1') await new Promise((r) => setTimeout(r, 50));
+    if (process.env.FAKE_CODEX_SILENT_SETTINGS !== '1' && (process.env.FAKE_CODEX_MISMATCH_SETTINGS === '1' || previous !== JSON.stringify([t.model, t.reasoningEffort, t.collaborationMode]))) notify('thread/settings/updated', { threadId: t.id, threadSettings: settings });
+    return {};
   },
   'thread/read': (p) => ({ thread: wire(getThread(p.threadId), Boolean(p.includeTurns)) }),
   'thread/list': (p) => {
@@ -478,6 +503,8 @@ const handlers = {
     if (process.env.FAKE_CODEX_STALE_USAGE_ON_START === '1' && t.turns.length) {
       notify('thread/tokenUsage/updated', { threadId: t.id, turnId: t.turns.at(-1).id, tokenUsage: { total: { ...t.tokens }, last: zeroTokens(), modelContextWindow: 200_000 } });
     }
+    if (p.model) t.model = p.model;
+    if (p.effort) t.reasoningEffort = p.effort;
     const text = (p.input ?? []).filter((i) => i.type === 'text').map((i) => i.text).join('\n');
     if (!t.preview) t.preview = text.slice(0, 100);
     const handle = beginTurnDeferred(t, p.input ?? []);
@@ -757,6 +784,7 @@ function beginTurnWith(thread, turn, existing = null) {
   const ctl = existing ?? { interrupted: false, steers: [], startedMs: Date.now() };
   activeTurns.set(turn.id, ctl);
   turn.startedAt = nowSec();
+  persistTurnContext(thread, turn);
   notify('turn/started', { threadId: thread.id, turn: { ...wireTurn(turn) } });
   const itemStart = (item) => notify('item/started', { item, threadId: thread.id, turnId: turn.id, startedAtMs: Date.now() });
   const itemDone = (item) => {

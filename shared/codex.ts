@@ -43,6 +43,7 @@ export interface Thread {
   preview: string;
   model: string | null;
   reasoningEffort: string | null;
+  path?: string | null;
   createdAt: number;
   updatedAt: number;
   cwd: string;
@@ -181,6 +182,7 @@ export const USED_CLIENT_REQUESTS = [
   'command/exec',
   'skills/list',
   'fuzzyFileSearch',
+  'thread/settings/update',
   'thread/goal/get',
   'thread/goal/set',
   'thread/goal/clear',
@@ -236,6 +238,7 @@ export const USED_SERVER_NOTIFICATIONS = [
   'account/updated',
   'serverRequest/resolved',
   'item/mcpToolCall/progress',
+  'thread/settings/updated',
   'thread/goal/updated',
   'thread/goal/cleared',
   'item/reasoning/textDelta',

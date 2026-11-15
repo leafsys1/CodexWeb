@@ -222,13 +222,15 @@ export function Composer({
     // Enter confirms an IME candidate while composition is active, including
     // browsers that report keyCode 229 instead of isComposing on that keydown.
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    // Enter always inserts a newline, independently of device or IME identity.
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) return;
     if (matches.length > 0) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         setMenuIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length);
         return;
       }
-      if ((e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) || e.key === 'Tab') {
+      if (e.key === 'Tab') {
         e.preventDefault();
         if (e.repeat) return;
         pickCommand(matches[menuIndex] ?? matches[0]!);
@@ -240,7 +242,7 @@ export function Composer({
         return;
       }
     }
-    if (e.key === 'Enter' && !e.altKey && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
+    if (e.key === 'Enter' && !e.altKey && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       if (e.repeat) return;
       void submit(e.shiftKey && (e.ctrlKey || e.metaKey) ? 'steer' : 'send');
@@ -395,6 +397,7 @@ export function Composer({
               onPaste={onPaste}
               placeholder={running ? t('composer.steerPlaceholder') : t('composer.placeholder')}
               rows={2}
+              enterKeyHint="enter"
               aria-autocomplete="list"
               aria-expanded={matches.length > 0}
             />
@@ -443,7 +446,7 @@ export function Composer({
               onClick={() => void submit('send')}
               disabled={sendDisabled}
               aria-label={sendLabel}
-              title={`${sendLabel} (Enter) · ${t('composer.hint')}`}
+              title={`${sendLabel} · ${t('composer.hint')}`}
             >
               <Icon name={isCommand ? 'terminal' : running ? 'layers' : 'arrowUp'} size={17} />
             </button>
