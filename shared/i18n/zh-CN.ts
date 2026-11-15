@@ -306,6 +306,7 @@ export const zhCN: Record<MessageKey, string> = {
   'composer.stop': '停止',
   'composer.attach': '添加附件',
   'composer.uploading': '正在上传 {name}…',
+  'composer.mobileHint': 'Enter 换行 · 点击箭头发送',
   'composer.hint': 'Enter 发送 · Shift+Enter 换行',
   'composer.removeAttachment': '移除 {name}',
   'composer.disabledNotSignedIn': '主机上的 Codex 尚未登录。',

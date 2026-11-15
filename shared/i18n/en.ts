@@ -320,6 +320,7 @@ export const en = {
   'composer.stop': 'Stop',
   'composer.attach': 'Attach files',
   'composer.uploading': 'Uploading {name}…',
+  'composer.mobileHint': 'Enter for a new line · Tap the arrow to send',
   'composer.hint': 'Enter to send · Shift+Enter for a new line',
   'composer.removeAttachment': 'Remove {name}',
   'composer.disabledNotSignedIn': 'Codex is not signed in on the host.',
