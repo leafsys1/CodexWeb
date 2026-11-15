@@ -75,11 +75,6 @@ export function Composer({
   onResumeQueue: () => Promise<void>;
 }) {
   const { t } = useI18n();
-  const mobileInput = useMemo(() => {
-    const hints = (navigator as Navigator & { userAgentData?: { mobile?: boolean } }).userAgentData;
-    return Boolean(hints?.mobile) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
-      (/Mac/i.test(navigator.platform) && navigator.maxTouchPoints > 1);
-  }, []);
   const [text, setText] = useState('');
   const [mentions, setMentions] = useState<Array<{ path: string; name: string }>>([]);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
@@ -227,15 +222,15 @@ export function Composer({
     // Enter confirms an IME candidate while composition is active, including
     // browsers that report keyCode 229 instead of isComposing on that keydown.
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-    // Mobile Enter is reserved for newlines, even with command suggestions open.
-    if (mobileInput && e.key === 'Enter' && !e.ctrlKey && !e.metaKey) return;
+    // Enter always inserts a newline, independently of device or IME identity.
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) return;
     if (matches.length > 0) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         setMenuIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length);
         return;
       }
-      if ((e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) || e.key === 'Tab') {
+      if (e.key === 'Tab') {
         e.preventDefault();
         if (e.repeat) return;
         pickCommand(matches[menuIndex] ?? matches[0]!);
@@ -247,7 +242,7 @@ export function Composer({
         return;
       }
     }
-    if (e.key === 'Enter' && !e.altKey && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
+    if (e.key === 'Enter' && !e.altKey && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       if (e.repeat) return;
       void submit(e.shiftKey && (e.ctrlKey || e.metaKey) ? 'steer' : 'send');
@@ -402,7 +397,8 @@ export function Composer({
               onPaste={onPaste}
               placeholder={running ? t('composer.steerPlaceholder') : t('composer.placeholder')}
               rows={2}
-              enterKeyHint={mobileInput ? 'enter' : 'send'}
+              enterKeyHint="enter"
+              aria-describedby="composer-key-hint"
               aria-autocomplete="list"
               aria-expanded={matches.length > 0}
             />
@@ -451,11 +447,12 @@ export function Composer({
               onClick={() => void submit('send')}
               disabled={sendDisabled}
               aria-label={sendLabel}
-              title={`${sendLabel} · ${t(mobileInput ? 'composer.mobileHint' : 'composer.hint')}`}
+              title={`${sendLabel} · ${t('composer.hint')}`}
             >
               <Icon name={isCommand ? 'terminal' : running ? 'layers' : 'arrowUp'} size={17} />
             </button>
           </div>
+          <div id="composer-key-hint" className="composer-key-hint">{t('composer.hint')}</div>
         </div>
         <ErrorAlert error={error} />
       </div>
