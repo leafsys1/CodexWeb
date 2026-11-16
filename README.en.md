@@ -10,6 +10,23 @@ Use Codex from a desktop or phone: manage conversations, select models and reaso
 
 > Real UI captured with isolated demo conversations and test files, without reading production conversations, keys or business data.
 
+<details>
+<summary>View skill search and Agent question dialogs</summary>
+
+Filter skills by name or description, for example with `doc`:
+
+![Skill keyword search](docs/images/codexweb-skill-search.png)
+
+Answer an Agent question using options or free text, then submit:
+
+![Agent question dialog](docs/images/codexweb-agent-question.png)
+
+Narrow-screen layout:
+
+![Agent question dialog on mobile](docs/images/codexweb-agent-question-mobile.png)
+
+</details>
+
 ## What it does
 
 - **Persistent native runtime:** threads are managed through a resident `codex app-server`, rather than ending the host after each `codex exec` turn. The project pins a CLI version; a custom binary can be selected when needed.
@@ -17,6 +34,8 @@ Use Codex from a desktop or phone: manage conversations, select models and reaso
 - **Responsive three-pane workspace:** collapsible sessions, conversation and files; draggable pane widths are remembered per browser, with drawers on mobile.
 - **Message search:** matching user/assistant message snippets, keyword highlighting and direct navigation to bounded context, with older/newer paging and a return to the latest messages.
 - **Message input:** Enter inserts a newline on every device; Ctrl+Enter or the arrow button sends, with IME confirmation protected from accidental submission.
+- **Skill selection and search:** under **+ → Use skill**, filter names and descriptions locally, with case-insensitive substring matching and support for Chinese text.
+- **Agent questions:** async questions open a dialog with options, free text and submission; multiple questions, custom answers and retries are supported.
 - **DSH integration:** open the native local DSH UI after the Console tab through an authenticated same-origin subpath, including plugin assets, WebSocket traffic and attachments. DSH fills the window with one return entry, compact on phones. Missing installations are reported explicitly. See the [integration guide](docs/DSH_INTEGRATION.zh-CN.md) for backend credential exchange, startup-log discovery, permissions and verification limits, and the optional [persistent user service](deploy/dsh-web.service) for startup after an OS reboot.
 - **Execution visibility:** Markdown, code, command output, file changes, approvals, uploads/downloads, native history import, forks and rollback.
 - **Subscription settings:** account and usage information, models, reasoning effort, skills, hooks and configuration. Large catalogs have local search and bounded scrolling.
@@ -83,6 +102,14 @@ Use **Search sessions** in the sidebar to find matching message snippets alongsi
 The Goal editor stays open when clicking outside the dialog. Save with **Set goal**, or exit with **Cancel** or the close button.
 
 See the [2026-11-12 change and validation record](docs/fixes/2026-11-12-search-and-composer.md).
+
+## Skill search and Agent questions
+
+Open **+ → Use skill** in a conversation and search by name or description. For example, `doc` matches either field, regardless of case or leading/trailing whitespace. Clear the search to restore the full list and choose **Use** to attach a skill to the next message. Filtering neither changes skill configuration nor refetches the catalog.
+
+New async Agent questions open a dialog; existing question cards also provide an **Answer questions** entry. Choose an option, select **Other…** for a custom answer, or type directly when no options are supplied. Complete every question and select **Submit**. Replies steer a running turn or start an ordinary message when idle, without consuming unsent composer text or attachments.
+
+Clicking outside the dialog does not close it. Failed submissions retain the answers, and a turn finishing does not discard an open form. Successful submission is acknowledged in the current browser, while the answer text is saved in conversation history; the acknowledgement is not guaranteed to hide answered buttons on other devices. Reload an already-open page after updating the frontend. See the [2026-11-16 implementation and validation record](docs/fixes/2026-11-16-skills-and-async-questions.md).
 
 ## Native Goals: behavior and limits
 
