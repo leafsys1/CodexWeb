@@ -17,6 +17,7 @@ Use Codex from a desktop or phone: manage conversations, select models and reaso
 - **Responsive three-pane workspace:** collapsible sessions, conversation and files; draggable pane widths are remembered per browser, with drawers on mobile.
 - **Message search:** matching user/assistant message snippets, keyword highlighting and direct navigation to bounded context, with older/newer paging and a return to the latest messages.
 - **Message input:** Enter inserts a newline on every device; Ctrl+Enter or the arrow button sends, with IME confirmation protected from accidental submission.
+- **DSH integration:** open the native local DSH UI after the Console tab through an authenticated same-origin subpath, including plugin assets, WebSocket traffic and attachments. Missing installations are reported explicitly. See the [integration guide](docs/DSH_INTEGRATION.zh-CN.md) for backend credential exchange, startup-log discovery, permission requirements and verification limits.
 - **Execution visibility:** Markdown, code, command output, file changes, approvals, uploads/downloads, native history import, forks and rollback.
 - **Subscription settings:** account and usage information, models, reasoning effort, skills, hooks and configuration. Large catalogs have local search and bounded scrolling.
 - **Trusted browsers:** explicit persistent browser trust with first-use key authentication and password/TOTP for console privileges; view and revoke records under Keys.

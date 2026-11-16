@@ -19,6 +19,15 @@ export interface AppConfig {
   dataDir: string;
   workspaceRoot: string;
   webDir: string;
+  dsh: {
+    url: string;
+    home: string;
+    executable: string | null;
+    tokenFile: string;
+    cookieFile: string;
+    logFile: string | null;
+    journalUnit: string;
+  };
   codex: {
     bin: string;
     /** Set when Codex runs as its own user behind the relay (codex-console-codex.service). */
@@ -208,6 +217,11 @@ export function loadConfig(env: Env = process.env): AppConfig {
   }
 
   const dataDir = path.resolve(expandHome(str(env, 'CC_DATA_DIR') ?? '~/.codexconsole'));
+  const dshUrl = new URL(str(env, 'CC_DSH_URL') ?? 'http://127.0.0.1:3080');
+  if (!['http:', 'https:'].includes(dshUrl.protocol) || !isLoopbackHost(dshUrl.hostname) ||
+      dshUrl.username || dshUrl.password || dshUrl.pathname !== '/' || dshUrl.search || dshUrl.hash) {
+    throw new ConfigError('CC_DSH_URL must be a loopback HTTP(S) origin without credentials or a path');
+  }
   const workspaceRoot = path.resolve(expandHome(str(env, 'CC_WORKSPACE_ROOT') ?? '~/codex-workspace'));
   if (workspaceRoot === dataDir || workspaceRoot.startsWith(dataDir + path.sep) || dataDir.startsWith(workspaceRoot + path.sep)) {
     throw new ConfigError('CC_WORKSPACE_ROOT and CC_DATA_DIR must not contain each other');
@@ -258,6 +272,15 @@ export function loadConfig(env: Env = process.env): AppConfig {
     dataDir,
     workspaceRoot,
     webDir,
+    dsh: {
+      url: dshUrl.origin,
+      home: path.resolve(expandHome(str(env, 'CC_DSH_HOME') ?? '~/.dsh')),
+      executable: str(env, 'CC_DSH_BIN') ? path.resolve(expandHome(str(env, 'CC_DSH_BIN')!)) : null,
+      tokenFile: path.resolve(expandHome(str(env, 'CC_DSH_TOKEN_FILE') ?? path.join(dataDir, 'dsh', 'entry.url'))),
+      cookieFile: path.join(dataDir, 'dsh', 'session.json'),
+      logFile: str(env, 'CC_DSH_LOG_FILE') ? path.resolve(expandHome(str(env, 'CC_DSH_LOG_FILE')!)) : null,
+      journalUnit: str(env, 'CC_DSH_JOURNAL_UNIT') ?? 'dsh*.service',
+    },
     codex: {
       bin: expandHome(codexBin),
       agentSocket,

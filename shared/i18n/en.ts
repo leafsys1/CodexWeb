@@ -58,6 +58,11 @@ const errors: Record<`error.${ErrorCode}`, string> = {
   'error.mcp_server_not_found': 'MCP server not found.',
   'error.mcp_server_exists': 'An MCP server with that name already exists.',
   'error.invalid_name': 'Use letters, digits, - and _ only (up to 64).',
+  'error.dsh_access_denied': 'DSH requires a full-console key with unrestricted execution and network access.',
+  'error.dsh_not_running': 'The local DSH Web UI is not available.',
+  'error.dsh_auth_required': 'A current DSH startup entry could not be read.',
+  'error.dsh_upstream_rejected': 'DSH rejected the connection.',
+  'error.dsh_token_not_accepted': 'DSH credentials are managed by the server.',
 };
 
 const statuses: Record<`status.${RequestStatus}`, string> = {
@@ -170,6 +175,16 @@ export const en = {
 
   'nav.console': 'Sessions',
   'nav.admin': 'Console',
+  'nav.dsh': 'DSH integration',
+  'dsh.connecting': 'Connecting to DSH…',
+  'dsh.ready': 'DSH is connected',
+  'dsh.ready.help': 'The native DSH page is ready.',
+  'dsh.not_installed': 'DSH is not installed',
+  'dsh.not_installed.help': 'Install DSH on this server and start its Web UI, then retry.',
+  'dsh.not_running': 'DSH is not running',
+  'dsh.not_running.help': 'Start the installed DSH Web UI, then retry.',
+  'dsh.auth_required': 'DSH connection needs attention',
+  'dsh.auth_required.help': 'A current DSH startup entry could not be read. Check that its startup log is available, then retry.',
   'nav.signOut': 'Sign out',
   'nav.menu': 'Menu',
   'nav.signedInWith': 'Signed in with “{label}”',
