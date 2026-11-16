@@ -790,6 +790,7 @@ export function MentionDialog({ sessionId, onClose, onPick }: { sessionId: strin
 
 export function SkillsDialog({ sessionId, onClose, onPick }: { sessionId: string; onClose: () => void; onPick: (s: SkillInfo) => void }) {
   const { t } = useI18n();
+  const [query, setQuery] = useState('');
   const [skills, setSkills] = useState<SkillInfo[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
@@ -797,19 +798,35 @@ export function SkillsDialog({ sessionId, onClose, onPick }: { sessionId: string
       .then((r) => setSkills(r.skills))
       .catch(setError);
   }, [sessionId]);
+  const needle = query.trim().toLowerCase();
+  const matches = skills?.filter((s) => !needle || [s.name, s.description].some((text) => text.toLowerCase().includes(needle)));
   return (
     <Modal title={t('skills.title')} onClose={onClose}>
       <p className="muted" style={{ marginTop: 0 }}>
         {t('skills.body')}
       </p>
+      <div className="field">
+        <label htmlFor="skills-search">{t('skills.search')}</label>
+        <input
+          id="skills-search"
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t('skills.searchPlaceholder')}
+          aria-controls="skills-results"
+          autoFocus
+        />
+      </div>
       <ErrorAlert error={error} />
       {skills === null ? (
         error ? null : <Spinner />
       ) : skills.length === 0 ? (
         <p className="muted">{t('skills.none')}</p>
+      ) : matches?.length === 0 ? (
+        <p id="skills-results" className="muted" role="status">{t('skills.noMatches')}</p>
       ) : (
-        <ul className="thread-list">
-          {skills.map((s) => (
+        <ul id="skills-results" className="thread-list">
+          {matches?.map((s) => (
             <li key={s.path}>
               <div className="info">
                 <div>

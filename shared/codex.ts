@@ -62,9 +62,15 @@ export interface FileUpdateChange {
 
 export type ItemStatus = 'inProgress' | 'completed' | 'failed' | 'declined';
 
+/** Native nonblocking request_user_input_async message (app-server v2). */
+export interface AsyncUserInputQuestion {
+  title: string;
+  options: string[] | null;
+}
+
 export type ThreadItem =
   | { type: 'userMessage'; id: string; content: UserInput[] }
-  | { type: 'agentMessage'; id: string; text: string; phase?: unknown }
+  | { type: 'agentMessage'; id: string; text: string; phase?: unknown; delivery?: 'async' | null; questions?: AsyncUserInputQuestion[] | null }
   | { type: 'reasoning'; id: string; summary: string[]; content: string[] }
   | { type: 'plan'; id: string; text: string }
   | {
