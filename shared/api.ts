@@ -722,3 +722,8 @@ export interface ConsoleDefaults {
   approvalPolicy: AskForApproval;
   networkAccess: boolean;
 }
+/** State of the optional same-machine DSH integration; never includes credentials. */
+export interface DshIntegrationStatus {
+  state: 'ready' | 'not_installed' | 'not_running' | 'auth_required';
+  frameUrl: string | null;
+}

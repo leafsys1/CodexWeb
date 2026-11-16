@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AuthState } from '../../../shared/api.js';
 import { limitSeverity, useCodexStatus } from '../codexStatus';
 import { getTheme, setTheme, type Theme } from '../theme';
@@ -57,6 +57,12 @@ function ThemeSwitch() {
 export function Topbar({ auth, onSignOut }: { auth: AuthState; onSignOut?: () => void }) {
   const { t } = useI18n();
   const path = usePath();
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const container = nav.current;
+    const current = container?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (container && current) container.scrollLeft = Math.max(0, current.offsetLeft - container.offsetLeft + current.offsetWidth - container.clientWidth);
+  }, [path]);
   const loggedIn = auth.loggedIn && Boolean(onSignOut);
   const go = (to: string) => (e: React.MouseEvent) => {
     e.preventDefault();
@@ -70,12 +76,15 @@ export function Topbar({ auth, onSignOut }: { auth: AuthState; onSignOut?: () =>
         <span className="name">{t('app.name')}</span>
       </a>
       {loggedIn ? (
-        <nav className="topnav" aria-label={t('nav.menu')}>
-          <a href="/" onClick={go('/')} aria-current={!path.startsWith('/admin') ? 'page' : undefined}>
+        <nav ref={nav} className="topnav" aria-label={t('nav.menu')}>
+          <a href="/" onClick={go('/')} aria-current={!path.startsWith('/admin') && path !== '/dsh' ? 'page' : undefined}>
             {t('nav.console')}
           </a>
           <a href="/admin" onClick={go('/admin')} aria-current={path.startsWith('/admin') ? 'page' : undefined}>
             {t('nav.admin')}
+          </a>
+          <a href="/dsh" onClick={go('/dsh')} aria-current={path === '/dsh' ? 'page' : undefined}>
+            {t('nav.dsh')}
           </a>
         </nav>
       ) : null}

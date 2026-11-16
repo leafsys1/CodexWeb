@@ -8,6 +8,7 @@ import { Topbar } from './components/Topbar';
 import { useI18n } from './i18n';
 import { SetupWizard, SignInPage } from './pages/AuthPages';
 import { ConsolePage } from './pages/console/ConsolePage';
+import { DshPage } from './pages/DshPage';
 import { navigate, usePath } from './router';
 
 // The admin area is only needed after unlocking it: keep it out of the console bundle.
@@ -81,9 +82,9 @@ export function App() {
   return (
     <CodexStatusProvider>
       <SignedInKeyContext.Provider value={auth.key}>
-        <div className="app">
-          <Topbar auth={auth} onSignOut={signOut} />
-          {path.startsWith('/admin') ? (
+        <div className={path === '/dsh' ? 'app app-dsh' : 'app'}>
+          {path !== '/dsh' ? <Topbar auth={auth} onSignOut={signOut} /> : null}
+          {path === '/dsh' ? <DshPage /> : path.startsWith('/admin') ? (
             <Suspense fallback={<main className="center-page"><Spinner label={t('common.loading')} /></main>}>
               <AdminPage auth={auth} onAuth={setAuth} />
             </Suspense>

@@ -35,7 +35,7 @@ export interface Harness {
 }
 
 export async function makeHarness(
-  opts: { signedIn?: boolean; owner?: boolean; env?: Record<string, string>; fakeEnv?: Record<string, string>; relay?: { maxAppServers?: number } } = {},
+  opts: { signedIn?: boolean; owner?: boolean; webDir?: string; env?: Record<string, string>; fakeEnv?: Record<string, string>; relay?: { maxAppServers?: number } } = {},
 ): Promise<Harness> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-test-'));
   const workspace = path.join(root, 'workspace');
@@ -75,6 +75,7 @@ export async function makeHarness(
     ...(relay ? { CC_CODEX_AGENT_SOCKET: relay.socketPath } : {}),
     ...opts.env,
   });
+  if (opts.webDir) config.webDir = opts.webDir;
   const runtime = await createRuntime(config, {
     codexArgs: [FAKE_CODEX, 'app-server'],
     codexEnv,

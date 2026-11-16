@@ -13,6 +13,7 @@ import { registerAdminRoutes } from './routes/admin.js';
 import { registerApiKeyRoutes } from './routes/apiKeys.js';
 import { registerCodexAdminRoutes } from './routes/codexAdmin.js';
 import { registerMcpRoutes } from './routes/mcp.js';
+import { DSH_CSP, isDshProxy, registerDshRoutes } from './routes/dsh.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerFileRoutes } from './routes/files.js';
 import { registerSessionRoutes } from './routes/sessions.js';
@@ -21,7 +22,7 @@ import { registerSetupRoutes } from './routes/setup.js';
 const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const UNAUTH_API_PER_MIN = 120;
 /** Client-side routes of the web app; every other non-API path is a 404. */
-const APP_ROUTES = ['/', '/setup', '/s/:sessionId', '/admin', '/admin/:tab'];
+const APP_ROUTES = ['/', '/setup', '/s/:sessionId', '/admin', '/admin/:tab', '/dsh'];
 
 /**
  * Whether the /api guards apply. The router matches on the *decoded* path, so the raw
@@ -64,7 +65,7 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
     }
     // No route needs escapes in its path; refusing them keeps the guards and the router
     // looking at the same string (e.g. /%61pi/... must never reach an /api handler).
-    if (/[%\\]/.test(req.url.split('?', 1)[0]!)) {
+    if (/[%\\]/.test(req.url.split('?', 1)[0]!) && !isDshProxy(req)) {
       return reply.status(400).send({ error: { code: 'path_invalid' } });
     }
 
@@ -141,10 +142,10 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
   });
 
   app.addHook('onSend', async (req, reply, payload) => {
-    if (!reply.hasHeader('Content-Security-Policy')) reply.header('Content-Security-Policy', CSP);
+    if (!reply.hasHeader('Content-Security-Policy')) reply.header('Content-Security-Policy', isDshProxy(req) ? DSH_CSP : CSP);
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Referrer-Policy', 'no-referrer');
-    reply.header('X-Frame-Options', 'DENY');
+    reply.header('X-Frame-Options', isDshProxy(req) ? 'SAMEORIGIN' : 'DENY');
     reply.header('Cross-Origin-Opener-Policy', 'same-origin');
     reply.header('Cross-Origin-Resource-Policy', 'same-origin');
     reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()');
@@ -179,6 +180,7 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
   registerApiKeyRoutes(app, deps);
   registerCodexAdminRoutes(app, deps);
   registerMcpRoutes(app, deps);
+  await registerDshRoutes(app, deps);
   app.get('/api/health', { config: { auth: 'public' } }, async () => ({ ok: true }));
 
   const hasWeb = fs.existsSync(path.join(config.webDir, 'index.html'));

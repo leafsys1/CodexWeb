@@ -58,6 +58,11 @@ export const ERROR_CODES = [
   'mcp_server_not_found',
   'mcp_server_exists',
   'invalid_name',
+  'dsh_access_denied',
+  'dsh_not_running',
+  'dsh_auth_required',
+  'dsh_upstream_rejected',
+  'dsh_token_not_accepted',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
