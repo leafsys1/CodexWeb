@@ -162,6 +162,7 @@ export const zhCN: Record<MessageKey, string> = {
   'nav.console': '会话',
   'nav.admin': '控制台',
   'nav.dsh': 'DSH集成',
+  'dsh.backToCodexWeb': '返回 CodexWeb',
   'dsh.connecting': '正在连接 DSH…',
   'dsh.ready': 'DSH 已连接',
   'dsh.ready.help': '原生 DSH 页面已就绪。',

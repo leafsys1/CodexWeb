@@ -176,6 +176,7 @@ export const en = {
   'nav.console': 'Sessions',
   'nav.admin': 'Console',
   'nav.dsh': 'DSH integration',
+  'dsh.backToCodexWeb': 'Back to CodexWeb',
   'dsh.connecting': 'Connecting to DSH…',
   'dsh.ready': 'DSH is connected',
   'dsh.ready.help': 'The native DSH page is ready.',

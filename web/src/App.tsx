@@ -82,8 +82,8 @@ export function App() {
   return (
     <CodexStatusProvider>
       <SignedInKeyContext.Provider value={auth.key}>
-        <div className="app">
-          <Topbar auth={auth} onSignOut={signOut} />
+        <div className={path === '/dsh' ? 'app app-dsh' : 'app'}>
+          {path !== '/dsh' ? <Topbar auth={auth} onSignOut={signOut} /> : null}
           {path === '/dsh' ? <DshPage /> : path.startsWith('/admin') ? (
             <Suspense fallback={<main className="center-page"><Spinner label={t('common.loading')} /></main>}>
               <AdminPage auth={auth} onAuth={setAuth} />
