@@ -101,6 +101,8 @@ systemctl --user enable --now codexweb.service
 
 DSH 使用独立宿主，可在顶部“DSH集成”页签进入，无需把其本机端口暴露到外网。凭据由后端交换与刷新；安装、日志发现、权限和验证边界见 [DSH 集成说明](docs/DSH_INTEGRATION.zh-CN.md)。
 
+进入后隐藏 CodexWeb 顶栏，原生页面占满窗口，只保留返回入口；手机使用紧凑按钮。需要系统重启后自动恢复时，可按说明配置 [DSH 持久用户服务](docs/DSH_INTEGRATION.zh-CN.md#linux-持久服务与开机启动)，模板见 [dsh-web.service](deploy/dsh-web.service)。
+
 ## 原生 Goals：能力与边界
 
 ```text

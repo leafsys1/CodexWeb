@@ -4,6 +4,8 @@
 
 进入 DSH 后隐藏 CodexWeb 顶栏，原生页面占满窗口；右上角只保留“返回 CodexWeb”悬浮入口。返回会话页后恢复正常顶栏，未安装或接入失败时也可随时返回。
 
+手机显示 44×44 像素的紧凑“返回”入口，避免遮住原生侧栏收起按钮；可访问名称仍为“返回 CodexWeb”。
+
 ## 接入与凭据
 
 默认连接 `http://127.0.0.1:3080`。DSH 未安装时显示“未安装 DSH”；已安装但监听器不可用时显示“DSH 未启动”。本集成不自动安装或启动 DSH，也不改变其模型、插件和工作目录设置。
@@ -29,6 +31,31 @@ DSH 启动 token 只用于后端的原生入口交换。交换得到的签名 Co
 | `CC_DSH_JOURNAL_UNIT` | 用户级 systemd unit 匹配条件 |
 | `CC_DSH_BIN` | 可选安装位置提示，用于区分未安装和未启动；不会执行此文件 |
 
+## Linux 持久服务与开机启动
+
+`systemd-run --user` 创建的临时服务不能代替开机自启动。需要持久运行时，可使用 [dsh-web.service 模板](../deploy/dsh-web.service)：
+
+1. 将 DSH 程序安装到固定目录，保留既有 `DSH_HOME` 数据和配置，不依赖 npx 缓存或临时任务目录。适配版本 `0.2.2-rc.1` 声明要求 Node.js **>=24.9.0**；这与 CodexWeb 自身的 Node.js 要求分开。可使用 `npm install --prefix "$HOME/.local/share/dsh-runtime" @deepseek-ai/dsh@0.2.2-rc.1` 安装指定版本，或迁移已有的完整、可独立解析的同版本安装。不要覆盖原有 DSH 配置或凭据。
+2. 按实际环境调整模板的 Node.js 路径、程序目录和日志目录。`%h` 由 systemd 展开为当前用户的 home。模板默认使用 `~/.local/bin/node`，程序位于 `~/.local/share/dsh-runtime`，数据位于 `~/.dsh`；它只监听 `127.0.0.1:3080`。
+3. 创建日志目录并安装服务定义，然后启用持久服务：
+
+   ```bash
+   install -d -m 700 "$HOME/.local/share/codex-console/dsh"
+   touch "$HOME/.local/share/codex-console/dsh/startup.log"
+   chmod 600 "$HOME/.local/share/codex-console/dsh/startup.log"
+   install -Dm 644 deploy/dsh-web.service "$HOME/.config/systemd/user/dsh-web.service"
+   systemd-analyze --user verify "$HOME/.config/systemd/user/dsh-web.service"
+   systemctl --user daemon-reload
+   systemctl --user enable --now dsh-web.service
+   loginctl enable-linger "$USER"
+   ```
+
+   首次使用 `enable-linger` 可能需要主机管理员授权。已开启时无需重复设置。若同名临时服务仍在运行，应先在 DSH 会话空闲时停止它，确认旧临时定义卸载后再加载持久定义，避免旧定义遮住新文件；不要在 3080 上启动两份服务。
+
+4. 检查 `systemctl --user is-enabled dsh-web.service` 为 `enabled`，`systemctl --user show dsh-web.service -p FragmentPath -p Transient` 指向持久文件且显示 `Transient=no`，`loginctl show-user "$USER" -p Linger` 为 `yes`，并确认实际 DSH 集成能进入和返回。用户的 `default.target` 会在开机时拉起该服务，无需保持终端或先登录桌面。
+
+模板设置异常退出后 5 秒重启，私有启动日志可供网关自动发现更新后的入口；CodexWeb 重启与 DSH 服务独立。自定义了 CodexWeb 数据目录时，需要相应调整日志位置或设置 `CC_DSH_LOG_FILE`。安装服务不会改变集成入口的权限检查，也不会让 CodexWeb 在未安装 DSH 的环境里自动下载安装它。
+
 ## 权限与原生能力
 
 DSH 是独立的执行宿主，不能继承 Codex 的目录和沙箱限制。因此入口只允许完整控制台权限、完整执行及网络访问、未禁用审批的密钥；目录密钥和受限密钥不能通过 DSH 绕过限制。无需再次输入 DSH 启动 token 或解锁 Codex 管理区。HTTP 与 WebSocket 均检查 CodexWeb 会话和来源；登出、撤销或权限收窄会结束仍在使用的代理连接。
@@ -43,8 +70,12 @@ DSH 子路径单独使用原始请求流，避免控制台 multipart 解析器�
 
 2026-11-16 验收：25 个文件共 212 项回归通过，12 项浏览器检查通过，覆盖真实原生插件页、3 次二进制附件上传、文件/图片预览与拖拽、Android 布局、连接后保留原生编辑器草稿，以及缺失/停止状态提示；未出现页面错误或失败请求。隔离副本的 6 项回滚检查通过，包括轮次间仍活跃的 Goal 阻止重启。临时工作区登记已移除，空白测试会话通过 DSH 原生 API 归档，未操作其他会话。类型检查、独立构建和生产依赖安全检查通过。
 
-原生 DSH 未配置模型服务时，不能将页面连接成功当作实际模型回复已验收。不同插件仍受其自身依赖、权限和服务配置约束。外部域名的真实访问链路应在上线后另行验证，测试域名映射到本机不能替代公网验收。
+后续补充验收：隔离 DSH 的 8 项插件与模型/API 设置检查通过，包括配置保存与整页刷新回显、模型目录获取、修改地址时保留已存凭据、删除提供商以及插件启停。全窗口布局在电脑与 Android 触控环境的 11 项检查通过，包含返回、浏览器后退、刷新、不可用状态以及手机侧栏按钮不被返回入口遮挡。
 
-本功能需要后端重启。上线前保存源码、Git 历史和部署文件快照，准备对应的一键回滚脚本，并在其他任务安全暂停、当前轮次结束后重启。回滚只恢复本次版本与部署文件，不用旧数据库覆盖用户的新会话，也不回退 DSH 自己的数据。
+已部署源码基线为 `805cf50`。最终发布后及持久服务切换后，分别在实际运行的服务上完成 6 项浏览器检查：入口、全窗口、插件页、模型/API 设置页、WebSocket 和返回；临时验证登录均已撤销。持久服务的 `enabled`、`Transient=no`、默认启动目标和用户驻留配置已核实，实际服务停止/启动后集成恢复正常。系统整体重启尚未实测。配置模板与部署故障的处理见 [2026-11-16 上线记录](fixes/2026-11-16-dsh-integration.md)。
+
+上述设置检查使用隔离实例和虚拟凭据，未调用真实付费模型，不代表真实供应商额度或模型回答已验收。第三方插件下载安装及各插件自身依赖、权限和服务配置另有要求。外部域名的真实访问链路尚未独立验收，测试域名映射本机或直接访问现网进程的回环地址不能替代公网验收。
+
+首次启用本功能需要后端重启。上线前保存源码、Git 历史和部署文件快照，准备对应的一键回滚脚本，通常在其他任务安全暂停、当前轮次结束后重启；对仍 active、但当前没有运行轮次的 Goal，需取得操作者明确许可并保留检查点，临近重启再次核对，出现新轮次就停止部署，不擅自暂停或恢复 Goal。回滚只恢复本次版本与部署文件，不用旧数据库覆盖用户的新会话，也不回退 DSH 自己的数据。
 
 参考：[DSH 子路径部署](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/public-deployments.md)、[原生连接与认证](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/connection/README.md)。具体行为按已安装版本验证。
