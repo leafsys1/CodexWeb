@@ -8,7 +8,8 @@ import { useSignedInKey } from '../../auth';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
 import { renderMarkdown } from '../../markdown';
-import { QuestionCard, QuestionLog } from './Questions';
+import { AsyncQuestions, QuestionCard, QuestionLog } from './Questions';
+import { asyncQuestions } from './asyncQuestions';
 import type { LiveTurn } from './useSessionStream';
 
 export interface TurnActions {
@@ -22,6 +23,8 @@ export interface ViewContext {
   session: SessionInfo;
   workspaceRoot: string | null;
   actions?: TurnActions | null;
+  answerAsync?: (text: string) => Promise<void>;
+  liveAsyncItemIds?: ReadonlySet<string>;
 }
 
 /** Workspace-relative path of an absolute path, if it is inside the workspace. */
@@ -196,6 +199,7 @@ export const ItemView = memo(function ItemView({
   done,
   partial,
   progress,
+  live = false,
   ctx,
 }: {
   item: ThreadItem & Record<string, any>;
@@ -203,6 +207,7 @@ export const ItemView = memo(function ItemView({
   done: boolean;
   partial?: boolean;
   progress?: string | null;
+  live?: boolean;
   ctx: ViewContext;
 }) {
   const { t } = useI18n();
@@ -210,7 +215,9 @@ export const ItemView = memo(function ItemView({
   switch (item.type) {
     case 'userMessage':
       return <UserBubble content={item.content as UserInput[]} ctx={ctx} />;
-    case 'agentMessage':
+    case 'agentMessage': {
+      const questions = asyncQuestions(item);
+      if (questions.length) return <AsyncQuestions sessionId={ctx.session.id} itemId={item.id} questions={questions} autoOpen={live && done} onAnswer={ctx.answerAsync} />;
       return (
         <div className="msg-agent">
           <Markdown text={String(item.text ?? '')} base={base} />
@@ -222,6 +229,7 @@ export const ItemView = memo(function ItemView({
           ) : null}
         </div>
       );
+    }
     case 'reasoning': {
       // The summary, or Codex's raw reasoning when it streams that instead.
       const summary =
@@ -537,6 +545,7 @@ export const History = memo(function History({ entries, ctx, highlightEntryId }:
               if (e.kind === 'autoReview') return <AutoReviewCard key={e.id} review={e.data as AutoReview} ctx={ctx} />;
               if (e.kind === 'steer') return echoed.has(String(e.data.text)) ? null : <SteerBubble key={e.id} text={String(e.data.text)} />;
               if (!e.data?.item) return null;
+              if (ctx.liveAsyncItemIds?.has(e.data.item.id) && asyncQuestions(e.data.item).length) return null;
               const item = <ItemView item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial} ctx={ctx} />;
               return e.kind === 'userMessage' || e.kind === 'agentMessage' ? (
                 <div key={e.id} data-entry-id={e.id} tabIndex={-1} className={`transcript-entry${e.id === highlightEntryId ? ' search-target' : ''}`}>{item}</div>
@@ -639,7 +648,7 @@ export function LiveTurnView({ live, approvals, questions, reviews, ctx }: { liv
       ) : null}
       {live.plan ? <PlanView steps={live.plan.steps} /> : null}
       {rest.map((l) => (
-        <ItemView key={l.item.id} item={l.item as ThreadItem & Record<string, any>} media={l.media} done={l.done} progress={l.progress} ctx={ctx} />
+        <ItemView key={l.item.id} item={l.item as ThreadItem & Record<string, any>} media={l.media} done={l.done} progress={l.progress} live ctx={ctx} />
       ))}
       {live.steers
         .filter((s) => !echoed.has(s))

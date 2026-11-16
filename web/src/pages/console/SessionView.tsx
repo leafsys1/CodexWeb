@@ -16,6 +16,8 @@ import { downloadText, transcriptMarkdown } from './exportMarkdown';
 import { CommandResultDialog, DiffDialog, FeedbackDialog, FolderDialog, GoalDialog, ReviewDialog, SettingsDialog, StatusDialog, TerminalsDialog, type ClientCommand } from './SessionTools';
 import { History, LiveTurnView, PendingQuestions, type ViewContext } from './Transcript';
 import { useSessionStream } from './useSessionStream';
+import { AsyncQuestionsProvider } from './Questions';
+import { asyncQuestions } from './asyncQuestions';
 
 type Started = { requestId: string; turnId: string | null };
 
@@ -169,9 +171,24 @@ export function SessionView({
     [act, session.id, onSessionCreated],
   );
 
+  const liveAsyncIdsKey = JSON.stringify(stream.hasNewer ? [] : (stream.live?.items ?? []).filter(l => asyncQuestions(l.item).length).map(l => l.item.id));
+  const liveAsyncItemIds = useMemo(() => new Set<string>(JSON.parse(liveAsyncIdsKey)), [liveAsyncIdsKey]);
   const ctx: ViewContext = useMemo(
-    () => ({ session, workspaceRoot, actions: { fork: (turnId: string) => fork(turnId), rewind: setRewinding, busy: running } }),
-    [session, workspaceRoot, fork, running],
+    () => ({ session, workspaceRoot, actions: { fork: (turnId: string) => fork(turnId), rewind: setRewinding, busy: running },
+      liveAsyncItemIds,
+      answerAsync: disabledReason ? undefined : async (text: string) => {
+        if (running) {
+          await post(`/api/sessions/${session.id}/steer`, { text });
+          atBottom.current = true;
+          addSteer(text);
+        } else {
+          // A question reply must not consume unsent composer attachments or text.
+          const res = await post<Started>(`/api/sessions/${session.id}/turns`, { text });
+          started(res, text, 'prompt');
+        }
+      },
+    }),
+    [session, workspaceRoot, fork, running, disabledReason, addSteer, started, liveAsyncItemIds],
   );
 
   const send = async (text: string, extras: PromptExtras) => {
@@ -318,7 +335,7 @@ export function SessionView({
   const isEmpty = stream.loaded && stream.entries.length === 0 && !stream.live;
 
   return (
-    <>
+    <AsyncQuestionsProvider key={session.id} sessionId={session.id} onAnswer={ctx.answerAsync}>
       <div className="main">
         <div className="session-head">
           <button id="session-sidebar-toggle" type="button" className="btn ghost icon small" onClick={onToggleSidebar} aria-label={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} title={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} aria-controls="session-sidebar" aria-expanded={sidebarExpanded}>
@@ -495,6 +512,6 @@ export function SessionView({
           }}
         />
       ) : null}
-    </>
+    </AsyncQuestionsProvider>
   );
 }

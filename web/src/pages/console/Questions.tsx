@@ -1,12 +1,140 @@
-import { useState, type FormEvent } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { PendingQuestion, QuestionAnswer, UserInputQuestion } from '../../../../shared/api.js';
+import type { AsyncUserInputQuestion } from '../../../../shared/codex.js';
 import { post } from '../../api';
-import { CopyButton, ErrorAlert } from '../../components/ui';
+import { CopyButton, ErrorAlert, Modal } from '../../components/ui';
 import { fmtRelative } from '../../format';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
+import { asyncAnswerText } from './asyncQuestions';
 
 const OTHER = '\u0000other';
+
+const AsyncDialogContext = createContext<((id: string, questions: AsyncUserInputQuestion[]) => void) | null>(null);
+
+/** Keep the dialog and its draft outside streaming/history items, which remount at turn completion. */
+export function AsyncQuestionsProvider({ sessionId, onAnswer, children }: {
+  sessionId: string; onAnswer?: (text: string) => Promise<void>; children: ReactNode;
+}) {
+  const [selected, setSelected] = useState<{id: string; questions: AsyncUserInputQuestion[]} | null>(null);
+  const [visible, setVisible] = useState(false);
+  const active = useRef<string | null>(null);
+  const show = useCallback((id: string, questions: AsyncUserInputQuestion[]) => {
+    // A later nonblocking question must not replace a form the user is filling in.
+    if (active.current && active.current !== id) return;
+    active.current = id;
+    setSelected({id, questions});
+    setVisible(true);
+  }, []);
+  return <AsyncDialogContext.Provider value={show}>
+    {children}
+    {selected ? <AsyncQuestionForm key={selected.id} sessionId={sessionId} itemId={selected.id} questions={selected.questions}
+      visible={visible} onClose={() => { active.current = null; setVisible(false); }} onAnswer={onAnswer} /> : null}
+  </AsyncDialogContext.Provider>;
+}
+
+function useAsyncAnswered(sessionId: string, itemId: string) {
+  const key = `codexweb.async-question.answered:${sessionId}:${itemId}`;
+  const read = () => { try { return localStorage.getItem(key) === 'true'; } catch { return false; } };
+  const [answered, setAnswered] = useState(read);
+  useEffect(() => {
+    const refresh = () => { if (read()) setAnswered(true); };
+    window.addEventListener('storage', refresh);
+    window.addEventListener('codexweb:question-answered', refresh);
+    return () => {
+      window.removeEventListener('storage', refresh);
+      window.removeEventListener('codexweb:question-answered', refresh);
+    };
+  }, [key]);
+  const acknowledge = () => {
+    // Only acknowledgement is kept in browser storage, never answer content.
+    try { localStorage.setItem(key, 'true'); } catch { /* optional persistence */ }
+    setAnswered(true);
+    window.dispatchEvent(new Event('codexweb:question-answered'));
+  };
+  return { answered, acknowledge };
+}
+
+/** Nonblocking questions arrive as agentMessage metadata, without a pending server RPC. */
+export function AsyncQuestions({ sessionId, itemId, questions, autoOpen, onAnswer }: {
+  sessionId: string; itemId: string; questions: AsyncUserInputQuestion[]; autoOpen: boolean;
+  onAnswer?: (text: string) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const show = useContext(AsyncDialogContext);
+  const { answered } = useAsyncAnswered(sessionId, itemId);
+  const seenKey = `codexweb.async-question.shown:${sessionId}:${itemId}`;
+  const shown = useRef(false);
+  useEffect(() => {
+    if (!autoOpen || answered || !onAnswer || !show || shown.current) return;
+    shown.current = true;
+    try {
+      if (sessionStorage.getItem(seenKey)) return;
+      sessionStorage.setItem(seenKey, 'true');
+    } catch { /* The inline entry remains available without browser storage. */ }
+    show(itemId, questions);
+  }, [autoOpen, answered, onAnswer, seenKey, show, itemId, questions]);
+  return (
+    <div className="approval question" role="group" aria-label={t('question.title')}>
+      <h3><Icon name="help" size={16} />{t('question.title')}</h3>
+      {questions.map((q, i) => <p key={i} style={{ whiteSpace: 'pre-wrap' }}>{q.title}</p>)}
+      {answered ? <span role="status">{t('question.asyncSent')}</span> : (
+        <button type="button" className="btn primary" disabled={!onAnswer || !show} onClick={() => show?.(itemId, questions)}>{t('question.asyncOpen')}</button>
+      )}
+    </div>
+  );
+}
+
+function AsyncQuestionForm({ sessionId, itemId, questions, visible, onClose, onAnswer }: {
+  sessionId: string; itemId: string; questions: AsyncUserInputQuestion[]; visible: boolean; onClose: () => void;
+  onAnswer?: (text: string) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const prefix = useId();
+  const { answered, acknowledge } = useAsyncAnswered(sessionId, itemId);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [others, setOthers] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
+  const [error, setError] = useState<unknown>(null);
+  const answers = questions.map((_, i) => values[i] === OTHER ? (others[i] ?? '').trim() : (values[i] ?? '').trim());
+  const ready = questions.length > 0 && answers.every(Boolean);
+  const close = () => { if (!sending.current) onClose(); };
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!ready || !onAnswer || sending.current || answered) return;
+    sending.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      await onAnswer(asyncAnswerText(questions, answers));
+      acknowledge();
+      onClose();
+    } catch (err) {
+      setError(err);
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  };
+  return visible && !answered ? (
+        <Modal title={t('question.title')} onClose={close} closeOnBackdropClick={false}>
+          <form onSubmit={(e) => void submit(e)}>
+            {questions.map((q, i) => (
+              <InputField key={i} q={{id: `${prefix}-${i}`, header: '', question: q.title, isSecret: false, isOther: true,
+                options: q.options?.map(label => ({label, description: ''})) ?? null}}
+                value={values[i] ?? ''} other={others[i] ?? ''}
+                onValue={v => setValues(p => ({...p, [i]: v}))} onOther={v => setOthers(p => ({...p, [i]: v}))} />
+            ))}
+            <div className="row">
+              <button type="submit" className="btn primary" disabled={!ready || busy || !onAnswer}>{t('question.submit')}</button>
+              <button type="button" className="btn" disabled={busy} onClick={close}>{t('common.cancel')}</button>
+            </div>
+            <ErrorAlert error={error} />
+          </form>
+        </Modal>
+  ) : null;
+}
 
 function useAnswer(questionId: string) {
   const [busy, setBusy] = useState(false);
