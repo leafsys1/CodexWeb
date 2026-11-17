@@ -143,6 +143,12 @@ export async function buildPromptInput(
 export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void {
   const { sessions, turns, bridge, workspace, config, limiter, requests, audit, media, keys, logins, ops, mcp, queue } = deps;
   const scopeOf = (req: FastifyRequest) => ConsoleScope.of(deps, req);
+  // Hijacked SSE responses outlive normal requests. End them before Fastify waits
+  // for HTTP connections to drain, while the audit store is still available.
+  const eventStreams = new Set<() => void>();
+  app.addHook('preClose', async () => {
+    for (const close of eventStreams) close();
+  });
 
   /** Sending a prompt to an archived session brings it (and its Codex thread) back. */
   const unarchive = async (s: SessionRow) => {
@@ -373,6 +379,13 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
     sessions.delete(s.id);
     await media.removeSession(s.id);
     return { ok: true };
+  });
+
+  app.get('/api/sessions/:id/outline', async (req) => {
+    const s = scopeOf(req).session(idParam.parse(req.params).id);
+    const q = z.object({ after: z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+      limit: z.coerce.number().int().min(1).max(500).optional() }).parse(req.query);
+    return sessions.outline(s.id, q.after, q.limit);
   });
 
   app.get('/api/sessions/:id/history', async (req) => {
@@ -641,6 +654,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
     function close() {
       if (closed) return;
       closed = true;
+      eventStreams.delete(close);
       clearInterval(ping);
       clearInterval(timer);
       logins.changes.off('changed', recheck);
@@ -648,6 +662,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
       res.end();
       audit.api({ deviceId: null, apiKeyId: keyId, method: 'GET', route: '/api/sessions/:id/events', status: 200, durationMs: Date.now() - startedAt, bytesIn: null, bytesOut: null, ip });
     }
+    eventStreams.add(close);
     req.raw.on('close', close);
   });
 }

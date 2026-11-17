@@ -125,7 +125,8 @@ export async function registerDshRoutes(app: FastifyInstance, deps: AppDeps): Pr
   const timer = setInterval(recheck, 5000);
   timer.unref();
   deps.logins.changes.on('changed', recheck);
-  app.addHook('onClose', async () => {
+  // Close proxied streams/upgrades before HTTP shutdown waits for their sockets.
+  app.addHook('preClose', async () => {
     clearInterval(timer);
     deps.logins.changes.off('changed', recheck);
     for (const req of active.keys()) req.raw.socket.destroy();

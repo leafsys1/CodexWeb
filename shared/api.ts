@@ -255,6 +255,25 @@ export interface TranscriptPage {
   latestId?: number;
 }
 
+/** Bounded excerpts of one Q&A / automatic turn, independent of the loaded history window. */
+export interface ConversationOutlineItem {
+  /** A stored turnEnd confirms completion, including interrupted/failed rounds. */
+  ended: boolean;
+  key: string;
+  entryId: number;
+  firstId: number;
+  lastId: number;
+  prompt: string;
+  response: string;
+  kind: TurnKind | null;
+  createdAt: number;
+}
+
+export interface ConversationOutlinePage {
+  items: ConversationOutlineItem[];
+  nextCursor: number | null;
+}
+
 export interface MessageSearchMatch {
   entryId: number;
   sessionId: string;
@@ -289,12 +308,20 @@ export interface ApprovalInfo {
   expiresAt: number;
 }
 
+/** Native lifecycle times in milliseconds; recordedAt is when this server first observed the item. */
+export interface MessageTiming {
+  startedAt: number | null;
+  completedAt: number | null;
+  recordedAt: number;
+}
+
 export interface LiveItem {
   item: ThreadItem;
   done: boolean;
   media: MediaRef[];
   /** Latest progress message (MCP tool calls). */
   progress?: string | null;
+  timing?: MessageTiming;
 }
 
 /** `auto`: a turn Codex started by itself, e.g. to keep working on a thread goal. */
@@ -350,6 +377,8 @@ export interface ActiveTurnSnapshot {
 }
 
 export interface TurnEndData {
+  startedAt?: number | null;
+  completedAt?: number | null;
   /** Local turn context or an explicit runtime reroute, never inferred from UI selection. */
   modelSource?: 'turn_context' | 'rerouted' | 'unknown';
   effort?: string | null;
@@ -368,9 +397,9 @@ export interface TurnEndData {
 export type ServerEvent =
   | { type: 'snapshot'; turn: ActiveTurnSnapshot | null }
   | { type: 'turn_started'; requestId: string; turnId: string | null; prompt: string; startedAt: number; kind: TurnKind }
-  | { type: 'item_started'; turnId: string; item: ThreadItem }
+  | { type: 'item_started'; turnId: string; item: ThreadItem; timing?: MessageTiming }
   | { type: 'item_delta'; turnId: string; itemId: string; field: 'text' | 'summary' | 'output' | 'content'; index?: number; delta: string }
-  | { type: 'item_completed'; turnId: string; item: ThreadItem; media: MediaRef[] }
+  | { type: 'item_completed'; turnId: string; item: ThreadItem; media: MediaRef[]; timing?: MessageTiming }
   | { type: 'plan'; turnId: string; explanation: string | null; steps: TurnPlanStep[] }
   | { type: 'diff'; turnId: string; diff: string }
   | { type: 'usage'; turnId: string; usage: TokenUsageBreakdown }

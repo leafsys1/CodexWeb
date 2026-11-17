@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { MediaRef, MessageSearchResult, SessionInfo, SessionSettings, TranscriptEntry, TranscriptPage } from '../../shared/api.js';
+import type { ConversationOutlinePage, MediaRef, MessageSearchResult, SessionInfo, SessionSettings, TranscriptEntry, TranscriptPage } from '../../shared/api.js';
 import type { AskForApproval, SandboxMode } from '../../shared/codex.js';
 import type { Db } from '../db/db.js';
 import { randomId } from '../lib/crypto.js';
@@ -300,6 +300,34 @@ export class SessionStore {
       .reverse()
       .map((r) => ({ id: r.id, requestId: r.request_id, turnId: r.turn_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at }));
     return { entries, hasMore };
+  }
+
+  /** Only project message excerpts; command outputs and complete message bodies never leave SQLite. */
+  outline(sessionId: string, after = 0, limit = 200): ConversationOutlinePage {
+    limit = Math.max(1, Math.min(limit, 500));
+    const rows = this.db.all<ConversationOutlinePage['items'][number]>(
+      `WITH blocks AS (
+        SELECT COALESCE('t:' || turn_id, 'r:' || request_id, 'e:' || id) AS key,
+          MIN(id) AS firstId, MAX(id) AS lastId,
+          MIN(CASE WHEN kind = 'userMessage' THEN id END) AS userId,
+          MIN(CASE WHEN kind = 'agentMessage' THEN id END) AS agentId,
+          MAX(CASE WHEN kind = 'agentMessage' THEN id END) AS responseId,
+          MAX(CASE WHEN kind = 'turnEnd' THEN id END) AS endId,
+          MIN(created_at) AS createdAt
+        FROM transcript WHERE session_id = ? AND kind IN ('userMessage', 'agentMessage', 'turnEnd')
+        GROUP BY key HAVING MIN(id) > ? ORDER BY firstId LIMIT ?
+      ) SELECT b.key, b.firstId, b.lastId, b.createdAt, (b.endId IS NOT NULL) AS ended,
+        COALESCE(b.userId, b.agentId, b.endId) AS entryId,
+        substr(COALESCE((SELECT group_concat(substr(json_extract(c.value, '$.text'), 1, 160), ' ')
+          FROM json_each(u.data, '$.item.content') c WHERE json_extract(c.value, '$.type') = 'text'),
+          json_extract(e.data, '$.prompt'), ''), 1, 160) AS prompt,
+        substr(COALESCE(json_extract(a.data, '$.item.text'), ''), 1, 300) AS response,
+        json_extract(e.data, '$.kind') AS kind
+      FROM blocks b LEFT JOIN transcript u ON u.id = b.userId
+        LEFT JOIN transcript a ON a.id = b.responseId LEFT JOIN transcript e ON e.id = b.endId
+      ORDER BY b.firstId`, sessionId, after, limit + 1,
+    );
+    return { items: rows.slice(0, limit).map(row => ({ ...row, ended: Boolean(row.ended) })), nextCursor: rows.length > limit ? rows[limit - 1]!.firstId : null };
   }
 
   /** Read a small window around a result regardless of how far back it is. */

@@ -15,7 +15,7 @@ export interface LiveTurn {
   usage: TokenUsageBreakdown | null;
   statusMessage: string | null;
   /** Steering messages sent from this page, shown until Codex echoes them. */
-  steers: string[];
+  steers: Array<{ text: string; recordedAt?: number }>;
 }
 
 interface State {
@@ -44,7 +44,7 @@ type Action =
   | { type: 'connected'; value: boolean }
   | { type: 'events'; events: ServerEvent[] }
   | { type: 'optimistic'; requestId: string; turnId: string | null; prompt: string; kind: TurnKind }
-  | { type: 'steer'; text: string };
+  | { type: 'steer'; text: string; recordedAt?: number };
 
 const initial: State = {
   entries: [],
@@ -77,7 +77,7 @@ function fromSnapshot(s: ActiveTurnSnapshot): LiveTurn {
   };
 }
 
-function emptyLive(requestId: string, turnId: string | null, prompt: string, kind: TurnKind = 'prompt', startedAt = Date.now()): LiveTurn {
+function emptyLive(requestId: string, turnId: string | null, prompt: string, kind: TurnKind = 'prompt', startedAt = 0): LiveTurn {
   return { requestId, kind, turnId, prompt, startedAt, items: [], plan: null, diff: null, usage: null, statusMessage: null, steers: [] };
 }
 
@@ -118,7 +118,7 @@ function applyEvent(state: State, ev: ServerEvent): State {
     }
     case 'item_started': {
       const live = state.live ?? emptyLive('', ev.turnId, '');
-      return { ...state, live: { ...live, items: upsertItem(live.items, { item: ev.item, done: false, media: [] }) } };
+      return { ...state, live: { ...live, items: upsertItem(live.items, { item: ev.item, done: false, media: [], timing: ev.timing }) } };
     }
     case 'item_delta': {
       if (!state.live) return state;
@@ -135,7 +135,8 @@ function applyEvent(state: State, ev: ServerEvent): State {
     }
     case 'item_completed': {
       const live = state.live ?? emptyLive('', ev.turnId, '');
-      return { ...state, live: { ...live, items: upsertItem(live.items, { item: ev.item, done: true, media: ev.media }) } };
+      return { ...state, live: { ...live, items: upsertItem(live.items, { item: ev.item, done: true, media: ev.media,
+        timing: ev.timing ?? live.items.find(l => l.item.id === ev.item.id)?.timing }) } };
     }
     case 'plan':
       return state.live ? { ...state, live: { ...state.live, plan: { explanation: ev.explanation, steps: ev.steps } } } : state;
@@ -199,7 +200,7 @@ function reducer(state: State, action: Action): State {
     case 'optimistic':
       return state.live ? state : { ...state, live: emptyLive(action.requestId, action.turnId, action.prompt, action.kind) };
     case 'steer':
-      return state.live ? { ...state, live: { ...state.live, steers: [...state.live.steers, action.text] } } : state;
+      return state.live ? { ...state, live: { ...state.live, steers: [...state.live.steers, {text: action.text, recordedAt: action.recordedAt}] } } : state;
     case 'events':
       return action.events.reduce(applyEvent, state);
   }
@@ -324,7 +325,7 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
     (requestId: string, turnId: string | null, prompt: string, kind: TurnKind = 'prompt') => dispatch({ type: 'optimistic', requestId, turnId, prompt, kind }),
     [],
   );
-  const addSteer = useCallback((text: string) => dispatch({ type: 'steer', text }), []);
+  const addSteer = useCallback((text: string, recordedAt?: number) => dispatch({ type: 'steer', text, recordedAt }), []);
 
   return { ...state, loadOlder, loadNewer, reload: loadHistory, optimistic, addSteer };
 }

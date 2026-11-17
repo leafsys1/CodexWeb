@@ -11,6 +11,7 @@ import type {
   KeyApprovals,
   LiveItem,
   MediaRef,
+  MessageTiming,
   PendingQuestion,
   QuestionAnswer,
   RequestStatus,
@@ -70,6 +71,15 @@ interface LiveItemState {
   outputBytes: number;
   transcriptId: number | null;
   progress: string | null;
+  timing?: MessageTiming;
+}
+
+function timestampMs(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 8.64e15 ? value : null;
+}
+
+function timestampSeconds(value: unknown): number | null {
+  return typeof value === 'number' ? timestampMs(value * 1000) : null;
 }
 
 interface ActiveTurn {
@@ -615,7 +625,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
   }
 
   /** Add input to the running turn (Codex "steering"). */
-  async steer(sessionId: string, text: string, ctx: EventContext): Promise<{ turnId: string }> {
+  async steer(sessionId: string, text: string, ctx: EventContext): Promise<{ turnId: string; recordedAt: number }> {
     const t = this.bySession.get(sessionId);
     if (!t || t.finished || !t.threadId) throw new ApiError(404, 'no_active_turn');
     const turnId = t.turnId ?? (await this.waitTurnId(t));
@@ -625,8 +635,9 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       .catch((err) => {
         throw new ApiError(409, 'codex_error', (err as Error).message);
       });
-    this.deps.sessions.addTranscript(t.session.id, { requestId: t.requestId, turnId, itemId: null, kind: 'steer', data: { text, by: ctx.deviceId ?? null } });
-    return res;
+    const recordedAt = Date.now();
+    this.deps.sessions.addTranscript(t.session.id, { requestId: t.requestId, turnId, itemId: null, kind: 'steer', data: { text, by: ctx.deviceId ?? null, recordedAt } });
+    return { ...res, recordedAt };
   }
 
   private waitTurnId(t: ActiveTurn, timeoutMs = 5000): Promise<string | null> {
@@ -704,8 +715,14 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       case 'item/started': {
         const t = this.turnFor(p?.threadId, p?.turnId);
         if (!t || !p?.item?.id) return;
-        t.items.set(p.item.id, { item: { ...p.item }, done: false, media: [], outputBytes: 0, transcriptId: null, progress: null });
-        this.emitEvent(t.session.id, { type: 'item_started', turnId: t.turnId!, item: p.item });
+        const previous = t.items.get(p.item.id);
+        const timing: MessageTiming = {
+          startedAt: previous?.timing?.startedAt ?? timestampMs(p.startedAtMs),
+          completedAt: previous?.timing?.completedAt ?? null,
+          recordedAt: previous?.timing?.recordedAt ?? Date.now(),
+        };
+        t.items.set(p.item.id, { item: { ...p.item }, done: false, media: [], outputBytes: 0, transcriptId: null, progress: null, timing });
+        this.emitEvent(t.session.id, { type: 'item_started', turnId: t.turnId!, item: p.item, timing });
         return;
       }
       case 'item/agentMessage/delta':
@@ -765,7 +782,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       case 'item/completed': {
         const t = this.turnFor(p?.threadId, p?.turnId);
         if (!t || !p?.item?.id) return;
-        const pending = this.completeItem(t, p.item).finally(() => t.pendingItems.delete(pending));
+        const pending = this.completeItem(t, p.item, timestampMs(p.completedAtMs)).finally(() => t.pendingItems.delete(pending));
         t.pendingItems.add(pending);
         return;
       }
@@ -870,10 +887,11 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     }
   }
 
-  private async completeItem(t: ActiveTurn, item: ThreadItem & Record<string, any>): Promise<void> {
+  private async completeItem(t: ActiveTurn, item: ThreadItem & Record<string, any>, completedAt: number | null): Promise<void> {
     const live = t.items.get(item.id) ?? { item, done: false, media: [], outputBytes: 0, transcriptId: null, progress: null };
     live.item = item;
     live.done = true;
+    live.timing = { startedAt: live.timing?.startedAt ?? null, completedAt: completedAt ?? live.timing?.completedAt ?? null, recordedAt: live.timing?.recordedAt ?? Date.now() };
     t.items.set(item.id, live);
     const { sessions, media } = this.deps;
     live.transcriptId = sessions.addTranscript(t.session.id, {
@@ -881,7 +899,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       turnId: t.turnId,
       itemId: item.id,
       kind: item.type,
-      data: { item: forStorage(item), media: [] },
+      data: { item: forStorage(item), media: [], timing: live.timing },
     });
     try {
       if (item.type === 'imageView' && typeof item.path === 'string') {
@@ -897,12 +915,12 @@ export class TurnManager extends EventEmitter<TurnEvents> {
         if (ref) live.media.push(ref);
       }
       if (live.media.length > 0) {
-        sessions.updateTranscriptData(live.transcriptId, { item: forStorage(item), media: live.media });
+        sessions.updateTranscriptData(live.transcriptId, { item: forStorage(item), media: live.media, timing: live.timing });
       }
     } catch (err) {
       this.deps.logger.warn({ err: (err as Error).message }, 'Could not capture image from Codex item');
     }
-    this.emitEvent(t.session.id, { type: 'item_completed', turnId: t.turnId!, item: forStorage(item), media: live.media });
+    this.emitEvent(t.session.id, { type: 'item_completed', turnId: t.turnId!, item: forStorage(item), media: live.media, timing: live.timing });
   }
 
   /** Shutdown must keep the DB open until asynchronous turn evidence is saved. */
@@ -947,7 +965,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
         turnId: t.turnId,
         itemId: live.item.id,
         kind: live.item.type,
-        data: { item: forStorage(live.item), media: [], partial: true },
+        data: { item: forStorage(live.item), media: [], partial: true, timing: live.timing },
       });
     }
 
@@ -977,6 +995,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
 
     const durationMs = turn?.durationMs ?? Date.now() - t.startedAt;
     const end: TurnEndData = {
+      startedAt: timestampSeconds(turn?.startedAt) ?? t.startedAt,
+      completedAt: timestampSeconds(turn?.completedAt) ?? Date.now(),
       status,
       error,
       durationMs,
@@ -1390,7 +1410,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
   snapshot(sessionId: string): ActiveTurnSnapshot | null {
     const t = this.bySession.get(sessionId);
     if (!t) return null;
-    const items: LiveItem[] = [...t.items.values()].map((l) => ({ item: l.item, done: l.done, media: l.media, progress: l.progress }));
+    const items: LiveItem[] = [...t.items.values()].map((l) => ({ item: l.item, done: l.done, media: l.media, progress: l.progress, timing: l.timing }));
     return {
       requestId: t.requestId,
       kind: t.kind,
@@ -1435,9 +1455,11 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       for (const turn of res.data) {
         if (turn.status === 'inProgress' || sessions.hasTurn(session.id, turn.id)) continue;
         for (const item of turn.items ?? []) {
-          sessions.addTranscript(session.id, { requestId: null, turnId: turn.id, itemId: item.id, kind: item.type, data: { item: forStorage(item), media: [] } });
+          sessions.addTranscript(session.id, { requestId: null, turnId: turn.id, itemId: item.id, kind: item.type, data: { item: forStorage(item), media: [], imported: true } });
         }
         const end: TurnEndData = {
+          startedAt: timestampSeconds(turn.startedAt),
+          completedAt: timestampSeconds(turn.completedAt),
           status: turn.status === 'completed' ? 'completed' : turn.status === 'interrupted' ? 'interrupted' : 'failed',
           error: turn.error?.message ?? null,
           durationMs: turn.durationMs,

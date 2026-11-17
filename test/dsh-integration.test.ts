@@ -44,6 +44,9 @@ async function fakeDsh() {
     }
     if (url.pathname === '/redirect') { res.writeHead(302, { location: '/api/result' }); return res.end(); }
     if (url.pathname === '/aux-cookie') { res.writeHead(200, { 'set-cookie': ['plugin-state=abc; Path=/; HttpOnly', 'ccsess=malicious; Path=/'] }); return res.end('ok'); }
+    if (url.pathname === '/api/long-events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write('data: open\n\n'); return;
+    }
     if (url.pathname === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write('data: first\n\n');
@@ -221,4 +224,21 @@ it('reports missing installation, stopped listener and unavailable bootstrap dis
 
 it.each(['http://example.com:3080', 'http://127.0.0.1:3080/path', 'http://user:secret@127.0.0.1:3080', 'file:///tmp/dsh'])('refuses an unsafe upstream origin: %s', (url) => {
   expect(() => loadConfig({ CC_DSH_URL: url })).toThrow();
+});
+
+it('closes native DSH streams and WebSockets before HTTP shutdown can wait on them', async () => {
+  const { client, cookie } = await setup();
+  expect((await client.get('/integrations/dsh/')).statusCode).toBe(200);
+  await h!.app.listen({ host:'127.0.0.1',port:0 });
+  const port=(h!.app.server.address() as {port:number}).port;
+  const ws=new WebSocket(`ws://127.0.0.1:${port}/integrations/dsh/socket`,{headers:{host:HOST,origin:ORIGIN,cookie:cookie()}});
+  clients.add(ws); await once(ws,'open');
+  const res=await new Promise<http.IncomingMessage>((resolve,reject)=>{
+    const req=http.get({host:'127.0.0.1',port,path:'/integrations/dsh/api/long-events',headers:{host:HOST,cookie:cookie()}},resolve);req.on('error',reject);
+  });
+  expect(res.headers['content-type']).toContain('text/event-stream');res.resume();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([h!.app.close(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('DSH connections blocked shutdown')),1800);})]);
+  } finally {clearTimeout(timer);res.destroy();ws.terminate();}
 });

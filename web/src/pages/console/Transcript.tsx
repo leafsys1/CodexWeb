@@ -3,6 +3,7 @@ import type { ApprovalDecision, ApprovalInfo, AutoReview, MediaRef, PendingQuest
 import type { FileUpdateChange, ThreadItem, TurnPlanStep, UserInput } from '../../../../shared/codex.js';
 import { fileUrl, post } from '../../api';
 import { ErrorAlert, Spinner } from '../../components/ui';
+import { MessageTime } from '../../components/MessageTime';
 import { fmtBytes, fmtCompact, fmtDuration, fmtRelative } from '../../format';
 import { useSignedInKey } from '../../auth';
 import { useI18n } from '../../i18n';
@@ -10,6 +11,8 @@ import { Icon } from '../../icons';
 import { renderMarkdown } from '../../markdown';
 import { AsyncQuestions, QuestionCard, QuestionLog } from './Questions';
 import { asyncQuestions } from './asyncQuestions';
+import { entryTurnKey, groupProcessEntries, processFailureCount, reasoningText } from './transcriptProcess';
+import { messageStamp, storedMessageStamp, turnEndStamp, type MessageStamp } from './messageTimes';
 import type { LiveTurn } from './useSessionStream';
 
 export interface TurnActions {
@@ -25,6 +28,7 @@ export interface ViewContext {
   actions?: TurnActions | null;
   answerAsync?: (text: string) => Promise<void>;
   liveAsyncItemIds?: ReadonlySet<string>;
+  endedTurnKeys?: ReadonlySet<string>;
 }
 
 /** Workspace-relative path of an absolute path, if it is inside the workspace. */
@@ -77,6 +81,7 @@ function CopyText({ text }: { text: string }) {
     <button
       type="button"
       className="btn ghost icon small msg-copy"
+      disabled={!text}
       aria-label={t('common.copy')}
       title={done ? t('common.copied') : t('common.copy')}
       onClick={() =>
@@ -86,9 +91,16 @@ function CopyText({ text }: { text: string }) {
         })
       }
     >
-      <Icon name={done ? 'check' : 'copy'} size={14} />
+      <Icon name={done ? 'check' : 'copy'} size={15} />
     </button>
   );
+}
+
+function MessageActions({ text, stamp, showTime = true }: { text: string; stamp?: MessageStamp | null; showTime?: boolean }) {
+  return <div className="message-actions">
+    <CopyText text={text} />
+    {showTime ? <MessageTime stamp={stamp} /> : null}
+  </div>;
 }
 
 export function MediaTile({ media, sessionId, single }: { media: MediaRef; sessionId: string; single?: boolean }) {
@@ -163,13 +175,14 @@ function Collapsible({ head, children, open }: { head: React.ReactNode; children
   );
 }
 
-export function UserBubble({ content, prompt, ctx }: { content?: UserInput[]; prompt?: string; ctx: ViewContext }) {
+export function UserBubble({ content, prompt, ctx, stamp }: { content?: UserInput[]; prompt?: string; ctx: ViewContext; stamp?: MessageStamp | null }) {
   const { t } = useI18n();
   const texts = content?.filter((c) => c.type === 'text').map((c) => (c as { text: string }).text) ?? [];
   const images = content?.filter((c) => c.type === 'localImage').map((c) => (c as { path: string }).path) ?? [];
   // Hide the attachment note the server appends for non-image files.
   const text = (texts.join('\n') || prompt || '').replace(/\n\n\[Attached files in the workspace: [^\]]*\]$/, '');
   return (
+    <div className="msg-user-block">
     <div className="msg-user">
       {text}
       {images.length > 0 ? (
@@ -190,6 +203,8 @@ export function UserBubble({ content, prompt, ctx }: { content?: UserInput[]; pr
         </div>
       ) : null}
     </div>
+    <MessageActions text={text} stamp={stamp} />
+    </div>
   );
 }
 
@@ -200,6 +215,8 @@ export const ItemView = memo(function ItemView({
   partial,
   progress,
   live = false,
+  stamp,
+  final = false,
   ctx,
 }: {
   item: ThreadItem & Record<string, any>;
@@ -208,32 +225,30 @@ export const ItemView = memo(function ItemView({
   partial?: boolean;
   progress?: string | null;
   live?: boolean;
+  stamp?: MessageStamp | null;
+  final?: boolean;
   ctx: ViewContext;
 }) {
   const { t } = useI18n();
   const base = ctx.session.workspacePath;
   switch (item.type) {
     case 'userMessage':
-      return <UserBubble content={item.content as UserInput[]} ctx={ctx} />;
+      return <UserBubble content={item.content as UserInput[]} ctx={ctx} stamp={stamp} />;
     case 'agentMessage': {
       const questions = asyncQuestions(item);
-      if (questions.length) return <AsyncQuestions sessionId={ctx.session.id} itemId={item.id} questions={questions} autoOpen={live && done} onAnswer={ctx.answerAsync} />;
+      if (questions.length) return <div className="msg-agent"><AsyncQuestions sessionId={ctx.session.id} itemId={item.id} questions={questions} autoOpen={live && done} onAnswer={ctx.answerAsync} /><MessageActions text={String(item.text ?? '')} stamp={stamp} /></div>;
+      const finalMessage = final || item.phase === 'final_answer';
       return (
         <div className="msg-agent">
           <Markdown text={String(item.text ?? '')} base={base} />
           {partial ? <div className="muted">{t('turn.partial')}</div> : null}
-          {done && item.text ? (
-            <div className="msg-actions">
-              <CopyText text={String(item.text)} />
-            </div>
-          ) : null}
+          {done || stamp ? <MessageActions text={String(item.text ?? '')} stamp={stamp} showTime={!finalMessage} /> : null}
         </div>
       );
     }
     case 'reasoning': {
       // The summary, or Codex's raw reasoning when it streams that instead.
-      const summary =
-        (item.summary as string[] | undefined)?.filter(Boolean).join('\n\n') || (item.content as string[] | undefined)?.filter(Boolean).join('\n\n') || '';
+      const summary = reasoningText(item);
       if (!summary) return done ? null : <Spinner label={t('turn.thinking')} />;
       return (
         <Collapsible head={<><Icon name="brain" size={15} /><span className="label">{t('turn.thinking')}</span>{!done ? <span className="spinner" /> : null}</>}>
@@ -379,7 +394,7 @@ function KindBadge({ kind }: { kind: TurnKind | undefined }) {
   return <span className="badge info">{t(KIND_KEYS[kind])}</span>;
 }
 
-function TurnFooter({ end, turnId, ctx }: { end: TurnEndData; turnId: string | null; ctx: ViewContext }) {
+function TurnFooter({ end, turnId, ctx, stamp }: { end: TurnEndData; turnId: string | null; ctx: ViewContext; stamp: MessageStamp | null }) {
   const { t, lang } = useI18n();
   const tone = end.status === 'completed' ? '' : end.status === 'interrupted' ? 'warn' : 'bad';
   const actions = ctx.actions;
@@ -398,7 +413,8 @@ function TurnFooter({ end, turnId, ctx }: { end: TurnEndData; turnId: string | n
         {tone ? <span className={`badge ${tone}`}>{t(`status.${end.status}`)}</span> : null}
         {end.durationMs !== null ? <span>{fmtDuration(t, end.durationMs)}</span> : null}
         {end.usage ? <span>{t('turn.tokens', { input: fmtCompact(lang, end.usage.inputTokens), output: fmtCompact(lang, end.usage.outputTokens) })}</span> : null}
-        {end.model && (end.modelSource === 'turn_context' || end.modelSource === 'rerouted') ? <span>{end.model}{end.effort ? ` / ${end.effort}` : ''}</span> : end.model ? <span>{t('requests.legacyModel', { model: end.model })}</span> : end.modelSource === 'unknown' ? <span>{t('turn.modelUnconfirmed')}</span> : null}
+        {end.model && (end.modelSource === 'turn_context' || end.modelSource === 'rerouted') ? <span className="turn-model">{end.model}{end.effort ? ` / ${end.effort}` : ''}</span> : end.model ? <span className="turn-model">{t('requests.legacyModel', { model: end.model })}</span> : end.modelSource === 'unknown' ? <span className="turn-model">{t('turn.modelUnconfirmed')}</span> : null}
+        <MessageTime stamp={stamp} />
         {actions && turnId && ctx.session.threadId ? (
           <span className="turn-actions">
             <button type="button" className="btn ghost small" disabled={actions.busy} onClick={() => actions.fork(turnId)} title={t('turn.forkHint')}>
@@ -491,11 +507,14 @@ function AutoReviewCard({ review, ctx, live }: { review: AutoReview; ctx: ViewCo
   );
 }
 
-function SteerBubble({ text }: { text: string }) {
+function SteerBubble({ text, stamp }: { text: string; stamp?: MessageStamp | null }) {
   const { t } = useI18n();
   return (
+    <div className="msg-user-block">
     <div className="msg-user steer">
       <span className="badge info">{t('turn.steer')}</span> {text}
+    </div>
+    <MessageActions text={text} stamp={stamp} />
     </div>
   );
 }
@@ -523,35 +542,61 @@ function groupTurns(entries: TranscriptEntry[]): TurnGroup[] {
   return groups;
 }
 
+function FinishedProcess({ entries, children }: { entries: TranscriptEntry[]; children: React.ReactNode }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const failures = processFailureCount(entries);
+  return <details className="turn-process" open={open} data-process-count={entries.length}
+    onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary><Icon name="chevronRight" size={14} className="chev" />
+      <span>{t('turn.process', { count: entries.length })}</span>
+      {failures ? <span className="badge bad">{t('turn.processFailures', { count: failures })}</span> : null}
+    </summary>
+    {open ? <div className="turn-process-items">{children}</div> : null}
+  </details>;
+}
+
 /** Completed turns from the stored transcript. Memoised: streaming never re-renders it. */
 export const History = memo(function History({ entries, ctx, highlightEntryId }: { entries: TranscriptEntry[]; ctx: ViewContext; highlightEntryId?: number }) {
   const groups = useMemo(() => groupTurns(entries), [entries]);
+  const endedKeys = useMemo(() => new Set([
+    ...(ctx.endedTurnKeys ?? []), ...entries.filter(entry => entry.kind === 'turnEnd').map(entryTurnKey),
+  ]), [entries, ctx.endedTurnKeys]);
   return (
     <>
       {groups.map((g) => {
-        const end = g.entries.find((e) => e.kind === 'turnEnd')?.data as (TurnEndData & { prompt?: string }) | undefined;
+        const endEntry = g.entries.find((e) => e.kind === 'turnEnd');
+        const end = endEntry?.data as (TurnEndData & { prompt?: string }) | undefined;
+        const lastAgentId = end?.status === 'completed'
+          ? [...g.entries].reverse().find(e => e.kind === 'agentMessage')?.data?.item?.id : null;
         const users = g.entries.filter((e) => e.kind === 'userMessage');
         // Codex may echo steering input as a user message; show it once.
         const echoed = new Set(users.slice(1).map((e) => userText(e.data.item)));
         const turnId = g.entries.find((e) => e.turnId)?.turnId ?? null;
+        const endOnlyAnchor = endEntry && !end?.prompt && !g.entries.some(e => e.kind === 'userMessage' || e.kind === 'agentMessage') ? endEntry.id : undefined;
+        const renderEntry = (e: TranscriptEntry) => {
+          if (e.kind === 'turnEnd') return null;
+          if (e.kind === 'media') return <MediaGrid key={e.id} media={e.data.files as MediaRef[]} sessionId={ctx.session.id} />;
+          if (e.kind === 'approval') return <ApprovalLog key={e.id} data={e.data} />;
+          if (e.kind === 'question') return <QuestionLog key={e.id} data={e.data} />;
+          if (e.kind === 'autoReview') return <AutoReviewCard key={e.id} review={e.data as AutoReview} ctx={ctx} />;
+          if (e.kind === 'steer') return echoed.has(String(e.data.text)) ? null : <SteerBubble key={e.id} text={String(e.data.text)} stamp={storedMessageStamp(e)} />;
+          if (!e.data?.item) return null;
+          if (ctx.liveAsyncItemIds?.has(e.data.item.id) && asyncQuestions(e.data.item).length) return null;
+          const final = e.kind === 'agentMessage' && e.data.item.id === lastAgentId
+            && e.data.item.phase !== 'commentary' && e.data.item.delivery !== 'async';
+          const item = <ItemView item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial} ctx={ctx} stamp={storedMessageStamp(e)} final={final} />;
+          return e.kind === 'userMessage' || e.kind === 'agentMessage' ? (
+            <div key={e.id} data-entry-id={e.id} tabIndex={-1} className={`transcript-entry${e.id === highlightEntryId ? ' search-target' : ''}`}>{item}</div>
+          ) : <ItemView key={e.id} item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial} ctx={ctx} />;
+        };
         return (
-          <section className="turn" key={g.key}>
-            {users.length === 0 && end?.prompt ? <UserBubble prompt={end.prompt} ctx={ctx} /> : null}
-            {g.entries.map((e) => {
-              if (e.kind === 'turnEnd') return null;
-              if (e.kind === 'media') return <MediaGrid key={e.id} media={e.data.files as MediaRef[]} sessionId={ctx.session.id} />;
-              if (e.kind === 'approval') return <ApprovalLog key={e.id} data={e.data} />;
-              if (e.kind === 'question') return <QuestionLog key={e.id} data={e.data} />;
-              if (e.kind === 'autoReview') return <AutoReviewCard key={e.id} review={e.data as AutoReview} ctx={ctx} />;
-              if (e.kind === 'steer') return echoed.has(String(e.data.text)) ? null : <SteerBubble key={e.id} text={String(e.data.text)} />;
-              if (!e.data?.item) return null;
-              if (ctx.liveAsyncItemIds?.has(e.data.item.id) && asyncQuestions(e.data.item).length) return null;
-              const item = <ItemView item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial} ctx={ctx} />;
-              return e.kind === 'userMessage' || e.kind === 'agentMessage' ? (
-                <div key={e.id} data-entry-id={e.id} tabIndex={-1} className={`transcript-entry${e.id === highlightEntryId ? ' search-target' : ''}`}>{item}</div>
-              ) : <ItemView key={e.id} item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial} ctx={ctx} />;
-            })}
-            {end ? <TurnFooter end={end} turnId={turnId} ctx={ctx} /> : null}
+          <section className="turn" key={g.key} data-outline-key={g.entries[0]?.turnId ? `t:${g.entries[0].turnId}` : g.entries[0]?.requestId ? `r:${g.entries[0].requestId}` : `e:${g.entries[0]?.id}`} data-entry-id={endOnlyAnchor} tabIndex={-1} data-outline-entry={g.entries.find(e => e.kind === 'userMessage' || e.kind === 'agentMessage' || e.kind === 'turnEnd')?.id}>
+            {users.length === 0 && end?.prompt && endEntry ? <div data-entry-id={endEntry.id} tabIndex={-1}><UserBubble prompt={end.prompt} ctx={ctx} stamp={messageStamp({startedAt: end.startedAt})} /></div> : null}
+            {groupProcessEntries(g.entries, endedKeys.has(entryTurnKey(g.entries[0]!))).map(block => block.kind === 'message'
+              ? renderEntry(block.entry)
+              : <FinishedProcess key={`process-${block.entries[0]!.id}`} entries={block.entries}>{block.entries.map(renderEntry)}</FinishedProcess>)}
+            {end && endEntry ? <TurnFooter end={end} turnId={turnId} ctx={ctx} stamp={turnEndStamp(endEntry)} /> : null}
           </section>
         );
       })}
@@ -635,11 +680,11 @@ export function LiveTurnView({ live, approvals, questions, reviews, ctx }: { liv
   const rest = live.items.filter((l) => l !== user);
   const echoed = new Set(rest.filter((l) => l.item.type === 'userMessage').map((l) => userText(l.item as { content?: UserInput[] })));
   return (
-    <section className="turn" aria-live="polite">
+    <section className="turn" aria-live="polite" data-live-turn={live.requestId} tabIndex={-1}>
       {user ? (
-        <ItemView item={user.item as ThreadItem & Record<string, any>} media={user.media} done ctx={ctx} />
+        <ItemView item={user.item as ThreadItem & Record<string, any>} media={user.media} done ctx={ctx} stamp={messageStamp(user.timing, live.startedAt)} />
       ) : live.prompt ? (
-        <UserBubble prompt={live.prompt} ctx={ctx} />
+        <UserBubble prompt={live.prompt} ctx={ctx} stamp={messageStamp(undefined, live.startedAt)} />
       ) : null}
       {live.kind !== 'prompt' ? (
         <div>
@@ -648,12 +693,12 @@ export function LiveTurnView({ live, approvals, questions, reviews, ctx }: { liv
       ) : null}
       {live.plan ? <PlanView steps={live.plan.steps} /> : null}
       {rest.map((l) => (
-        <ItemView key={l.item.id} item={l.item as ThreadItem & Record<string, any>} media={l.media} done={l.done} progress={l.progress} live ctx={ctx} />
+        <ItemView key={l.item.id} item={l.item as ThreadItem & Record<string, any>} media={l.media} done={l.done} progress={l.progress} live ctx={ctx} stamp={messageStamp(l.timing)} />
       ))}
       {live.steers
-        .filter((s) => !echoed.has(s))
+        .filter((s) => !echoed.has(s.text))
         .map((s, i) => (
-          <SteerBubble key={i} text={s} />
+          <SteerBubble key={i} text={s.text} stamp={messageStamp(undefined, s.recordedAt)} />
         ))}
       {reviews.map((r) => (
         <AutoReviewCard key={r.reviewId} review={r} ctx={ctx} live />

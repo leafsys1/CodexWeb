@@ -31,8 +31,11 @@ Narrow-screen layout:
 
 - **Persistent native runtime:** threads are managed through a resident `codex app-server`, rather than ending the host after each `codex exec` turn. The project pins a CLI version; a custom binary can be selected when needed.
 - **Native Goals:** define an objective and budget, inspect progress, pause, resume or clear it. Continuation is managed by the native runtime within its permissions and limits.
-- **Responsive three-pane workspace:** collapsible sessions, conversation and files; draggable pane widths are remembered per browser, with drawers on mobile.
+- **Responsive three-pane workspace:** collapsible sessions, conversation and files; draggable pane widths and the last manually selected file-panel visibility are remembered per browser, with drawers on mobile.
 - **Message search:** matching user/assistant message snippets, keyword highlighting and direct navigation to bounded context, with older/newer paging and a return to the latest messages.
+- **Conversation preview:** a right-side rail shows turn summaries and jumps to matching messages, including unloaded history and native Goal rounds.
+- **Message times:** minute-resolution timestamps appear with copy controls on hover/focus for user and intermediate messages; final times remain visible after model information. Missing imported timestamps are not invented.
+- **Execution folding:** contiguous tools and reasoning collapse after each ordinary or Goal turn ends, while user, intermediate and final messages remain visible. Empty hidden reasoning does not inflate the count.
 - **Message input:** Enter inserts a newline on every device; Ctrl+Enter or the arrow button sends, with IME confirmation protected from accidental submission.
 - **Skill selection and search:** under **+ → Use skill**, filter names and descriptions locally, with case-insensitive substring matching and support for Chinese text.
 - **Agent questions:** async questions open a dialog with options, free text and submission; multiple questions, custom answers and retries are supported.
@@ -102,6 +105,14 @@ Use **Search sessions** in the sidebar to find matching message snippets alongsi
 The Goal editor stays open when clicking outside the dialog. Save with **Set goal**, or exit with **Cancel** or the close button.
 
 See the [2026-11-12 change and validation record](docs/fixes/2026-11-12-search-and-composer.md).
+
+## Reading long conversations
+
+Hover over the right-side preview rail to inspect a turn summary, then select it to jump to the corresponding message. History outside the loaded window is fetched around the target. Goal continuation rounds have separate entries. Dense conversations group markers while keeping individual turns selectable; touch devices support tap selection.
+
+User and intermediate messages reveal their copy controls and small gray date/time on hover or keyboard focus. Final reply timestamps stay visible after the model information in the turn footer. Times use the browser’s local timezone and omit seconds. Imported messages without reliable original times do not use import or page-refresh time as a substitute.
+
+The file panel remembers the browser’s last manual visibility choice across reloads and session switches. After each ordinary or Goal turn ends, adjacent tool and reasoning entries collapse into an execution group. Running tools, user prompts, intermediate messages and final answers retain their existing presentation. Counts exclude empty hidden reasoning. See the [2026-11-17 implementation and validation record](docs/fixes/2026-11-17-conversation-reading.md).
 
 ## Skill search and Agent questions
 

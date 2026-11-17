@@ -1,0 +1,131 @@
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import type { ConversationOutlineItem, ConversationOutlinePage } from '../../../../shared/api.js';
+import { get, qs } from '../../api';
+import { useI18n } from '../../i18n';
+import type { LiveTurn } from './useSessionStream';
+
+/** Keep the rail's DOM bounded while retaining access to every turn in dense sessions. */
+export function ConversationOutline({ sessionId, revision, live, scroller, onJump, onLive, onEndedTurns }: {
+  sessionId: string; revision: number; live: LiveTurn | null;
+  scroller: RefObject<HTMLDivElement | null>; onJump: (entryId: number) => void; onLive: () => void;
+  onEndedTurns?: (keys: ReadonlySet<string>) => void;
+}) {
+  const { t, lang } = useI18n();
+  const [items, setItems] = useState<ConversationOutlineItem[]>([]);
+  const [open, setOpen] = useState<number | null>(null);
+  const [markBudget, setMarkBudget] = useState(80);
+  const [previewY, setPreviewY] = useState(0);
+  const [active, setActive] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const rail = useRef<HTMLElement>(null);
+  useEffect(() => {
+    setItems([]); setOpen(null); setActive(null);
+  }, [sessionId]);
+  useEffect(() => {
+    let cancelled = false;
+    setFailed(false);
+    void (async () => {
+      const all: ConversationOutlineItem[] = [];
+      let after: number | null = 0;
+      do {
+        const page: ConversationOutlinePage = await get(`/api/sessions/${sessionId}/outline${qs({ after, limit: 500 })}`);
+        if (cancelled) return;
+        all.push(...page.items);
+        if (page.nextCursor !== null && page.nextCursor <= after!) throw new Error('Invalid outline cursor');
+        after = page.nextCursor;
+      } while (after !== null);
+      if (!cancelled) setItems(all);
+    })().catch(() => { if (!cancelled) setFailed(true); });
+    return () => { cancelled = true; };
+  }, [sessionId, revision, live?.requestId, retry]);
+  useEffect(() => {
+    onEndedTurns?.(new Set(items.filter(item => item.ended).map(item => item.key)));
+  }, [items, onEndedTurns]);
+  const blocks = useMemo(() => {
+    const result = [...items];
+    if (live) {
+      const response = [...live.items].reverse().find(item => item.item.type === 'agentMessage')?.item;
+      const index = items.findIndex(item => item.key === `t:${live.turnId}` || item.key === `r:${live.requestId}`);
+      const item: ConversationOutlineItem = { key: `live:${live.requestId}`, entryId: 0, ended: false,
+        firstId: index < 0 ? Infinity : items[index]!.firstId, lastId: Infinity,
+        prompt: live.prompt.slice(0, 160), response: response && 'text' in response && typeof response.text === 'string' ? response.text.slice(0, 300) : '',
+        kind: live.kind, createdAt: live.startedAt };
+      if (index < 0) result.push(item); else result[index] = { ...item, key: items[index]!.key };
+    }
+    return result;
+  }, [items, live]);
+  useEffect(() => {
+    const el = rail.current;
+    if (!el) return;
+    const resize = () => setMarkBudget(Math.max(1, Math.min(80, Math.floor(el.clientHeight / 6))));
+    resize();
+    const observer = new ResizeObserver(resize); observer.observe(el);
+    return () => observer.disconnect();
+  }, [blocks.length, failed]);
+  useEffect(() => { setOpen(null); }, [markBudget]);
+  const groupSize = Math.max(1, Math.ceil(blocks.length / markBudget));
+  const groups = useMemo(() => {
+    const result: ConversationOutlineItem[][] = [];
+    for (let i = 0; i < blocks.length; i += groupSize) result.push(blocks.slice(i, i + groupSize));
+    return result;
+  }, [blocks, groupSize]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    let frame = 0;
+    const update = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const top = el.getBoundingClientRect().top + Math.min(150, el.clientHeight / 3);
+        let id: number | null = null; let key: string | null = null; let isLive = false;
+        for (const node of el.querySelectorAll<HTMLElement>('[data-outline-entry], [data-live-turn]')) {
+          if (node.getBoundingClientRect().top > top && id !== null) break;
+          id = Number(node.dataset.outlineEntry); key = node.dataset.outlineKey ?? null; isLive = node.hasAttribute('data-live-turn');
+        }
+        const index = blocks.findIndex(item => isLive ? item.entryId === 0 : key ? item.key === key : id !== null && item.firstId <= id && id <= item.lastId);
+        setActive(index < 0 ? null : Math.floor(index / groupSize));
+      });
+    };
+    update(); el.addEventListener('scroll', update, { passive: true });
+    return () => { cancelAnimationFrame(frame); el.removeEventListener('scroll', update); };
+  }, [blocks, groupSize, revision, scroller]);
+  if (!blocks.length && !failed) return null;
+  const title = (item: ConversationOutlineItem) => item.prompt.trim() || t(item.kind === 'auto' ? 'outline.goal' : 'outline.automatic');
+  const jump = (item: ConversationOutlineItem) => { setOpen(null); item.entryId ? onJump(item.entryId) : onLive(); };
+  const selected = open !== null ? groups[open] : undefined;
+  const show = (index: number, button: HTMLButtonElement) => {
+    setOpen(index);
+    const rect = button.getBoundingClientRect();
+    const parent = rail.current?.getBoundingClientRect();
+    setPreviewY(parent ? (rect.top + rect.height / 2 - parent.top) / parent.height * 100 : 50);
+  };
+  return <nav className="conversation-outline" ref={rail} aria-label={t('outline.title')}
+    onMouseLeave={() => { if (window.matchMedia('(hover: hover)').matches) setOpen(null); }} onKeyDown={event => {
+      if (event.key === 'Escape') { setOpen(null); return; }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !(event.target as HTMLElement).classList.contains('outline-mark')) return;
+      event.preventDefault();
+      const marks = Array.from(rail.current?.querySelectorAll<HTMLButtonElement>('.outline-mark') ?? []);
+      const current = marks.indexOf(event.target as HTMLButtonElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? marks.length - 1 : Math.max(0, Math.min(marks.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)));
+      marks[next]?.focus();
+    }} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(null); }}>
+    <div className="outline-marks">
+      {groups.map((group, index) => <button key={group[0]!.key} type="button"
+        className={`outline-mark${active === index ? ' active' : ''}${open === index ? ' previewing' : ''}`}
+        aria-label={`${t('outline.title')} ${index * groupSize + 1}${group.length > 1 ? `–${index * groupSize + group.length}` : ''}: ${title(group[0]!)}`}
+        aria-current={active === index ? 'location' : undefined} aria-expanded={open === index}
+        onMouseEnter={event => show(index, event.currentTarget)} onFocus={event => show(index, event.currentTarget)}
+        onClick={event => { if (group.length === 1 && window.matchMedia('(hover: hover)').matches) jump(group[0]!); else show(index, event.currentTarget); }}><span /></button>)}
+    </div>
+    {selected ? <div className="outline-preview" style={previewY <= 50 ? { top: `${previewY}%` } : { bottom: `${100 - previewY}%` }}>
+      <div className="outline-preview-label">{t('outline.title')} · {(open ?? 0) * groupSize + 1}{selected.length > 1 ? `–${(open ?? 0) * groupSize + selected.length}` : ''}</div>
+      <div className="outline-preview-list">{selected.map(item => <button className="outline-preview-item" type="button" key={item.key} onClick={() => jump(item)}>
+        <span className="outline-prompt">{title(item)}</span>
+        {item.response ? <span className="outline-response">{item.response.replace(/\s+/g, ' ').trim()}</span> : null}
+        <span className="outline-date">{new Date(item.createdAt).toLocaleString(lang === 'zh-CN' ? 'zh-CN' : 'en', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}</span>
+      </button>)}</div>
+    </div> : null}
+    {failed ? <button className="outline-retry" type="button" onClick={() => setRetry(value => value + 1)} aria-label={t('outline.retry')} title={t('outline.retry')}>↻</button> : null}
+  </nav>;
+}

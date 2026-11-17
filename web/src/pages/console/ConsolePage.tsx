@@ -25,7 +25,7 @@ export function ConsolePage() {
   const searchTarget = useMemo(() => {
     const params = new URLSearchParams(path.split('?')[1] ?? '');
     const id = Number(params.get('message'));
-    return Number.isSafeInteger(id) && id > 0 ? { entryId: id, query: (params.get('q') ?? '').slice(0, 200), revision: jumpRevision } : undefined;
+    return Number.isSafeInteger(id) && id > 0 ? { entryId: id, query: (params.get('q') ?? '').slice(0, 200), revision: jumpRevision, outline: params.get('source') === 'outline' } : undefined;
   }, [path, jumpRevision]);
   const [sessions, setSessions] = useState<SessionInfo[] | null>(null);
   const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(null);
@@ -314,6 +314,7 @@ export function ConsolePage() {
           key={selected.id}
           session={selected}
           searchTarget={selected.id === selectedSessionId ? searchTarget : undefined}
+          onOutlineJump={(entryId) => { navigate(`/s/${selected.id}${qs({ message: entryId, source: 'outline' })}`); setJumpRevision(value => value + 1); }}
           workspaceRoot={workspaceRoot}
           models={models}
           onSessionUpdated={onSessionUpdated}

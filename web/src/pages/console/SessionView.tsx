@@ -16,6 +16,7 @@ import { downloadText, transcriptMarkdown } from './exportMarkdown';
 import { CommandResultDialog, DiffDialog, FeedbackDialog, FolderDialog, GoalDialog, ReviewDialog, SettingsDialog, StatusDialog, TerminalsDialog, type ClientCommand } from './SessionTools';
 import { History, LiveTurnView, PendingQuestions, type ViewContext } from './Transcript';
 import { useSessionStream } from './useSessionStream';
+import { ConversationOutline } from './ConversationOutline';
 import { AsyncQuestionsProvider } from './Questions';
 import { asyncQuestions } from './asyncQuestions';
 
@@ -24,6 +25,7 @@ type Started = { requestId: string; turnId: string | null };
 export function SessionView({
   session,
   searchTarget,
+  onOutlineJump,
   workspaceRoot,
   models,
   onSessionUpdated,
@@ -34,7 +36,8 @@ export function SessionView({
   onImport,
 }: {
   session: SessionInfo;
-  searchTarget?: { entryId: number; query: string; revision?: number };
+  searchTarget?: { entryId: number; query: string; revision?: number; outline?: boolean };
+  onOutlineJump: (entryId: number) => void;
   workspaceRoot: string | null;
   models: ModelInfo[];
   onSessionUpdated: (s: SessionInfo) => void;
@@ -48,7 +51,18 @@ export function SessionView({
   const { status } = useCodexStatus();
   const stream = useSessionStream(session.id, onSessionUpdated, searchTarget?.entryId);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [filesOpen, setFilesOpen] = useState(() => window.innerWidth > 1100 && session.workspacePath !== null);
+  const [filesOpen, setFilesOpen] = useState(() => {
+    try {
+      const saved = localStorage.getItem('codexweb.panel.files.open');
+      if (saved === 'true' || saved === 'false') return saved === 'true';
+    } catch { /* Use the responsive default when storage is unavailable. */ }
+    return window.innerWidth > 1100 && session.workspacePath !== null;
+  });
+  const setFilesVisible = useCallback((open: boolean) => {
+    setFilesOpen(open);
+    try { localStorage.setItem('codexweb.panel.files.open', String(open)); } catch { /* The current view still works. */ }
+  }, []);
+  const [endedTurnKeys, setEndedTurnKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [dialog, setDialog] = useState<ToolDialog | 'rename' | 'delete' | 'terminals' | 'feedback' | 'folder' | null>(null);
   const [effective, setEffective] = useState<EffectiveSettings | null>(null);
   const [prompts, setPrompts] = useState<SavedPrompt[]>([]);
@@ -60,6 +74,9 @@ export function SessionView({
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(!searchTarget);
   const locatedSearch = useRef('');
+  const locatedSearchNode = useRef<HTMLElement | null>(null);
+  const [liveJumpTarget, setLiveJumpTarget] = useState<string | null>(null);
+  const locatedLiveNode = useRef<HTMLElement | null>(null);
   const { optimistic, reload, addSteer } = stream;
 
   useEffect(() => {
@@ -98,7 +115,7 @@ export function SessionView({
   }, [stream.entries, stream.live, stream.approvals, stream.questions, searchTarget]);
 
   useLayoutEffect(() => {
-    if (!searchTarget) { locatedSearch.current = ''; return; }
+    if (!searchTarget) { locatedSearch.current = ''; locatedSearchNode.current = null; return; }
     const root = scroller.current;
     const target = root?.querySelector<HTMLElement>(`[data-entry-id="${searchTarget.entryId}"]`);
     if (!root || !target || !stream.loaded) return;
@@ -120,14 +137,26 @@ export function SessionView({
     }
     if (typeof Highlight !== 'undefined' && CSS.highlights) CSS.highlights.set('session-search', new Highlight(...ranges));
     const key = `${searchTarget.entryId}:${searchTarget.query}:${searchTarget.revision ?? 0}`;
-    if (locatedSearch.current !== key) {
+    if (locatedSearch.current !== key || locatedSearchNode.current !== target) {
       const rect = ranges[0]?.getBoundingClientRect() ?? target.getBoundingClientRect();
       root.scrollTop += rect.top - root.getBoundingClientRect().top - root.clientHeight / 2;
       target.focus({ preventScroll: true });
       locatedSearch.current = key;
+      locatedSearchNode.current = target;
     }
     return () => { if (CSS.highlights) CSS.highlights.delete('session-search'); };
   }, [searchTarget, stream.entries, stream.loaded]);
+
+  useLayoutEffect(() => {
+    if (searchTarget || !liveJumpTarget || !stream.loaded) return;
+    const root = scroller.current;
+    const target = root?.querySelector<HTMLElement>('[data-live-turn]');
+    if (!root || !target || target.dataset.liveTurn !== liveJumpTarget || locatedLiveNode.current === target) return;
+    atBottom.current = false;
+    root.scrollTop += target.getBoundingClientRect().top - root.getBoundingClientRect().top - 16;
+    target.focus({ preventScroll: true });
+    locatedLiveNode.current = target;
+  }, [searchTarget, liveJumpTarget, stream.loaded, stream.entries, stream.live]);
 
   const running = stream.live !== null || session.running;
   // A capped key may look at other keys' sessions but only work in its own.
@@ -175,12 +204,12 @@ export function SessionView({
   const liveAsyncItemIds = useMemo(() => new Set<string>(JSON.parse(liveAsyncIdsKey)), [liveAsyncIdsKey]);
   const ctx: ViewContext = useMemo(
     () => ({ session, workspaceRoot, actions: { fork: (turnId: string) => fork(turnId), rewind: setRewinding, busy: running },
-      liveAsyncItemIds,
+      liveAsyncItemIds, endedTurnKeys,
       answerAsync: disabledReason ? undefined : async (text: string) => {
         if (running) {
-          await post(`/api/sessions/${session.id}/steer`, { text });
+          const result = await post<{recordedAt?: number}>(`/api/sessions/${session.id}/steer`, { text });
           atBottom.current = true;
-          addSteer(text);
+          addSteer(text, result.recordedAt);
         } else {
           // A question reply must not consume unsent composer attachments or text.
           const res = await post<Started>(`/api/sessions/${session.id}/turns`, { text });
@@ -188,7 +217,7 @@ export function SessionView({
         }
       },
     }),
-    [session, workspaceRoot, fork, running, disabledReason, addSteer, started, liveAsyncItemIds],
+    [session, workspaceRoot, fork, running, disabledReason, addSteer, started, liveAsyncItemIds, endedTurnKeys],
   );
 
   const send = async (text: string, extras: PromptExtras) => {
@@ -248,9 +277,9 @@ export function SessionView({
   };
 
   const steer = async (text: string) => {
-    await post(`/api/sessions/${session.id}/steer`, { text });
+    const result = await post<{recordedAt?: number}>(`/api/sessions/${session.id}/steer`, { text });
     atBottom.current = true;
-    addSteer(text);
+    addSteer(text, result.recordedAt);
   };
 
   const command = async (text: string) => {
@@ -365,7 +394,7 @@ export function SessionView({
           <button
             type="button"
             className="btn small"
-            onClick={() => setFilesOpen((v) => !v)}
+            onClick={() => setFilesVisible(!filesOpen)}
             aria-pressed={filesOpen}
             disabled={session.workspacePath === null}
             title={session.workspacePath === null ? t('files.unavailable') : t('session.files')}
@@ -406,37 +435,45 @@ export function SessionView({
 
         {searchTarget ? (
           <div className="search-context-bar" role="status">
-            <span>{t('search.context', { query: searchTarget.query })}</span>
-            <button type="button" className="btn small" onClick={() => navigate(`/s/${session.id}`)}>{t('search.latest')}</button>
+            <span>{searchTarget.outline ? t('outline.context') : t('search.context', { query: searchTarget.query })}</span>
+            <button type="button" className="btn small" onClick={() => { setLiveJumpTarget(null); atBottom.current = true; navigate(`/s/${session.id}`); }}>{t('search.latest')}</button>
           </div>
         ) : null}
-        <div
-          className="transcript"
-          ref={scroller}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-          }}
-        >
-          <div className="transcript-inner">
-            {stream.hasMore ? (
-              <button type="button" className="btn small" style={{ alignSelf: 'center' }} onClick={() => void stream.loadOlder()}>
-                {t('session.loadOlder')}
-              </button>
-            ) : null}
-            {!stream.loaded ? <Spinner label={t('common.loading')} /> : null}
-            <ErrorAlert error={stream.error} />
-            <History entries={stream.entries} ctx={ctx} highlightEntryId={searchTarget?.entryId} />
-            {stream.hasNewer ? (
-              <button type="button" className="btn small" style={{ alignSelf: 'center' }} onClick={() => void stream.loadNewer()}>{t('search.newer')}</button>
-            ) : stream.live ? (
-              <LiveTurnView live={stream.live} approvals={stream.approvals} questions={stream.questions} reviews={stream.reviews} ctx={ctx} />
-            ) : (
-              <PendingQuestions questions={stream.questions} />
-            )}
-            {isEmpty ? <p className="empty">{t('session.emptyTranscript')}</p> : null}
-            {!stream.connected && stream.loaded ? <div className="muted" style={{ fontSize: 12 }}>{t('turn.reconnecting')}</div> : null}
+        <div className="transcript-area">
+          <div
+            className="transcript"
+            ref={scroller}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+            }}
+          >
+            <div className="transcript-inner">
+              {stream.hasMore ? (
+                <button type="button" className="btn small" style={{ alignSelf: 'center' }} onClick={() => void stream.loadOlder()}>
+                  {t('session.loadOlder')}
+                </button>
+              ) : null}
+              {!stream.loaded ? <Spinner label={t('common.loading')} /> : null}
+              <ErrorAlert error={stream.error} />
+              <History entries={stream.entries} ctx={ctx} highlightEntryId={searchTarget?.entryId} />
+              {stream.hasNewer ? (
+                <button type="button" className="btn small" style={{ alignSelf: 'center' }} onClick={() => void stream.loadNewer()}>{t('search.newer')}</button>
+              ) : stream.live ? (
+                <LiveTurnView live={stream.live} approvals={stream.approvals} questions={stream.questions} reviews={stream.reviews} ctx={ctx} />
+              ) : (
+                <PendingQuestions questions={stream.questions} />
+              )}
+              {isEmpty ? <p className="empty">{t('session.emptyTranscript')}</p> : null}
+              {!stream.connected && stream.loaded ? <div className="muted" style={{ fontSize: 12 }}>{t('turn.reconnecting')}</div> : null}
+            </div>
           </div>
+
+          <ConversationOutline sessionId={session.id} scroller={scroller} live={stream.live}
+            onEndedTurns={setEndedTurnKeys}
+            revision={stream.entries.filter(e => e.kind === 'turnEnd').at(-1)?.id ?? 0}
+            onJump={(entryId) => { setLiveJumpTarget(null); onOutlineJump(entryId); }}
+            onLive={() => { atBottom.current = false; locatedLiveNode.current = null; setLiveJumpTarget(stream.live?.requestId ?? null); navigate(`/s/${session.id}`); }} />
         </div>
 
         <Composer
@@ -468,7 +505,7 @@ export function SessionView({
         />
       </div>
       {filesOpen && session.workspacePath !== null ? (
-        <FilesPanel startPath={session.workspacePath} sessionId={session.id} onAttach={attach} onClose={() => setFilesOpen(false)} />
+        <FilesPanel startPath={session.workspacePath} sessionId={session.id} onAttach={attach} onClose={() => setFilesVisible(false)} />
       ) : null}
       {dialog === 'rename' ? (
         <RenameDialog
