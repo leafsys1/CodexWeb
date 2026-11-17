@@ -1,16 +1,9 @@
-**Which file do I need? / 下载哪个文件？**
+# CodexWeb release / 版本说明
 
-| | Console package: run CodexWeb on this computer with a Tailscale address<br>控制台包：在这台电脑上运行，使用 Tailscale 地址 | Deploy program: install it on your own Linux server<br>部署程序：装到你自己的 Linux 服务器上 |
-| --- | --- | --- |
-| Windows (x64) | `codexweb-windows-x64.zip` | `codexweb-deploy-windows-x64.exe` |
-| Mac with Apple silicon (M1 or newer) / Apple 芯片的 Mac | `codexweb-macos-arm64.zip` | `codexweb-deploy-macos-arm64.zip` |
-| Mac with Intel / Intel 处理器的 Mac | `codexweb-macos-x64.zip` | `codexweb-deploy-macos-x64.zip` |
-| Linux x64 | `codexweb-linux-x64.tar.gz` | `codexweb-deploy-linux-x64.tar.gz` |
-| Linux ARM64 | `codexweb-linux-arm64.tar.gz` | `codexweb-deploy-linux-arm64.tar.gz` |
+当前维护的服务端部署为 Linux x86_64；从源码构建和使用 systemd 用户服务的步骤见 [Linux 部署](https://github.com/leafsys1/CodexWeb/blob/master/docs/DEPLOY.zh-CN.md)，支持边界见 [SUPPORT.md](https://github.com/leafsys1/CodexWeb/blob/master/docs/SUPPORT.md)。Windows/macOS 服务端、Linux ARM64、Tailscale/Funnel 和继承的独立部署器不在当前验收范围。
 
-How to install, start and sign in on each system, set up Tailscale and Funnel, and create or revoke API keys: see `README.md` (English) or `README.zh-CN.md` (中文) in the repository. `SHA256SUMS.txt` lists every file's checksum.
+仓库保留的跨平台打包工作流不构成支持承诺。仅使用本 Release 实际列出的文件，并核对该版本明确记录的架构、依赖和验证范围；没有对应文件时使用源码部署，不猜测下载地址。不要绕过系统的程序安全提示来运行未经验证的历史安装包。
 
-每个系统如何安装、启动和登录，如何设置 Tailscale 和 Funnel，如何创建或吊销 API 密钥：请看仓库中的 `README.zh-CN.md`（中文）或 `README.md`（English）。`SHA256SUMS.txt` 列出了每个文件的校验和。
+DSH 为可选独立服务，已适配版本及原生功能、凭据接入和持久服务配置见 [DSH 指南](https://github.com/leafsys1/CodexWeb/blob/master/docs/DSH_INTEGRATION.zh-CN.md)。升级前保存检查点并由操作者暂停 Goal；源码发布不自动重启服务或恢复任务。
 
-The programs are not signed with paid certificates, so the first start needs one extra click: on Windows "More info → Run anyway", on macOS System Settings → Privacy & Security → "Open Anyway".
-程序没有使用付费证书签名，第一次启动需要多点一下：Windows 选择 “更多信息 → 仍要运行”；macOS 打开 系统设置 → 隐私与安全性 → “仍要打开”。
+The maintained server deployment is Linux x86_64. Retained cross-platform workflows and historical assets do not establish Windows/macOS, ARM64, installer or tunnel support. See the repository deployment and support guides for the actual validation scope.

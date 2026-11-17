@@ -2,10 +2,10 @@
 
 [中文版](API.zh-CN.md)
 
-The public API lets **your own** scripts, tools and devices use the console without a browser: send prompts, wait for or stream the result, manage sessions, move files, answer approvals and manage MCP servers. It is meant for one owner. Don't hand keys to other people: sharing access to your ChatGPT plan is against OpenAI's terms.
+The public API lets **your own** scripts, tools and devices use the console without a browser: send prompts, wait for or stream the result, manage sessions, move files, answer approvals and manage MCP servers. This documents the console's separate API, not authorization to share a model-provider account; use your actual account permissions and service agreement.
 
 - It runs on a **separate listener** (default `127.0.0.1:8788`) that serves only `/v1`. The console UI, `/api` and the admin area are never reachable through it.
-- On a [deployed server](DEPLOY.md) it is on, at `https://<your address>/v1`. On your own machine it is **off** until you set `CC_API_ENABLED=true`; to reach it from the internet, put it behind a TLS tunnel: see [FUNNEL.md](FUNNEL.md).
+- In the maintained [Linux deployment](DEPLOY.md), this listener is **off by default**. Set `CC_API_ENABLED=true` explicitly, and configure HTTPS proxying and the actual `CC_API_PUBLIC_ORIGIN` separately for external access. The console origin does not automatically serve `/v1`; inherited installer behavior is not the current default. DSH uses the console’s `/integrations/dsh/`, independently of this listener.
 - Every call needs an **API key** with API scopes, created in **Admin → Keys**. Console cookies are ignored.
 
 ## Contents

@@ -1,6 +1,6 @@
 # Branding and compatibility
 
-The repository, UI, package metadata, public launchers and release assets use the CodexWeb name. Existing installation state is intentionally not renamed automatically.
+The maintained product is CodexWeb. Existing installation state is intentionally not renamed automatically. Inherited launchers and release workflows remain source artifacts, not current platform-support promises; see [support scope](SUPPORT.md).
 
 These historical identifiers are compatibility contracts, not public product branding:
 

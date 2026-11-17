@@ -1,14 +1,25 @@
 # CodexWeb
 
-**A self-hosted web workspace for your own Codex CLI.**
+**A Linux-hosted web workspace for your own Codex and optional DSH.**
 
 Use Codex from a desktop or phone: manage conversations, select models and reasoning effort, run native Goals, inspect commands and file changes, and control access from a dedicated console.
 
-[中文](README.md) · [Security](SECURITY.md) · [API](docs/API.md) · [Maintenance](docs/LOCAL_MAINTENANCE.zh-CN.md)
+[中文](README.md) · [Security](SECURITY.md) · [API](docs/API.md) · [Maintenance](docs/LOCAL_MAINTENANCE.zh-CN.md) · [Support scope](docs/SUPPORT.md)
 
 ![CodexWeb workspace](docs/images/codexweb-workbench.png)
 
-> Real UI captured with isolated demo conversations and test files, without reading production conversations, keys or business data.
+> Captured again on 2026-11-17 using the deployed frontend, showing turn previews, timestamps and execution folding. All conversations and files are isolated demo data; no production credentials or content are shown.
+
+<details>
+<summary>View execution details and native DSH pages</summary>
+
+![Execution details and timestamps](docs/images/codexweb-turn-details.png)
+
+![Native DSH plugins in the full-window integration](docs/images/codexweb-dsh-plugins.png)
+
+![Native DSH model settings](docs/images/codexweb-dsh-models.png)
+
+</details>
 
 <details>
 <summary>View skill search and Agent question dialogs</summary>
@@ -50,7 +61,9 @@ Console tabs: **Overview → Subscription settings → MCP servers → Keys → 
 
 ## Start from source
 
-Requirements: Node.js **22.13+** (a recent LTS is recommended), npm, Git, and your own Codex sign-in or API configuration. Platform availability also depends on native CLI and dependency support.
+The maintained server deployment is **Linux x86_64 with Bash and a systemd user service**. Windows/macOS hosting and Linux ARM64 are outside the current deployment acceptance scope. Browsers on other computers and phones can access the Linux server.
+
+Requirements: Node.js **22.13+**, npm, Git, an HTTPS hostname/certificate and your own Codex sign-in or API configuration. Optional DSH integration is pinned to **0.2.2-rc.1**, requiring Node.js **24.9.0+**. The recorded runtime uses Node.js 26.5.0.
 
 ```bash
 git clone git@github.com:leafsys1/CodexWeb.git
@@ -81,7 +94,7 @@ CC_WORKSPACE_ROOT=/absolute/workspace
 
 Your public hostname and any non-default port must match `CC_PUBLIC_ORIGIN` and the exact Host allowlist. Binding `0.0.0.0` does not configure NAT, certificates or firewall rules. Trust only the actual reverse proxy; do not disable Host, Origin or CSRF protection.
 
-See [server deployment](docs/DEPLOY.md), [Tailscale](docs/TAILSCALE.md) and [optional public API/Funnel](docs/FUNNEL.md).
+See [Linux server deployment](docs/DEPLOY.md), [support scope and inherited tools](docs/SUPPORT.md) and the [optional public API](docs/API.md).
 
 ### Persistent service
 
@@ -122,6 +135,18 @@ New async Agent questions open a dialog; existing question cards also provide an
 
 Clicking outside the dialog does not close it. Failed submissions retain the answers, and a turn finishing does not discard an open form. Successful submission is acknowledged in the current browser, while the answer text is saved in conversation history; the acknowledgement is not guaranteed to hide answered buttons on other devices. Reload an already-open page after updating the frontend. See the [2026-11-16 implementation and validation record](docs/fixes/2026-11-16-skills-and-async-questions.md).
 
+## DSH integration
+
+Open **DSH Integration** for the native local DSH UI through the same HTTPS hostname and port as CodexWeb. HTTP resources, APIs, streaming, WebSocket and attachments pass through `/integrations/dsh/`; port 3080 stays on the server’s loopback interface. The outer header is hidden, with one return entry. Missing installation, stopped listener and missing credentials have distinct states.
+
+- Native workspaces, sessions, editor and tool presentation remain available. DSH sessions/tasks and Codex sessions/Goals are managed separately.
+- Model settings retain provider/protocol/API credentials and model discovery. Save and reload to check persistence. Codex sign-in does not supply DSH model quota; real inference needs separate credentials and acceptance.
+- Native plugin browsing, configuration, enable/disable and add-plugin entries remain available. Third-party dependencies, permissions and download access are the operator’s responsibility.
+- File/image selection, preview and drag-and-drop use native binary or multipart uploads; proxy and DSH size limits still apply.
+- The backend exchanges startup credentials and can discover replacements from readable private entry files or logs. The independent `dsh-web.service` user unit can be made persistent with linger; browser lifetime does not supervise it.
+
+DSH does not inherit Codex sandbox or folder-key restrictions. Access requires a full console key with full execution and network permissions and approvals not set to deny. The [detailed guide](docs/DSH_INTEGRATION.zh-CN.md) covers pinned installation, configuration, user services, models/plugins, credential refresh, external acceptance, troubleshooting and backup.
+
 ## Native Goals: behavior and limits
 
 ```text
@@ -155,9 +180,9 @@ npm run build
 npm run codex:check
 ```
 
-`--include=dev` prevents inherited production environments from skipping build tools. Windows users can run `npm test` directly; `TMPDIR=/tmp` is a Unix example. Protocol checks are not a substitute for a bounded real Goal-continuation test with actual tool output.
+`--include=dev` prevents inherited production environments from skipping build tools. These are Linux development checks; `TMPDIR=/tmp` avoids temporary-directory/HOME containment changing isolation tests. Protocol checks are not a substitute for a bounded real Goal-continuation test with actual tool output.
 
-Cross-platform packaging and a separate deployment tool are included. Build workflows do not imply that binaries for every platform have already been released: use only assets actually present in this repository's Releases.
+Cross-platform packaging, the separate deployer and Tailscale tooling are retained upstream code, not validated or recommended deployment paths for this fork. There are no current Windows/macOS installer instructions; use the Linux source deployment and read the support scope.
 
 ## Layout
 

@@ -1,14 +1,31 @@
 # CodexWeb
 
-**面向个人开发者的 Codex CLI 自托管 Web 工作台。**
+**面向个人开发者的 Linux 自托管 Codex 与 DSH Web 工作台。**
 
 在电脑或手机浏览器中使用自己的 Codex：管理会话、选择模型与推理强度、运行原生 Goals 长任务、查看工具执行和文件变更，并通过控制台管理访问权限与安全记录。
 
-[English](README.en.md) · [安全说明](SECURITY.zh-CN.md) · [API 文档](docs/API.zh-CN.md) · [维护指南](docs/LOCAL_MAINTENANCE.zh-CN.md)
+[English](README.en.md) · [安全说明](SECURITY.zh-CN.md) · [API 文档](docs/API.zh-CN.md) · [维护指南](docs/LOCAL_MAINTENANCE.zh-CN.md) · [支持范围](docs/SUPPORT.md)
 
 ![CodexWeb 工作台](docs/images/codexweb-workbench.png)
 
-> 使用隔离演示会话和测试文件生成的真实界面截图，不读取生产会话、密钥或业务数据。
+> 截图于 2026-11-17 使用当前上线前端重新拍摄，展示预览跳转、时间和执行折叠。数据为隔离演示，不包含生产会话、密钥或业务内容。
+
+<details>
+<summary>查看执行过程与 DSH 原生页面</summary>
+
+执行过程按实际可见条目计数，展开查看命令：
+
+![执行过程与消息时间](docs/images/codexweb-turn-details.png)
+
+DSH 原生插件页，进入后隐藏 CodexWeb 顶栏：
+
+![DSH 全窗口插件页](docs/images/codexweb-dsh-plugins.png)
+
+DSH 原生模型/API 设置页：
+
+![DSH 模型设置页](docs/images/codexweb-dsh-models.png)
+
+</details>
 
 <details>
 <summary>查看技能搜索与 Agent 问答界面</summary>
@@ -54,8 +71,10 @@ Agent 可发起带选项或自由输入的问题，填写后点击“提交”�
 ### 环境
 
 - Node.js **22.13 或更新版本**，建议使用近期 LTS。
-- npm、Git；Linux / macOS / Windows 的实际可用性还取决于 Codex 原生二进制和依赖支持。
+- 服务端当前维护范围为 **Linux x86_64、Bash、systemd 用户服务**；Windows/macOS 服务端与 Linux ARM64 未纳入当前部署验收。
+- npm、Git，以及自己的 HTTPS 域名和证书。浏览器可在其他电脑或手机访问 Linux 服务，不等于在这些系统上部署服务端。
 - 自己的 Codex 登录或 API 配置；模型和功能是否可用取决于账户权限。
+- 可选 DSH：已适配 `0.2.2-rc.1`，其 Node.js 要求为 **>=24.9.0**，与 CodexWeb 的最低要求分开。
 
 ### 从源码运行
 
@@ -91,8 +110,8 @@ CC_WORKSPACE_ROOT=/absolute/workspace
 反代域名及非标准端口必须与 `CC_PUBLIC_ORIGIN` 一致，并加入精确 Host 白名单。`0.0.0.0` 只是监听所有网卡，**不等于自动完成公网映射、证书或防火墙配置**。仅信任实际代理来源，不要为方便关闭 Host / Origin / CSRF 检查。
 
 - [服务器部署](docs/DEPLOY.zh-CN.md)
-- [Tailscale 访问](docs/TAILSCALE.zh-CN.md)
-- [可选公网 API / Funnel](docs/FUNNEL.zh-CN.md)
+- [当前支持范围与历史工具](docs/SUPPORT.md)
+- [可选公网 API](docs/API.zh-CN.md)
 
 ### 持久服务
 
@@ -137,9 +156,15 @@ Agent 使用异步提问时，新问题会弹出交互框；也可点击消息�
 
 ## DSH 集成
 
-DSH 使用独立宿主，可在顶部“DSH集成”页签进入，无需把其本机端口暴露到外网。凭据由后端交换与刷新；安装、日志发现、权限和验证边界见 [DSH 集成说明](docs/DSH_INTEGRATION.zh-CN.md)。
+在顶部 **DSH集成** 页签中使用同机 DSH 的原生 Web 页面。浏览器始终访问 CodexWeb 的同一个 HTTPS 域名和端口，原生资源、API、实时连接和附件经 `/integrations/dsh/` 转发，不需要开放服务器 3080 端口。进入后隐藏外层顶栏，只保留返回入口；未安装、未启动或缺少接入凭据时分别提示。
 
-进入后隐藏 CodexWeb 顶栏，原生页面占满窗口，只保留返回入口；手机使用紧凑按钮。需要系统重启后自动恢复时，可按说明配置 [DSH 持久用户服务](docs/DSH_INTEGRATION.zh-CN.md#linux-持久服务与开机启动)，模板见 [dsh-web.service](deploy/dsh-web.service)。
+- **工作区与会话**：保留 DSH 原生目录选择、会话、消息编辑器与工具展示。DSH 会话和任务与 Codex 会话、Goal 分别管理。
+- **模型/API**：使用原生设置管理提供商、协议、API 地址、凭据及模型列表；保存后可刷新核对回显。Codex 登录不会提供 DSH 模型额度，真实模型需另行配置和验证。
+- **插件**：保留原生插件浏览、添加、配置与启停。插件依赖、权限和下载网络由 DSH 主机与操作者负责，不承诺所有第三方插件均已验收。
+- **附件**：支持原生文件/图片选择、预览和拖拽，通过原始二进制或 multipart 上传；外层反代和 DSH 的体积限制仍然有效。
+- **接入与持久运行**：后端交换 DSH 启动凭据，在 Cookie 失效时从可读的私有入口或启动日志发现新 token。DSH 由独立的 `dsh-web.service` 用户服务托管；配置持久 unit 与用户驻留后可设为开机启动，不依赖网页保持打开。
+
+DSH 是独立执行宿主，不继承 Codex 的沙箱和目录限制。入口要求完整控制台密钥、完整执行及网络权限，且审批未设置为拒绝。安装、固定版本、配置、用户服务、首次模型与插件设置、外网验收、凭据轮换及故障处理见 [DSH 完整指南](docs/DSH_INTEGRATION.zh-CN.md)。已有环境不要为接入而重建数据或重复启动服务。
 
 ## 原生 Goals：能力与边界
 
@@ -176,9 +201,9 @@ npm run build
 npm run codex:check
 ```
 
-`npm ci --include=dev` 可避免继承生产环境时漏装构建工具。Windows 可直接运行 `npm test`；`TMPDIR=/tmp` 是 Linux/macOS 的测试示例。协议检查不等于真实 Goal 持续执行验收；真实验收应使用隔离任务、小预算和实际工具产出。
+`npm ci --include=dev` 可避免继承生产环境时漏装构建工具。以上为 Linux 开发检查；`TMPDIR=/tmp` 用于避免临时目录与 HOME 包含关系影响隔离测试。协议检查不等于真实 Goal 持续执行验收；真实验收应使用隔离任务、小预算和实际工具产出。
 
-项目还包含跨平台打包与独立部署工具。仓库中有构建工作流不代表某个版本已经发布了全部平台二进制；请以本仓库 Releases 中实际存在的资产为准。
+仓库保留的跨平台打包、独立部署器与 Tailscale 工具属于上游历史代码，不是当前推荐或已经验收的部署方案；不再提供 Windows/macOS 双击安装指引。标准部署使用 Linux 源码构建和用户服务，详见 [支持范围](docs/SUPPORT.md)。
 
 ## 代码结构
 

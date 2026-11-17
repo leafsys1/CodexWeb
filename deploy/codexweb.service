@@ -1,6 +1,6 @@
 # systemd *user* service for CodexWeb on your own machine (runs as you, so Codex uses
-# your ~/.codex login). For a public server use deploy/deploy.sh instead: it installs a
-# hardened system service under its own user.
+# your existing CODEX_HOME or native default login). Maintained deployment steps:
+# docs/DEPLOY.zh-CN.md. Inherited installers are outside the current validation scope.
 #
 # Install:
 #   mkdir -p ~/.config/systemd/user
