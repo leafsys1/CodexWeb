@@ -19,7 +19,40 @@ export function ConversationOutline({ sessionId, revision, live, scroller, onJum
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const rail = useRef<HTMLElement>(null);
+  const closeTimer = useRef<number | undefined>(undefined);
+  const switchTimer = useRef<number | undefined>(undefined);
+  const interacting = useRef(false);
+  const mousePoint = useRef<{ x: number; y: number } | null>(null);
+  const clearPreviewTimers = () => {
+    window.clearTimeout(closeTimer.current);
+    window.clearTimeout(switchTimer.current);
+  };
+  const closePreview = () => { clearPreviewTimers(); mousePoint.current = null; setOpen(null); };
   useEffect(() => {
+    const release = (event: PointerEvent) => {
+      if (!interacting.current) return;
+      interacting.current = false;
+      // Chromium does not report :hover for native scrollbar gutters. Include
+      // their geometry, and keep a scrollbar drag alive until the pointer is released.
+      const inside = [rail.current, rail.current?.querySelector('.outline-preview')].some(element => {
+        const rect = element?.getBoundingClientRect();
+        return rect && event.clientX >= rect.left && event.clientX <= rect.right
+          && event.clientY >= rect.top && event.clientY <= rect.bottom;
+      });
+      if (!inside && window.matchMedia('(hover: hover)').matches) closeTimer.current = window.setTimeout(closePreview, 180);
+    };
+    window.addEventListener('pointerup', release, true);
+    window.addEventListener('pointercancel', release, true);
+    return () => {
+      window.removeEventListener('pointerup', release, true);
+      window.removeEventListener('pointercancel', release, true);
+      clearPreviewTimers();
+    };
+  }, []);
+  useEffect(() => {
+    clearPreviewTimers();
+    interacting.current = false;
+    mousePoint.current = null;
     setItems([]); setOpen(null); setActive(null);
   }, [sessionId]);
   useEffect(() => {
@@ -63,7 +96,7 @@ export function ConversationOutline({ sessionId, revision, live, scroller, onJum
     const observer = new ResizeObserver(resize); observer.observe(el);
     return () => observer.disconnect();
   }, [blocks.length, failed]);
-  useEffect(() => { setOpen(null); }, [markBudget]);
+  useEffect(() => { closePreview(); }, [markBudget]);
   const groupSize = Math.max(1, Math.ceil(blocks.length / markBudget));
   const groups = useMemo(() => {
     const result: ConversationOutlineItem[][] = [];
@@ -92,33 +125,66 @@ export function ConversationOutline({ sessionId, revision, live, scroller, onJum
   }, [blocks, groupSize, revision, scroller]);
   if (!blocks.length && !failed) return null;
   const title = (item: ConversationOutlineItem) => item.prompt.trim() || t(item.kind === 'auto' ? 'outline.goal' : 'outline.automatic');
-  const jump = (item: ConversationOutlineItem) => { setOpen(null); item.entryId ? onJump(item.entryId) : onLive(); };
+  const jump = (item: ConversationOutlineItem) => { closePreview(); item.entryId ? onJump(item.entryId) : onLive(); };
   const selected = open !== null ? groups[open] : undefined;
   const show = (index: number, button: HTMLButtonElement) => {
+    clearPreviewTimers();
     setOpen(index);
     const rect = button.getBoundingClientRect();
     const parent = rail.current?.getBoundingClientRect();
     setPreviewY(parent ? (rect.top + rect.height / 2 - parent.top) / parent.height * 100 : 50);
   };
+  const hover = (index: number, button: HTMLButtonElement, point: { x: number; y: number }) => {
+    const previous = mousePoint.current;
+    if (previous?.x === point.x && previous.y === point.y) return;
+    mousePoint.current = point;
+    if (interacting.current) return;
+    clearPreviewTimers();
+    if (open === index) return;
+    const card = rail.current?.querySelector('.outline-preview')?.getBoundingClientRect();
+    // Protect only a trajectory into the current card. Vertical movement along
+    // the rail must follow immediately, including when a hover timer was pending.
+    const progress = previous && card && previous.x > card.right && point.x < previous.x
+      ? (previous.x - point.x) / (previous.x - card.right) : 0;
+    const towardsCard = previous && card && progress > 0 && progress < 1
+      && point.y >= previous.y + (card.top - 8 - previous.y) * progress
+      && point.y <= previous.y + (card.bottom + 8 - previous.y) * progress;
+    if (!towardsCard) show(index, button);
+    else switchTimer.current = window.setTimeout(() => {
+      if (button.isConnected) show(index, button);
+    }, 220);
+  };
   return <nav className="conversation-outline" ref={rail} aria-label={t('outline.title')}
-    onMouseLeave={() => { if (window.matchMedia('(hover: hover)').matches) setOpen(null); }} onKeyDown={event => {
-      if (event.key === 'Escape') { setOpen(null); return; }
+    onPointerDownCapture={() => { interacting.current = true; clearPreviewTimers(); }}
+    onMouseEnter={() => window.clearTimeout(closeTimer.current)}
+    onMouseLeave={() => {
+      clearPreviewTimers();
+      if (interacting.current) return;
+      if (window.matchMedia('(hover: hover)').matches) closeTimer.current = window.setTimeout(closePreview, 180);
+    }} onKeyDown={event => {
+      if (event.key === 'Escape') { closePreview(); return; }
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !(event.target as HTMLElement).classList.contains('outline-mark')) return;
       event.preventDefault();
       const marks = Array.from(rail.current?.querySelectorAll<HTMLButtonElement>('.outline-mark') ?? []);
       const current = marks.indexOf(event.target as HTMLButtonElement);
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? marks.length - 1 : Math.max(0, Math.min(marks.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)));
       marks[next]?.focus();
-    }} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(null); }}>
+    }} onBlur={event => {
+      // Native scrollbar presses can move focus to the document while still inside the card.
+      if (!interacting.current && !event.currentTarget.contains(event.relatedTarget as Node | null) && !event.currentTarget.matches(':hover')) closePreview();
+    }}>
     <div className="outline-marks">
       {groups.map((group, index) => <button key={group[0]!.key} type="button"
         className={`outline-mark${active === index ? ' active' : ''}${open === index ? ' previewing' : ''}`}
         aria-label={`${t('outline.title')} ${index * groupSize + 1}${group.length > 1 ? `–${index * groupSize + group.length}` : ''}: ${title(group[0]!)}`}
         aria-current={active === index ? 'location' : undefined} aria-expanded={open === index}
-        onMouseEnter={event => show(index, event.currentTarget)} onFocus={event => show(index, event.currentTarget)}
+        onMouseEnter={event => hover(index, event.currentTarget, { x: event.clientX, y: event.clientY })}
+        onMouseMove={event => hover(index, event.currentTarget, { x: event.clientX, y: event.clientY })}
+        onFocus={event => { mousePoint.current = null; show(index, event.currentTarget); }}
         onClick={event => { if (group.length === 1 && window.matchMedia('(hover: hover)').matches) jump(group[0]!); else show(index, event.currentTarget); }}><span /></button>)}
     </div>
-    {selected ? <div className="outline-preview" style={previewY <= 50 ? { top: `${previewY}%` } : { bottom: `${100 - previewY}%` }}>
+    {selected ? <div className="outline-preview" onMouseEnter={() => { clearPreviewTimers(); mousePoint.current = null; }}
+      style={previewY <= 50 ? { top: `${previewY}%` } : { bottom: `${100 - previewY}%` }}>
       <div className="outline-preview-label">{t('outline.title')} · {(open ?? 0) * groupSize + 1}{selected.length > 1 ? `–${(open ?? 0) * groupSize + selected.length}` : ''}</div>
       <div className="outline-preview-list">{selected.map(item => <button className="outline-preview-item" type="button" key={item.key} onClick={() => jump(item)}>
         <span className="outline-prompt">{title(item)}</span>
