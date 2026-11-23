@@ -556,6 +556,21 @@ function FinishedProcess({ entries, children }: { entries: TranscriptEntry[]; ch
   </details>;
 }
 
+function WorkspaceMedia({ files, sessionId }: { files: MediaRef[]; sessionId: string }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  if (!files.length) return null;
+  return (
+    <details className="turn-process" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>
+        <Icon name="chevronRight" size={14} className="chev" />
+        <span>{t('turn.workspaceMedia', { count: files.length })}</span>
+      </summary>
+      {open ? <div className="turn-process-items"><MediaGrid media={files} sessionId={sessionId} /></div> : null}
+    </details>
+  );
+}
+
 /** Completed turns from the stored transcript. Memoised: streaming never re-renders it. */
 export const History = memo(function History({ entries, ctx, highlightEntryId }: { entries: TranscriptEntry[]; ctx: ViewContext; highlightEntryId?: number }) {
   const groups = useMemo(() => groupTurns(entries), [entries]);
@@ -576,7 +591,7 @@ export const History = memo(function History({ entries, ctx, highlightEntryId }:
         const endOnlyAnchor = endEntry && !end?.prompt && !g.entries.some(e => e.kind === 'userMessage' || e.kind === 'agentMessage') ? endEntry.id : undefined;
         const renderEntry = (e: TranscriptEntry) => {
           if (e.kind === 'turnEnd') return null;
-          if (e.kind === 'media') return <MediaGrid key={e.id} media={e.data.files as MediaRef[]} sessionId={ctx.session.id} />;
+          if (e.kind === 'media') return <WorkspaceMedia key={e.id} files={e.data.files ?? []} sessionId={ctx.session.id} />;
           if (e.kind === 'approval') return <ApprovalLog key={e.id} data={e.data} />;
           if (e.kind === 'question') return <QuestionLog key={e.id} data={e.data} />;
           if (e.kind === 'autoReview') return <AutoReviewCard key={e.id} review={e.data as AutoReview} ctx={ctx} />;

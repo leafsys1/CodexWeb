@@ -350,6 +350,7 @@ export const en = {
   'turn.you': 'You',
   'turn.codex': 'Codex',
   'turn.process': 'Execution details · {count} items',
+  'turn.workspaceMedia': 'Workspace media · {count} items',
   'turn.processFailures': '{count} failed items',
   'turn.thinking': 'Thinking',
   'turn.working': 'Working…',

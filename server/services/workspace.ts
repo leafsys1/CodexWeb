@@ -101,7 +101,11 @@ export function sanitizeFilename(name: string): string | null {
   return n;
 }
 
-const SKIP_DIRS = new Set(['node_modules', '__pycache__', 'venv', 'target', 'bower_components']);
+const SKIP_DIRS = new Set(['node_modules', '__pycache__', 'venv', 'target', 'bower_components', 'dist']);
+
+function skipMediaDirectory(name: string): boolean {
+  return name.startsWith('.') || SKIP_DIRS.has(name);
+}
 const pathInvalid = () => new ApiError(400, 'path_invalid');
 const outside = () => new ApiError(403, 'path_outside_workspace');
 
@@ -347,7 +351,8 @@ export class Workspace {
 
   /** Media files created or modified under `absDir` since `sinceMs` (bounded walk, no symlinks). */
   async scanMedia(absDir: string, sinceMs: number, exclude: Set<string> = new Set(), maxResults = 50): Promise<MediaRef[]> {
-    if (!this.contains(path.resolve(absDir))) return [];
+    const relDir = this.relOf(absDir);
+    if (relDir === null || relDir.split('/').some(skipMediaDirectory)) return [];
     const found: Array<MediaRef & { mtime: number }> = [];
     let visited = 0;
     const walk = async (dir: string, depth: number): Promise<void> => {
@@ -357,7 +362,7 @@ export class Workspace {
         if (++visited > 20_000 || found.length >= maxResults) return;
         const abs = path.join(dir, d.name);
         if (d.isDirectory()) {
-          if (d.name.startsWith('.') || SKIP_DIRS.has(d.name)) continue;
+          if (skipMediaDirectory(d.name)) continue;
           await walk(abs, depth + 1);
         } else if (d.isFile()) {
           const mime = mimeFor(d.name);

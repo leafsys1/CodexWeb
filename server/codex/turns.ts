@@ -983,7 +983,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     }
 
     let produced: MediaRef[] = [];
-    if (t.scanDir && status !== 'error') {
+    // Workspace timestamps can include unrelated files copied during a stopped turn.
+    if (t.scanDir && status === 'completed') {
       produced = await workspace.scanMedia(t.scanDir, t.startedAt - 2000, t.attachmentRels).catch(() => []);
     }
     const seen = new Set<string>();

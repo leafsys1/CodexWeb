@@ -6,7 +6,7 @@
 
 | 对象 | 当前范围 | 说明 |
 | --- | --- | --- |
-| CodexWeb 服务端 | Linux x86_64，Bash，systemd 用户服务 | 当前部署与回归验证环境；Node.js 26.5.0、项目锁定的 Codex CLI 0.164.0 |
+| CodexWeb 服务端 | Linux x86_64，Bash，systemd 用户服务 | 当前部署与回归验证环境；Node.js 26.5.0、项目锁定的 Codex CLI 0.170.0 |
 | DSH 集成 | 与 CodexWeb 同机、同用户的 Linux 部署 | 已适配 DSH 0.2.2-rc.1，要求 Node.js >=24.9.0；其他 DSH 版本需重新验证 |
 | Linux ARM64 | 未纳入当前验收 | 仓库有相关二进制解析和打包代码，不代表完整部署、沙箱与 DSH 流程已验证 |
 | Windows/macOS 服务端 | 不在本项目当前支持范围 | 没有当前版本的完整部署验收；不提供双击安装包的使用承诺 |

@@ -61,7 +61,7 @@ export function ModelPicker({
           <div className="picker-section">{t('picker.model')}</div>
           <ul className="picker-models" role="listbox" aria-label={t('picker.model')}>
             {models.map((m) => {
-              const selected = m.id === current.id && (settings.model !== null || m.isDefault);
+              const selected = m.id === current.id;
               return (
                 <li key={m.id}>
                   <button
@@ -69,7 +69,7 @@ export function ModelPicker({
                     role="option"
                     aria-selected={selected}
                     onClick={() => {
-                      onChange({ model: m.isDefault ? null : m.id, effort: null, serviceTier: m.serviceTiers.some((x) => x.id === settings.serviceTier) ? settings.serviceTier : null });
+                      onChange({ model: m.id, effort: null, serviceTier: m.serviceTiers.some((x) => x.id === settings.serviceTier) ? settings.serviceTier : null });
                       close();
                     }}
                   >

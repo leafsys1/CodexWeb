@@ -59,6 +59,8 @@ Narrow-screen layout:
 
 Console tabs: **Overview → Subscription settings → MCP servers → Keys → File transfers → Requests → Security log → Settings**.
 
+CodexWeb uses the CLI pinned in its project dependencies. A global CLI update does not replace the running App Server. Upgrade the project dependency, restart the service, then reload the page to obtain its model list. See the [version and model-selection record](docs/fixes/2026-11-19-codex-cli-model-catalog.md).
+
 ## Start from source
 
 The maintained server deployment is **Linux x86_64 with Bash and a systemd user service**. Windows/macOS hosting and Linux ARM64 are outside the current deployment acceptance scope. Browsers on other computers and phones can access the Linux server.
@@ -126,6 +128,8 @@ Hover over the right-side preview rail to inspect a turn summary, then select it
 User and intermediate messages reveal their copy controls and small gray date/time on hover or keyboard focus. Final reply timestamps stay visible after the model information in the turn footer. Times use the browser’s local timezone and omit seconds. Imported messages without reliable original times do not use import or page-refresh time as a substitute.
 
 The file panel remembers the browser’s last manual visibility choice across reloads and session switches. After each ordinary or Goal turn ends, adjacent tool and reasoning entries collapse into an execution group. Running tools, user prompts, intermediate messages and final answers retain their existing presentation. Counts exclude empty hidden reasoning. See the [2026-11-17 implementation and validation record](docs/fixes/2026-11-17-conversation-reading.md).
+
+Interrupted turns do not automatically scan the workspace for media. Completed-turn scans skip build output such as `dist`, and previously collected workspace media is collapsed but remains accessible. See the [media collection fix](docs/fixes/2026-11-20-interrupted-media.md).
 
 ## Skill search and Agent questions
 

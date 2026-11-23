@@ -193,16 +193,20 @@ describe('sessions and turns', () => {
     expect(history.entries.find((e: { kind: string }) => e.kind === 'commandExecution').data.item.status).toBe('declined');
   });
 
-  it('interrupts a running turn', async () => {
+  it('interrupts a running turn without attaching files discovered in the workspace', async () => {
     const s = await newSession();
     const started = waitForEvent(h, s.id, 'item_delta');
     await client.post(`/api/sessions/${s.id}/turns`, { text: 'slow please' });
     await started;
+    fs.writeFileSync(path.join(s.cwd, 'unrelated.png'), 'workspace-only file');
     expect((await client.post(`/api/sessions/${s.id}/turns`, { text: 'again' })).json().error.code).toBe('turn_in_progress');
     const done = waitForEvent(h, s.id, 'turn_completed');
     expect((await client.post(`/api/sessions/${s.id}/interrupt`)).statusCode).toBe(200);
     const { event } = await done;
-    expect(event.type === 'turn_completed' && event.end.status).toBe('interrupted');
+    expect(event).toMatchObject({ type: 'turn_completed', end: { status: 'interrupted' }, media: [] });
+    const history = (await client.get(`/api/sessions/${s.id}/history`)).json();
+    expect(history.entries.map((e: { kind: string }) => e.kind)).not.toContain('media');
+    expect(fs.existsSync(path.join(s.cwd, 'unrelated.png'))).toBe(true);
   });
 
   it('marks usage-limit failures', async () => {

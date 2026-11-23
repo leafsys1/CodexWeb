@@ -76,6 +76,8 @@ Agent 可发起带选项或自由输入的问题，填写后点击“提交”�
 - 自己的 Codex 登录或 API 配置；模型和功能是否可用取决于账户权限。
 - 可选 DSH：已适配 `0.2.2-rc.1`，其 Node.js 要求为 **>=24.9.0**，与 CodexWeb 的最低要求分开。
 
+CodexWeb 使用项目依赖中固定的 Codex CLI；全局执行 `npm install -g` 不会自动升级网页后台。模型列表由后台 App Server 提供，升级项目依赖并重启服务后刷新页面。版本和模型选择修正见 [更新记录](docs/fixes/2026-11-19-codex-cli-model-catalog.md)。
+
 ### 从源码运行
 
 ```bash
@@ -147,6 +149,8 @@ systemctl --user enable --now codexweb.service
 文件面板记忆当前浏览器最后一次手动展开或折叠的选择，刷新页面、重开或切换会话后保持。普通会话与 Goal 的每一轮结束后，连续的工具与思考条目自动收为“执行过程”，可按需展开；运行中的工具展示不变，用户问题、阶段消息及最终回复继续保留。计数与实际可见条目一致，空思考记录不会增加计数。详见 [2026-11-17 更新记录](docs/fixes/2026-11-17-conversation-reading.md)。
 
 预览交互与 DSH 返回按钮的后续修正见 [交互修复记录](docs/fixes/2026-11-17-preview-hover-and-dsh-return.md)。
+
+中断轮次不会自动扫描工作区媒体。正常完成时跳过 `dist` 等构建目录，历史自动收集的媒体默认折叠，仍可展开查看。详见 [媒体收集修复记录](docs/fixes/2026-11-20-interrupted-media.md)。
 
 ## 技能搜索与 Agent 问答
 

@@ -336,6 +336,7 @@ export const zhCN: Record<MessageKey, string> = {
   'turn.you': '你',
   'turn.codex': 'Codex',
   'turn.process': '执行过程 · {count} 项',
+  'turn.workspaceMedia': '工作区媒体 · {count} 项',
   'turn.processFailures': '{count} 项异常',
   'turn.thinking': '思考过程',
   'turn.working': '处理中…',
