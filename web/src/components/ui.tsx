@@ -43,6 +43,7 @@ export function Modal({
   children,
   footer,
   wide,
+  className,
   closeOnBackdropClick = true,
 }: {
   title: string;
@@ -50,6 +51,7 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  className?: string;
   closeOnBackdropClick?: boolean;
 }) {
   const { t } = useI18n();
@@ -64,7 +66,7 @@ export function Modal({
   return (
     <dialog
       ref={ref}
-      className={wide ? 'wide' : undefined}
+      className={[wide ? 'wide' : '', className].filter(Boolean).join(' ') || undefined}
       onCancel={(e) => {
         e.preventDefault();
         onClose();

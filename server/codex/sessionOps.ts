@@ -374,9 +374,12 @@ export class SessionOps {
     }
   }
 
-  async goal(session: SessionRow): Promise<ThreadGoal | null> {
+  async goal(session: SessionRow, requireFresh = false): Promise<ThreadGoal | null> {
     if (!session.thread_id) return null;
-    const res = await this.d.bridge.request<{ goal: unknown }>('thread/goal/get', { threadId: session.thread_id }).catch(() => ({ goal: null }));
+    const res = await this.d.bridge.request<{ goal: unknown }>('thread/goal/get', { threadId: session.thread_id }).catch(err => {
+      if (requireFresh) throw new ApiError(502, 'codex_error', (err as Error).message);
+      return { goal: null };
+    });
     return toGoal(res.goal);
   }
 
@@ -389,6 +392,19 @@ export class SessionOps {
         throw new ApiError(502, 'codex_error', (err as Error).message);
       });
     return toGoal(res.goal);
+  }
+
+  /** Change the goal details without changing its native lifecycle state. */
+  async editGoal(session: SessionRow, objective: string, tokenBudget: number | null, caps?: KeyCaps | null): Promise<ThreadGoal | null> {
+    this.requireThread(session);
+    const threadId = await this.d.turns.ensureThread(session, this.effective(session, caps), false);
+    const call = <T>(method: string, params: object) => this.d.bridge.request<T>(method, params).catch(err => {
+      throw new ApiError(502, 'codex_error', (err as Error).message);
+    });
+    const current = await call<{ goal: unknown }>('thread/goal/get', { threadId });
+    if (!current.goal) throw new ApiError(404, 'not_found', 'This session has no native Goal.');
+    const { goal } = await call<{ goal: unknown }>('thread/goal/set', { threadId, objective, tokenBudget });
+    return toGoal(goal);
   }
 
   async changeGoalStatus(session: SessionRow, status: 'active' | 'paused', caps?: KeyCaps | null): Promise<ThreadGoal | null> {

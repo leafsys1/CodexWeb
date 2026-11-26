@@ -267,6 +267,19 @@ export class SessionStore {
     return Boolean(this.db.get("SELECT 1 AS x FROM transcript WHERE session_id = ? AND turn_id = ? AND kind = 'turnEnd'", sessionId, turnId));
   }
 
+  subagentActivities(sessionId: string): Array<{ threadId: string; kind: string; at: number }> {
+    return this.db.all<{ threadId: string; kind: string; at: number }>(
+      `SELECT threadId, activityKind AS kind, at FROM (
+        SELECT json_extract(data, '$.item.agentThreadId') AS threadId,
+               json_extract(data, '$.item.kind') AS activityKind,
+               created_at AS at,
+               row_number() OVER (PARTITION BY json_extract(data, '$.item.agentThreadId') ORDER BY id DESC) AS latest
+        FROM transcript WHERE session_id = ? AND kind = 'subAgentActivity'
+      ) WHERE latest = 1 AND threadId IS NOT NULL AND activityKind IS NOT NULL`,
+      sessionId,
+    );
+  }
+
   /** Codex turn ids in this session's transcript, oldest first. */
   turnIds(sessionId: string): string[] {
     return this.db

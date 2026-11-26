@@ -219,6 +219,15 @@ async function runTurn(thread, turnHandle, text) {
   const user = { type: 'userMessage', id: uuid(), clientId: null, content: turn.input };
   itemStart(user); itemDone(user);
 
+  if (turn.sidechat) {
+    const evidence = turn.input.slice(1).filter(item => item.type === 'text').map(item => item.text).join(' ');
+    const message = { type: 'agentMessage', id: uuid(), text: 'Sidechat fork reply: ' + evidence, phase: 'final_answer' };
+    itemStart(message);
+    itemDone(message);
+    addUsage(thread, turnId, step(65, 10, 15, 0));
+    return finish('completed');
+  }
+
   if (turn.mode === 'plan') {
     const planText = '1. Read the code\n2. Make the change\n3. Run the tests';
     const plan = { type: 'plan', id: uuid(), text: '' };
@@ -497,7 +506,7 @@ const handlers = {
     const src = getThread(p.threadId);
     const cut = p.lastTurnId ? src.turns.findIndex((x) => x.id === p.lastTurnId) : src.turns.length - 1;
     if (p.lastTurnId && cut === -1) throw rpcError(-32600, 'turn not found');
-    const t = makeThread(src.cwd, { forkedFromId: src.id, model: src.model, preview: src.preview, turns: src.turns.slice(0, cut + 1), tokens: { ...src.tokens } });
+    const t = makeThread(src.cwd, { forkedFromId: src.id, model: p.model ?? src.model, preview: src.preview, turns: src.turns.slice(0, cut + 1), tokens: { ...src.tokens } });
     threads.set(t.id, t);
     loaded.add(t.id);
     return { thread: wire(t, !p.excludeTurns), model: t.model, modelProvider: 'openai', serviceTier: null, disabledPluginIds: [], cwd: t.cwd, instructionSources: [], approvalPolicy: p.approvalPolicy ?? 'on-request', approvalsReviewer: 'user', sandbox: { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false }, reasoningEffort: 'medium' };
@@ -520,6 +529,7 @@ const handlers = {
     if (!t.preview) t.preview = text.slice(0, 100);
     const handle = beginTurnDeferred(t, p.input ?? []);
     handle.turn.approvalPolicy = p.approvalPolicy;
+    handle.turn.sidechat = p.turnTrigger === 'sidechat';
     handle.turn.approvalsReviewer = p.approvalsReviewer ?? 'user';
     if (p.collaborationMode) t.mode = p.collaborationMode.mode;
     handle.turn.mode = t.mode ?? 'default';

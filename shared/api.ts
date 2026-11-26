@@ -417,6 +417,31 @@ export type ServerEvent =
   | { type: 'queue_updated'; queue: QueuedPrompt[]; paused: boolean }
   | { type: 'auto_review'; review: AutoReview };
 
+export type SubagentStatus = 'running' | 'completed' | 'interrupted' | 'failed' | 'idle' | 'unknown';
+
+export interface SubagentInfo {
+  id: string;
+  name: string;
+  status: SubagentStatus;
+  model: string | null;
+  effort: string | null;
+  updatedAt: number;
+  depth: number;
+  workspacePath: string;
+}
+
+export interface SubagentsResponse {
+  agents: SubagentInfo[];
+  count: number;
+  truncated: boolean;
+}
+
+export interface SubagentDetail {
+  agent: SubagentInfo;
+  entries: TranscriptEntry[];
+  hasMore: boolean;
+}
+
 export interface ThreadGoal {
   objective: string;
   status: string;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import type { EffectiveSettings, ModelInfo, QueuedPrompt, SavedPrompt, SessionInfo, SessionSettings, SkillInfo } from '../../../../shared/api.js';
 import { uploadFiles } from '../../api';
 import { Menu } from '../../components/Menu';
@@ -37,6 +37,7 @@ export function Composer({
   session,
   models,
   effective,
+  goalBar,
   running,
   disabledReason,
   attachments,
@@ -57,6 +58,7 @@ export function Composer({
   session: SessionInfo;
   models: ModelInfo[];
   effective: EffectiveSettings | null;
+  goalBar?: ReactNode;
   running: boolean;
   disabledReason: string | null;
   attachments: Attachment[];
@@ -316,6 +318,7 @@ export function Composer({
             {disabledReason}
           </div>
         ) : null}
+        {goalBar}
         <div
           className={`composer-card ${dragging ? 'dragging' : ''} ${planMode ? 'plan' : ''}`}
           onDragOver={(e) => {

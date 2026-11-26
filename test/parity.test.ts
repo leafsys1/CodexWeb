@@ -29,6 +29,37 @@ async function prompt(id: string, text: string, extra: Record<string, unknown> =
 const history = async (id: string) => (await c.get(`/api/sessions/${id}/history`)).json().entries as Array<{ kind: string; turnId: string; data: any }>;
 
 describe('Codex parity in the console', () => {
+  it('pauses a goal without stopping its running turn and edits with the existing status and budget', async () => {
+    const s = await session('Goal status bar');
+    const url = `/api/sessions/${s.id}`;
+    const create = await c.post(url + '/goal', { objective: 'Keep the next step ready', tokenBudget: 27_000 });
+    expect(create.json().goal.status).toBe('active');
+    const approval = waitForEvent(h, s.id, 'approval_requested');
+    const start = await c.post(url + '/turns', { text: 'please approve the current work' });
+    expect(start.statusCode).toBe(200);
+    const { event } = await approval;
+    if (event.type !== 'approval_requested') throw new Error('Approval not raised');
+    const turnId = start.json().turnId;
+
+    const pause = await c.post(url + '/command', { command: '/goal pause' });
+    expect(pause.json().goal).toMatchObject({ status: 'paused', tokenBudget: 27_000 });
+    expect(h.runtime.turns.snapshot(s.id)?.turnId).toBe(turnId);
+    const edit = await c.req('PATCH', url + '/goal', { body: { objective: 'Clarify the existing goal', tokenBudget: 27_000 } });
+    expect(edit.statusCode).toBe(200);
+    expect(edit.json().goal).toMatchObject({ status: 'paused', objective: 'Clarify the existing goal', tokenBudget: 27_000 });
+    expect(h.runtime.turns.snapshot(s.id)?.turnId).toBe(turnId);
+    const done = waitForEvent(h, s.id, 'turn_completed');
+    await c.post(`/api/approvals/${event.approval.id}`, { decision: 'accept' });
+    expect((await done).event).toMatchObject({ end: { status: 'completed' } });
+    expect((await c.get(url + '/goal')).json().goal.status).toBe('paused');
+    const resume = await c.post(url + '/command', { command: '/goal resume' });
+    expect(resume.json().goal).toMatchObject({ status: 'active', objective: 'Clarify the existing goal', tokenBudget: 27_000 });
+
+    expect((await c.req('DELETE', url + '/goal')).statusCode).toBe(200);
+    expect((await c.req('PATCH', url + '/goal', { body: { objective: 'No stale edit', tokenBudget: null } })).statusCode).toBe(404);
+    expect((await c.get(url + '/goal')).json().goal).toBeNull();
+  });
+
   it('changes per-session settings and reports effective values', async () => {
     const s = await session();
     const res = await c.req('PATCH', `/api/sessions/${s.id}/settings`, { body: { sandbox: 'read-only', approvalPolicy: 'never', networkAccess: true, model: 'gpt-fake-mini', effort: 'low' } });

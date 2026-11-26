@@ -15,6 +15,13 @@ import { entryTurnKey, groupProcessEntries, processFailureCount, reasoningText }
 import { messageStamp, storedMessageStamp, turnEndStamp, type MessageStamp } from './messageTimes';
 import type { LiveTurn } from './useSessionStream';
 
+const SUBAGENT_ACTIVITY = {
+  started: 'subagents.activity.started',
+  interacted: 'subagents.activity.interacted',
+  completed: 'subagents.activity.completed',
+  interrupted: 'subagents.activity.interrupted',
+} as const;
+
 export interface TurnActions {
   fork: (turnId: string) => void;
   rewind: (turnId: string) => void;
@@ -270,6 +277,16 @@ export const ItemView = memo(function ItemView({
           </div>
         </div>
       );
+    case 'subAgentActivity': {
+      const agent = typeof item.agentPath === 'string' ? item.agentPath.split('/').filter(Boolean).at(-1) : null;
+      const label = typeof item.kind === 'string' && item.kind in SUBAGENT_ACTIVITY
+        ? t(SUBAGENT_ACTIVITY[item.kind as keyof typeof SUBAGENT_ACTIVITY]) : t('subagents.title');
+      return <div className="item-card"><div className="item-head">
+        <Icon name="user" size={15} />
+        <span className="label">{label}</span>
+        {agent ? <span className="muted">{agent}</span> : null}
+      </div></div>;
+    }
     case 'commandExecution': {
       const output = String(item.aggregatedOutput ?? '');
       return (

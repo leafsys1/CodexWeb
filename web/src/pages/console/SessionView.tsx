@@ -12,7 +12,9 @@ import { Icon } from '../../icons';
 import { Composer, type Attachment, type PromptExtras, type ToolDialog } from './Composer';
 import { DeleteSessionDialog, RenameDialog } from './dialogs';
 import { FilesPanel } from './FilesPanel';
+import { GoalBar } from './GoalBar';
 import { Sidechat } from './Sidechat';
+import { SubagentsButton } from './SubagentsPanel';
 import { downloadText, transcriptMarkdown } from './exportMarkdown';
 import { CommandResultDialog, DiffDialog, FeedbackDialog, FolderDialog, GoalDialog, ReviewDialog, SettingsDialog, StatusDialog, TerminalsDialog, type ClientCommand } from './SessionTools';
 import { History, LiveTurnView, PendingQuestions, type ViewContext } from './Transcript';
@@ -65,12 +67,16 @@ export function SessionView({
     try { localStorage.setItem('codexweb.panel.files.open', String(open)); } catch { /* The current view still works. */ }
   }, []);
   const [endedTurnKeys, setEndedTurnKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [dialog, setDialog] = useState<ToolDialog | 'rename' | 'delete' | 'terminals' | 'feedback' | 'folder' | null>(null);
+  const [dialog, setDialog] = useState<ToolDialog | 'rename' | 'delete' | 'terminals' | 'feedback' | 'folder' | 'clearGoal' | null>(null);
   const [effective, setEffective] = useState<EffectiveSettings | null>(null);
   const [prompts, setPrompts] = useState<SavedPrompt[]>([]);
   const [rewinding, setRewinding] = useState<string | null>(null);
   const [commandResult, setCommandResult] = useState<CommandResult | null>(null);
   const [goal, setGoal] = useState<ThreadGoal | null>(null);
+  const [goalError, setGoalError] = useState<unknown>(null);
+  const [goalBusy, setGoalBusy] = useState(false);
+  const goalAction = useRef(false);
+  const goalRevision = useRef(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -100,21 +106,29 @@ export function SessionView({
       .catch(() => setPrompts([]));
   }, []);
 
-  const loadGoal = useCallback(() => {
+  const loadGoal = useCallback(async () => {
     if (!session.threadId) return;
-    get<{ goal: ThreadGoal | null }>(`/api/sessions/${session.id}/goal`)
-      .then((r) => setGoal(r.goal))
-      .catch(() => setGoal(null));
+    const revision = ++goalRevision.current;
+    try {
+      const result = await get<{ goal: ThreadGoal | null }>(`/api/sessions/${session.id}/goal`);
+      if (revision === goalRevision.current) setGoal(result.goal);
+    } catch {
+      // Keep the last confirmed state through a connection outage.
+    }
   }, [session.id, session.threadId]);
-  useEffect(loadGoal, [loadGoal]);
+  useEffect(() => { void loadGoal(); }, [loadGoal, stream.connected]);
   useEffect(() => {
-    if (stream.goal !== undefined) setGoal(stream.goal);
+    if (stream.goal !== undefined) {
+      ++goalRevision.current;
+      setGoal(stream.goal);
+    }
   }, [stream.goal]);
 
+  const goalVisible = goal !== null;
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && atBottom.current && !searchTarget) el.scrollTop = el.scrollHeight;
-  }, [stream.entries, stream.live, stream.approvals, stream.questions, searchTarget]);
+  }, [stream.entries, stream.live, stream.approvals, stream.questions, searchTarget, goalVisible]);
 
   useLayoutEffect(() => {
     if (!searchTarget) { locatedSearch.current = ''; locatedSearchNode.current = null; return; }
@@ -312,6 +326,24 @@ export function SessionView({
     onSessionUpdated(res.session);
   };
 
+  const toggleGoal = async (resume: boolean) => {
+    if (disabledReason || goalAction.current) return;
+    goalAction.current = true;
+    setGoalBusy(true);
+    setGoalError(null);
+    ++goalRevision.current;
+    try {
+      await post(`/api/sessions/${session.id}/command`, { command: resume ? '/goal resume' : '/goal pause' });
+      await loadGoal();
+    } catch (error) {
+      setGoalError(error);
+      await loadGoal();
+    } finally {
+      goalAction.current = false;
+      setGoalBusy(false);
+    }
+  };
+
   const attach = (e: FileEntry) => {
     setAttachments((prev) => (prev.some((a) => a.path === e.path) ? prev : [...prev, { path: e.path, name: e.name, size: e.size ?? 0 }]));
   };
@@ -328,7 +360,7 @@ export function SessionView({
     },
     { label: t('session.diff'), icon: 'edit', onSelect: () => setDialog('diff') },
     { label: t('session.status'), icon: 'info', onSelect: () => setDialog('status') },
-    { label: t('session.goal'), icon: 'target', onSelect: () => setDialog('goal'), disabled: !hasThread },
+    { label: t('session.goal'), icon: 'target', onSelect: () => { setGoalError(null); setDialog('goal'); }, disabled: !hasThread || !!disabledReason || goalBusy },
     { label: t('session.sidechat'), icon: 'message', onSelect: () => setSidechatOpen(true),
       disabled: !hasThread || key?.access !== 'full' || keyCapped(key) },
     { label: t('session.terminals'), icon: 'terminal', onSelect: () => setDialog('terminals'), disabled: !hasThread },
@@ -385,16 +417,11 @@ export function SessionView({
               ) : null}
             </div>
           </div>
-          {goal ? (
-            <button type="button" className="btn ghost small goal-pill hide-mobile" onClick={() => setDialog('goal')} title={goal.objective}>
-              <Icon name="target" size={15} />
-              <span>{goal.objective}</span>
-            </button>
-          ) : null}
           <button type="button" className="btn ghost small" onClick={() => setDialog('settings')} title={t('session.settings')} aria-label={t('session.settings')}>
             <Icon name="sliders" size={16} />
           </button>
           <Menu label={t('session.actions')} items={menu} />
+          <SubagentsButton session={session} workspaceRoot={workspaceRoot} running={running} />
           <button
             type="button"
             className="btn small"
@@ -487,6 +514,13 @@ export function SessionView({
           session={session}
           models={models}
           effective={effective}
+          goalBar={goal || goalError ? <>
+            {goal ? <GoalBar goal={goal} editable={!viewOnly} busy={goalBusy || !!disabledReason}
+              onToggle={resume => void toggleGoal(resume)}
+              onEdit={() => { setGoalError(null); setDialog('goal'); }}
+              onClear={() => { setGoalError(null); setDialog('clearGoal'); }} /> : null}
+            <ErrorAlert error={goalError} />
+          </> : null}
           running={running}
           disabledReason={disabledReason}
           attachments={attachments}
@@ -511,7 +545,9 @@ export function SessionView({
           }}
         />
       </div>
-      <Sidechat sessionId={session.id} open={sidechatOpen} onClose={() => setSidechatOpen(false)} />
+      <Sidechat sessionId={session.id} workspacePath={session.workspacePath} models={models}
+        parentModel={session.settings.model ?? effective?.model ?? null} parentRunning={running}
+        open={sidechatOpen} onClose={() => setSidechatOpen(false)} />
       {filesOpen && !sidechatOpen && session.workspacePath !== null ? (
         <FilesPanel startPath={session.workspacePath} sessionId={session.id} onAttach={attach} onClose={() => setFilesVisible(false)} />
       ) : null}
@@ -536,6 +572,19 @@ export function SessionView({
           onClose={() => {
             setDialog(null);
             loadGoal();
+          }}
+        />
+      ) : null}
+      {dialog === 'clearGoal' ? (
+        <ConfirmDialog
+          title={t('goal.clear')}
+          message={t('goal.clearConfirm')}
+          confirmLabel={t('goal.clear')}
+          danger
+          onClose={() => setDialog(null)}
+          onConfirm={async () => {
+            await del(`/api/sessions/${session.id}/goal`);
+            await loadGoal();
           }}
         />
       ) : null}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { BackgroundTerminal, CommandResult, EffectiveSettings, ModelInfo, ReviewTarget, SessionInfo, SessionSettings, SessionStatus, SkillInfo, ThreadGoal } from '../../../../shared/api.js';
 import { del, get, patch, post, qs } from '../../api';
 import { keyCapped, sandboxAllowed, useSignedInKey } from '../../auth';
@@ -508,26 +508,39 @@ export function GoalDialog({ sessionId, onClose }: { sessionId: string; onClose:
   const [objective, setObjective] = useState('');
   const [budget, setBudget] = useState('');
   const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const updating = useRef(false);
   useEffect(() => {
     get<{ goal: ThreadGoal | null }>(`/api/sessions/${sessionId}/goal`)
       .then((r) => {
         setGoal(r.goal);
         setObjective(r.goal?.objective ?? '');
+        setBudget(r.goal?.tokenBudget?.toString() ?? '');
       })
       .catch(setError);
   }, [sessionId]);
-  const save = async (e: FormEvent) => {
-    e.preventDefault();
+  const mutate = async (work: () => Promise<unknown>) => {
+    if (updating.current || goal === undefined) return;
+    updating.current = true;
+    setBusy(true);
+    setError(null);
     try {
-      const r = await post<{ goal: ThreadGoal | null }>(`/api/sessions/${sessionId}/goal`, { objective: objective.trim(), tokenBudget: budget ? Number(budget) : null });
-      setGoal(r.goal);
+      await work();
       onClose();
     } catch (err) {
       setError(err);
+    } finally {
+      updating.current = false;
+      setBusy(false);
     }
   };
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    const method = goal ? patch : post;
+    void mutate(() => method(`/api/sessions/${sessionId}/goal`, { objective: objective.trim(), tokenBudget: budget ? Number(budget) : null }));
+  };
   return (
-    <Modal title={t('goal.title')} onClose={onClose} closeOnBackdropClick={false}>
+    <Modal title={t('goal.title')} onClose={() => { if (!updating.current) onClose(); }} closeOnBackdropClick={false}>
       <p className="muted" style={{ marginTop: 0 }}>
         {t('goal.body')}
       </p>
@@ -552,24 +565,18 @@ export function GoalDialog({ sessionId, onClose }: { sessionId: string; onClose:
             <button
               type="button"
               className="btn danger"
-              onClick={async () => {
-                try {
-                  await del(`/api/sessions/${sessionId}/goal`);
-                  onClose();
-                } catch (err) {
-                  setError(err);
-                }
-              }}
+              disabled={busy}
+              onClick={() => void mutate(() => del(`/api/sessions/${sessionId}/goal`))}
             >
               {t('goal.clear')}
             </button>
           ) : null}
           <span className="spacer" />
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="submit" className="btn primary" disabled={!objective.trim()}>
-            {t('goal.set')}
+          <button type="submit" className="btn primary" disabled={busy || goal === undefined || !objective.trim()}>
+            {t(goal ? 'goal.save' : 'goal.set')}
           </button>
         </div>
       </form>

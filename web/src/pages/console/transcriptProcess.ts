@@ -1,7 +1,7 @@
 import type { TranscriptEntry } from '../../../../shared/api.js';
 
 const PROCESS_TYPES = new Set(['reasoning', 'plan', 'commandExecution', 'fileChange', 'webSearch', 'mcpToolCall',
-  'dynamicToolCall', 'collabAgentToolCall', 'imageView', 'contextCompaction']);
+  'dynamicToolCall', 'collabAgentToolCall', 'subAgentActivity', 'imageView', 'contextCompaction']);
 
 export function entryTurnKey(entry: TranscriptEntry): string {
   return entry.turnId ? `t:${entry.turnId}` : entry.requestId ? `r:${entry.requestId}` : `e:${entry.id}`;

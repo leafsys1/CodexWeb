@@ -962,7 +962,8 @@ textarea:focus {
   flex-direction: column;
   gap: 8px;
 }
-.composer textarea {
+.composer textarea,
+.sidechat-card textarea {
   width: 100%;
   min-height: 52px;
   max-height: 40vh;
@@ -1736,13 +1737,38 @@ fieldset.field legend,
   padding: 0;
   margin-bottom: 4px;
 }
-.goal-pill {
-  max-width: 220px;
+.goal-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 8px 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--muted);
 }
-.goal-pill span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.goal-bar > svg, .goal-bar-state, .goal-bar-time, .goal-bar-actions { flex-shrink: 0; }
+.goal-bar-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+.goal-bar-state strong { color: var(--ink); white-space: nowrap; }
+.goal-bar-objective { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-bar-time { white-space: nowrap; }
+.goal-bar-actions { display: flex; }
+.goal-bar-actions .btn { color: var(--muted); }
+.goal-bar-actions .btn:hover { color: var(--ink); }
+@media (max-width: 640px) {
+  .goal-bar { gap: 4px; padding-left: 7px; padding-right: 4px; }
+  .goal-bar-info { flex-wrap: wrap; gap: 2px 5px; }
+  .goal-bar-state { flex-basis: 100%; }
+  .goal-bar-objective { flex: 1 1 60px; min-width: 0; }
+  .goal-bar-time { font-size: 12px; }
 }
 .settings-summary {
   font-size: 12px;
@@ -2608,7 +2634,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
   background: var(--surface);
 }
 .sidechat[hidden] { display: none; }
-.sidechat .panel-head strong { flex: 1; }
+.sidechat .panel-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidechat-messages {
   flex: 1;
   overflow: auto;
@@ -2627,13 +2653,27 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 }
 .sidechat-waiting { display: flex; align-items: center; gap: 8px; }
 .sidechat-composer {
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-  border-top: 1px solid var(--border);
+  flex: none;
+  padding: 8px 12px max(12px, env(safe-area-inset-bottom));
 }
-.sidechat-composer textarea { width: 100%; min-width: 0; }
-.sidechat-composer button { justify-self: end; }
+.sidechat-card textarea { display: block; min-width: 0; max-height: min(160px, 30dvh); }
+.sidechat-card textarea:focus { box-shadow: none; }
+.sidechat-parent-state { min-width: 0; }
+.sidechat-parent-state .working { gap: 5px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.sidechat-parent-state .spinner { width: 12px; height: 12px; flex: none; }
+.sidechat-card > .working { padding: 0 12px 8px; }
+.sidechat-question small { display: block; }
+.sidechat-attachments { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; padding: 9px 12px 0; }
+.sidechat-attachments > small { flex-basis: 100%; }
+.sidechat-attachments .chip { max-width: 100%; }
+.sidechat-controls { position: relative; flex-wrap: nowrap; gap: 6px; }
+.sidechat-controls > .btn, .sidechat-controls .send-btn { flex: none; }
+.sidechat-model { position: static; flex: 1; min-width: 0; }
+.sidechat-model > .chip-btn { max-width: 100%; }
+.sidechat-model .picker-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidechat-model > .chip-btn > svg { flex: none; }
+.sidechat-model .popover-panel.left { left: 8px; right: 8px; width: auto; min-width: 0; }
+.sidechat-model .picker-models { max-height: min(280px, 45dvh); }
 @media (max-width: 1100px) {
   .sidechat {
     position: fixed;

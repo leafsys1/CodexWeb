@@ -49,6 +49,9 @@ export interface Thread {
   cwd: string;
   cliVersion: string;
   source: unknown;
+  parentThreadId?: string | null;
+  agentNickname?: string | null;
+  agentRole?: string | null;
   name: string | null;
   status: { type: string };
   turns: Turn[];
