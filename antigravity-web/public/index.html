@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Antigravity · CodexWeb</title>
+  <link rel="icon" href="./logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./app.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <button class="icon-button mobile-only" type="button" id="sidebar-toggle" aria-label="打开会话列表">☰</button>
+    <a class="back" href="/" target="_top" title="返回 CodexWeb">← <span>CodexWeb</span></a>
+    <span class="separator"></span>
+    <a class="brand" href="./">
+      <img src="./logo.svg" width="21" height="21" alt="">
+      <span>Antigravity</span>
+    </a>
+    <span class="version" id="version"></span>
+    <div class="top-actions">
+      <span class="connection" id="connection"><i></i><span>正在连接</span></span>
+      <button class="icon-button" id="theme" type="button" title="切换主题" aria-label="切换主题">◐</button>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-start">
+        <button id="new-chat" class="primary grow" type="button" disabled>＋ 新建对话</button>
+        <div class="section-label">工作区</div>
+        <button id="workspace-open" class="workspace" type="button">
+          <span class="folder-icon">▱</span>
+          <span class="workspace-text"><strong id="workspace-title">选择工作区</strong><small id="workspace-path">正在读取</small></span>
+          <span>⌄</span>
+        </button>
+      </div>
+      <div class="section-head">
+        <span class="section-label">历史会话</span>
+        <button class="text-button" id="refresh-history" type="button" title="刷新历史会话">刷新</button>
+      </div>
+      <div id="session-list" class="session-list" aria-label="历史会话">
+        <p class="hint padded">登录 Google 后显示对话。</p>
+      </div>
+      <div class="sidebar-end"><span>Google Antigravity CLI</span><span>ACP</span></div>
+    </aside>
+    <main class="main">
+      <div class="session-header">
+        <div><strong id="session-title">Antigravity</strong><p id="session-path" class="hint">独立工作区与对话</p></div>
+        <button id="account" type="button" class="secondary">Google 登录</button>
+      </div>
+      <div class="error-banner hidden" id="page-error" role="alert"></div>
+      <section class="login-card hidden" id="login-card">
+        <img src="./logo.svg" class="login-logo" width="48" height="48" alt="">
+        <h1>连接 Google 账号</h1>
+        <p>使用 Antigravity 的官方 Google 授权，在浏览器中完成登录后即可使用账号提供的模型。</p>
+        <div class="login-actions">
+          <button class="primary" id="login-start" type="button">使用 Google 登录</button>
+          <button class="secondary hidden" id="login-cancel" type="button">取消</button>
+        </div>
+        <p id="login-status" class="hint" role="status"></p>
+        <form id="login-form" class="hidden">
+          <a id="google-auth-link" class="google-link" href="#" target="_blank" rel="noopener noreferrer">打开 Google 官方授权页面 ↗</a>
+          <label for="login-code">授权码或 Google 完成授权后显示的完整页面地址</label>
+          <input type="password" id="login-code" autocomplete="off" spellcheck="false" required maxlength="8192" placeholder="粘贴授权码">
+          <button class="primary" type="submit">完成登录</button>
+        </form>
+      </section>
+      <section class="welcome hidden" id="welcome">
+        <img src="./logo.svg" width="54" height="54" alt="">
+        <h1>开始新的工作</h1>
+        <p>选择工作区，创建对话，使用 Antigravity 协助编写、分析和修改代码。</p>
+        <button class="primary" type="button" id="welcome-new">＋ 新建对话</button>
+      </section>
+      <div class="conversation hidden" id="conversation">
+        <div id="messages" class="messages" role="log" aria-live="polite"></div>
+        <section class="permissions hidden" id="permissions" aria-label="工具授权"></section>
+        <div class="composer-area">
+          <form class="composer" id="composer">
+            <textarea id="prompt" rows="3" placeholder="给 Antigravity 发送消息…" aria-label="消息"></textarea>
+            <div class="composer-footer">
+              <div class="config-options" id="config-options"></div>
+              <div class="composer-actions">
+                <button id="stop" class="secondary hidden" type="button">停止</button>
+                <button id="send" type="submit" class="primary send">发送 ↑</button>
+              </div>
+            </div>
+          </form>
+          <div class="composer-caption"><span id="turn-status"></span><span>Enter 发送 · Shift + Enter 换行</span></div>
+        </div>
+      </div>
+    </main>
+  </div>
+  <dialog id="workspace-dialog">
+    <div class="dialog-header">
+      <div><strong>选择工作区</strong><p class="hint">当前主机允许的工作区目录</p></div>
+      <button id="workspace-close" class="icon-button" type="button" aria-label="关闭">×</button>
+    </div>
+    <form class="directory-form" id="directory-form">
+      <input id="directory-path" aria-label="目录路径" autocomplete="off" spellcheck="false">
+      <button class="secondary" type="submit">打开</button>
+    </form>
+    <div id="directory-list" class="directory-list"></div>
+    <div class="dialog-footer">
+      <button class="secondary" id="workspace-parent" type="button">上一级</button>
+      <button class="primary" id="workspace-select" type="button">选择此目录</button>
+    </div>
+  </dialog>
+  <div id="sidebar-shade" class="shade hidden"></div>
+</body>
+</html>

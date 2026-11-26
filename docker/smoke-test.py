@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Fresh-container acceptance test. Uses only generated test credentials and official login starts."""
+import argparse
+import http.cookiejar
+import json
+import os
+import re
+import secrets
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from urllib import error, request
+from urllib.parse import urlsplit
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--image', default='leafsys1/codexweb:latest')
+parser.add_argument('--port', type=int, default=18787)
+parser.add_argument('--proxy-env-file', type=Path)
+args = parser.parse_args()
+origin = f'http://127.0.0.1:{args.port}'
+name = 'codexweb-smoke-' + secrets.token_hex(4)
+opener = request.build_opener(request.ProxyHandler({}), request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+def docker(*argv, timeout=60):
+    return subprocess.check_output(['docker', *argv], text=True, stderr=subprocess.STDOUT, timeout=timeout)
+
+def call(path, body=None, timeout=35):
+    headers = {'Origin': origin, 'x-codex-console': '1', 'x-codexweb-agy': '1'}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers['Content-Type'] = 'application/json'
+    try:
+        with opener.open(request.Request(origin + path, headers=headers, data=data), timeout=timeout) as response:
+            raw = response.read()
+            if response.headers.get('Content-Type', '').startswith('application/json'):
+                return response.status, json.loads(raw)
+            return response.status, raw
+    except error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read())
+        except (ValueError, OSError):
+            return e.code, None
+
+def expect(path, body=None, status=200):
+    got, value = call(path, body)
+    if got != status:
+        code = value.get('error', {}).get('code') if isinstance(value, dict) and isinstance(value.get('error'), dict) else None
+        raise RuntimeError(f'{path}: expected HTTP {status}, received {got}; error code {code}')
+    return value
+
+def wait_until(label, action, seconds=180):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            value = action()
+            if value:
+                return value
+        except (OSError, error.URLError, RuntimeError, subprocess.SubprocessError):
+            pass
+        if docker('inspect', '--format', '{{.State.Running}}', name).strip() != 'true':
+            raise RuntimeError('Test container stopped before readiness: ' + label)
+        time.sleep(2)
+    raise RuntimeError(f'Timed out waiting for {label}')
+
+def ready(path, state):
+    status, value = call(path)
+    return status == 200 and isinstance(value, dict) and value.get('state') == state
+
+def setup_token():
+    logs = docker('logs', name)
+    match = re.search(r'/setup#token=([A-Za-z0-9_-]+)', logs)
+    return match.group(1) if match else None
+
+with tempfile.TemporaryDirectory(prefix='codexweb-fresh-image-') as directory:
+    root = Path(directory)
+    state = root / 'state'
+    workspace = root / 'workspace'
+    state.mkdir()
+    workspace.mkdir()
+    (workspace / 'mounted.txt').write_text('fresh-container-workspace\n')
+    password = secrets.token_urlsafe(30)
+    uid, gid = os.getuid() or 1000, os.getgid() or 1000
+    argv = ['run', '-d', '--name', name,
+            '--add-host', 'host.docker.internal:host-gateway',
+            '-p', f'127.0.0.1:{args.port}:8787',
+            '-v', f'{workspace}:/workspace', '-v', f'{state}:/state',
+            '-e', f'PUID={uid}', '-e', f'PGID={gid}',
+            '-e', f'CC_PUBLIC_ORIGIN={origin}']
+    if args.proxy_env_file:
+        argv += ['--env-file', str(args.proxy_env_file)]
+    argv.append(args.image)
+    try:
+        docker(*argv, timeout=60)
+        wait_until('CodexWeb HTTP health', lambda: expect('/api/health').get('ok'))
+        assert expect('/api/setup/state')['needed'] is True
+        for path in ('/integrations/agy/', '/integrations/dsh/'):
+            assert call(path)[0] in (401, 503), 'Uninitialized container exposed a protected integration'
+        token = wait_until('one-time setup link', setup_token)
+        auth = expect('/api/setup/finish', {'token': token, 'password': password, 'keyLabel': 'Fresh container test'})
+        assert auth['auth']['admin']
+        anonymous = request.build_opener(request.ProxyHandler({}))
+        for path in ('/integrations/agy/', '/integrations/dsh/'):
+            try:
+                anonymous.open(origin + path, timeout=5)
+                raise RuntimeError('Unauthenticated integration unexpectedly exposed')
+            except error.HTTPError as exc:
+                assert exc.code == 401
+        print('Fresh owner setup and integration access guards passed', flush=True)
+        wait_until('Codex bridge ready', lambda: ready('/api/codex/status', 'ready'))
+        account = expect('/api/admin/codex/account')
+        assert account['signedIn'] is False
+        code = expect('/api/admin/codex/login', {'mode': 'deviceCode'})
+        assert code['loginId'] and code['userCode'] and urlsplit(code['url']).scheme == 'https'
+        assert urlsplit(code['url']).hostname in ('auth.openai.com','login.openai.com','openai.com','chatgpt.com')
+        expect('/api/admin/codex/login/cancel', {'loginId': code['loginId']})
+        print('Fresh Codex 0.171.0 official device-code start/cancel passed', flush=True)
+        wait_until('DSH native web sign-in', lambda: ready('/api/integrations/dsh/status', 'ready'))
+        assert expect('/integrations/dsh/')
+        print('DSH native WebUI authentication exchange passed', flush=True)
+        print(docker('exec', '--user', 'node', name, 'python3', '/opt/codexweb/docker/check-dsh-native.py', timeout=125).strip(), flush=True)
+        wait_until('official AGY bootstrap and gateway', lambda: ready('/api/integrations/agy/status', 'ready'), seconds=300)
+        agy_page = expect('/integrations/agy/')
+        assert b'Antigravity' in agy_page and b'./app.js' in agy_page
+        for asset in ('app.js','app.css','logo.svg'):
+            assert expect('/integrations/agy/'+asset), 'AGY static asset unavailable'
+        print('AGY WebUI HTML and all static resources loaded through the authenticated gateway', flush=True)
+        status = expect('/integrations/agy/api/status')
+        assert status['authenticated'] is False and status['version']
+        try:
+            expect('/integrations/agy/api/login/start', {})
+            def oauth():
+                check = expect('/integrations/agy/api/login')
+                if check['state'] == 'awaiting_code':
+                    return check
+                return None
+            check = wait_until('Google official OAuth URL', oauth, seconds=45)
+            assert urlsplit(check['authorizationUrl']).scheme == 'https'
+            assert urlsplit(check['authorizationUrl']).hostname == 'accounts.google.com'
+        finally:
+            expect('/integrations/agy/api/login/cancel', {})
+        print(f"Fresh AGY {status['version']} official Web login start/cancel passed", flush=True)
+        assert docker('exec', '--user', 'node', name, 'cat', '/workspace/mounted.txt').strip() == 'fresh-container-workspace'
+        docker('exec', '--user', 'node', name, 'sh', '-c', 'printf container-write > /workspace/created-in-container.txt')
+        assert (workspace / 'created-in-container.txt').read_text() == 'container-write'
+        print('Host workspace read/write passed under non-root container user', flush=True)
+        fixture_secret = secrets.token_urlsafe(24)
+        subprocess.run(['docker','exec','-i','--user','node',name,'secret-tool','store','--label=CodexWeb container smoke fixture','codexweb-fixture','smoke'],
+                       input=fixture_secret,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=25)
+        assert docker('exec','--user','node',name,'secret-tool','lookup','codexweb-fixture','smoke').strip() == fixture_secret
+        print('Native Secret Service keyring accepted a synthetic local credential', flush=True)
+        docker('stop', '-t', '15', name, timeout=40)
+        docker('rm', name)
+        docker(*argv, timeout=60)
+        wait_until('CodexWeb recreation', lambda: expect('/api/health').get('ok'))
+        assert expect('/api/setup/state')['needed'] is False
+        wait_until('DSH after restart', lambda: ready('/api/integrations/dsh/status', 'ready'))
+        wait_until('AGY after restart', lambda: ready('/api/integrations/agy/status', 'ready'))
+        assert expect('/integrations/agy/api/status')['version'] == status['version']
+        assert docker('exec','--user','node',name,'secret-tool','lookup','codexweb-fixture','smoke').strip() == fixture_secret
+        docker('exec','--user','node',name,'secret-tool','clear','codexweb-fixture','smoke')
+        print('Persistent runtime state, keyring and both integrations after container recreation passed', flush=True)
+        print('All fresh-container acceptance checks passed. Real account inference requires user authorization.', flush=True)
+    except Exception:
+        try:
+            lines = docker('logs', name).splitlines()
+            for line in lines[-80:]:
+                if '[supervisor]' in line or '[AGY]' in line:
+                    # These are application-owned generic diagnostics; strip any URL userinfo defensively.
+                    print(re.sub(r'(https?://)[^/\s@]+@', r'\1[redacted]@', line), flush=True)
+        except Exception:
+            pass
+        raise
+    finally:
+        # Only the uniquely named test container and its private temporary directories.
+        subprocess.run(['docker','rm','-f',name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=40)

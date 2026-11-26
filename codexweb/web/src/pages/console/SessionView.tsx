@@ -1,0 +1,632 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CommandResult, ConsoleProject, EffectiveSettings, FileEntry, ModelInfo, SavedPrompt, SessionInfo, SessionSettings, TurnKind } from '../../../../shared/api.js';
+import { del, get, patch, post } from '../../api';
+import { navigate } from '../../router';
+import { useCodexStatus } from '../../codexStatus';
+import { TESTED_CODEX_VERSION, codexVersionMismatch } from '../../../../shared/codex.js';
+import { Menu, type MenuItem } from '../../components/Menu';
+import { ConfirmDialog, ErrorAlert, Spinner } from '../../components/ui';
+import { textMatches } from '../../components/HighlightedText';
+import { keyCapped, useSignedInKey } from '../../auth';
+import { useI18n } from '../../i18n';
+import { Icon } from '../../icons';
+import { Composer, type Attachment, type PromptExtras, type ToolDialog } from './Composer';
+import { DeleteSessionDialog, RenameDialog } from './dialogs';
+import { FilesPanel } from './FilesPanel';
+import { downloadText, transcriptMarkdown } from './exportMarkdown';
+import { CommandResultDialog, DiffDialog, FeedbackDialog, FolderDialog, GoalDialog, ReviewDialog, SettingsDialog, StatusDialog, TerminalsDialog, type ClientCommand } from './SessionTools';
+import { History, LiveTurnView, PendingQuestions, useHistoryWithoutLiveItems, type ViewContext } from './Transcript';
+import { useSessionStream } from './useSessionStream';
+import { GoalBar } from './GoalBar';
+import { ConversationOutline } from './ConversationOutline';
+import { AsyncQuestionsProvider } from './Questions';
+import { asyncQuestions } from './asyncQuestions';
+import { AskInSideChat } from './AskInSideChat';
+import { SideChatPanel, type SideChatRequest } from './SideChatPanel';
+import { SubagentsButton } from './SubagentsPanel';
+
+type Started = { requestId: string; turnId: string | null };
+
+export function SessionView({
+  session,
+  project,
+  searchTarget,
+  sideChatTarget,
+  onOutlineJump,
+  workspaceRoot,
+  models,
+  onSessionUpdated,
+  onSessionCreated,
+  onDeleted,
+  onToggleSidebar,
+  sidebarExpanded,
+  onImport,
+}: {
+  session: SessionInfo;
+  project?: ConsoleProject;
+  searchTarget?: { entryId: number; query: string; revision?: number; outline?: boolean };
+  sideChatTarget: string | null;
+  onOutlineJump: (entryId: number) => void;
+  workspaceRoot: string | null;
+  models: ModelInfo[];
+  onSessionUpdated: (s: SessionInfo) => void;
+  onSessionCreated: (s: SessionInfo) => void;
+  onDeleted: () => void;
+  onToggleSidebar: () => void;
+  sidebarExpanded: boolean;
+  onImport: () => void;
+}) {
+  const { t } = useI18n();
+  const { status } = useCodexStatus();
+  const stream = useSessionStream(session.id, onSessionUpdated, searchTarget?.entryId);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [sideRequest, setSideRequest] = useState<SideChatRequest | null>(null);
+  const sideRequestId = useRef(0);
+  const openSideChat = useCallback((prompt?: string, quote?: string) => {
+    setSideRequest({ id: ++sideRequestId.current, prompt, quote });
+  }, []);
+  const closeSideChat = useCallback(() => setSideRequest(null), []);
+  useEffect(() => {
+    if (!sideChatTarget || session.sideChatParentId) return;
+    setSideRequest({ id: ++sideRequestId.current, sessionId: sideChatTarget });
+    const params = new URLSearchParams(location.search);
+    params.delete('side');
+    const query = params.toString();
+    navigate(`/s/${session.id}${query ? '?' + query : ''}`, true);
+  }, [session.id, session.sideChatParentId, sideChatTarget]);
+  const [filesOpen, setFilesOpen] = useState(() => {
+    try {
+      const saved = localStorage.getItem('codexweb.panel.files.open');
+      if (saved === 'true' || saved === 'false') return saved === 'true';
+    } catch { /* Use the responsive default when storage is unavailable. */ }
+    return window.innerWidth > 1100 && session.workspacePath !== null;
+  });
+  const setFilesVisible = useCallback((open: boolean) => {
+    setFilesOpen(open);
+    try { localStorage.setItem('codexweb.panel.files.open', String(open)); } catch { /* The current view still works. */ }
+  }, []);
+  const [endedTurnKeys, setEndedTurnKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [dialog, setDialog] = useState<ToolDialog | 'rename' | 'delete' | 'deleteGoal' | 'terminals' | 'feedback' | 'folder' | null>(null);
+  const [effective, setEffective] = useState<EffectiveSettings | null>(null);
+  const [prompts, setPrompts] = useState<SavedPrompt[]>([]);
+  const [rewinding, setRewinding] = useState<string | null>(null);
+  const [commandResult, setCommandResult] = useState<CommandResult | null>(null);
+  const [goalBusy, setGoalBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<unknown>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(!searchTarget);
+  const locatedSearch = useRef('');
+  const locatedSearchNode = useRef<HTMLElement | null>(null);
+  const [liveJumpTarget, setLiveJumpTarget] = useState<string | null>(null);
+  const locatedLiveNode = useRef<HTMLElement | null>(null);
+  const { optimistic, reload, addSteer, goal, refreshGoal, supportsGoalUpdate } = stream;
+
+  useEffect(() => {
+    setAttachments([]);
+    setNotice(null);
+    setActionError(null);
+    atBottom.current = !searchTarget;
+  }, [session.id]);
+
+  const settingsKey = JSON.stringify(session.settings);
+  useEffect(() => {
+    get<{ effective: EffectiveSettings }>(`/api/sessions/${session.id}`)
+      .then((r) => setEffective(r.effective))
+      .catch(() => undefined);
+  }, [session.id, settingsKey]);
+  useEffect(() => {
+    get<{ prompts: SavedPrompt[] }>('/api/codex/prompts')
+      .then((r) => setPrompts(r.prompts))
+      .catch(() => setPrompts([]));
+  }, []);
+
+  useEffect(() => {
+    // A reconnect can miss a goal change made while this page was offline.
+    if (session.threadId) void refreshGoal().catch(() => undefined);
+  }, [session.threadId, stream.connected, refreshGoal]);
+
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && atBottom.current && !searchTarget) el.scrollTop = el.scrollHeight;
+  }, [stream.entries, stream.live, stream.approvals, stream.questions, searchTarget]);
+
+  useLayoutEffect(() => {
+    if (!searchTarget) { locatedSearch.current = ''; locatedSearchNode.current = null; return; }
+    const root = scroller.current;
+    const target = root?.querySelector<HTMLElement>(`[data-entry-id="${searchTarget.entryId}"]`);
+    if (!root || !target || !stream.loaded) return;
+    atBottom.current = false;
+    const ranges: Range[] = [];
+    const needle = searchTarget.query;
+    if (needle) {
+      const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
+      while ((node = walker.nextNode()) && ranges.length < 400) {
+        if (node.parentElement?.closest('button')) continue;
+        for (const match of textMatches(node.textContent ?? '', needle, 400 - ranges.length)) {
+          const range = document.createRange();
+          range.setStart(node, match.start);
+          range.setEnd(node, match.end);
+          ranges.push(range);
+        }
+      }
+    }
+    if (typeof Highlight !== 'undefined' && CSS.highlights) CSS.highlights.set('session-search', new Highlight(...ranges));
+    const key = `${searchTarget.entryId}:${searchTarget.query}:${searchTarget.revision ?? 0}`;
+    if (locatedSearch.current !== key || locatedSearchNode.current !== target) {
+      const rect = ranges[0]?.getBoundingClientRect() ?? target.getBoundingClientRect();
+      root.scrollTop += rect.top - root.getBoundingClientRect().top - root.clientHeight / 2;
+      target.focus({ preventScroll: true });
+      locatedSearch.current = key;
+      locatedSearchNode.current = target;
+    }
+    return () => { if (CSS.highlights) CSS.highlights.delete('session-search'); };
+  }, [searchTarget, stream.entries, stream.loaded]);
+
+  useLayoutEffect(() => {
+    if (searchTarget || !liveJumpTarget || !stream.loaded) return;
+    const root = scroller.current;
+    const target = root?.querySelector<HTMLElement>('[data-live-turn]');
+    if (!root || !target || target.dataset.liveTurn !== liveJumpTarget || locatedLiveNode.current === target) return;
+    atBottom.current = false;
+    root.scrollTop += target.getBoundingClientRect().top - root.getBoundingClientRect().top - 16;
+    target.focus({ preventScroll: true });
+    locatedLiveNode.current = target;
+  }, [searchTarget, liveJumpTarget, stream.loaded, stream.entries, stream.live]);
+
+  const running = stream.live !== null || session.running;
+  // A capped key may look at other keys' sessions but only work in its own.
+  const key = useSignedInKey();
+  const viewOnly = keyCapped(key) && session.apiKey?.id !== key?.id;
+  const canOpenSideChat = !viewOnly && !session.sideChatParentId && stream.live?.kind !== 'review';
+  useEffect(() => {
+    if (!canOpenSideChat) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'KeyS' || !event.altKey || !(event.ctrlKey || event.metaKey) || event.shiftKey ||
+          event.isComposing || document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      if (!event.repeat) openSideChat();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canOpenSideChat, openSideChat]);
+  const disabledReason = viewOnly
+    ? t('composer.viewOnly')
+    : !status
+      ? null
+      : status.state !== 'ready'
+        ? t('error.codex_unavailable')
+        : !status.signedIn
+          ? t('composer.disabledNotSignedIn')
+          : null;
+
+  const act = useCallback(async (fn: () => Promise<void>) => {
+    setActionError(null);
+    setNotice(null);
+    try {
+      await fn();
+    } catch (err) {
+      setActionError(err);
+    }
+  }, []);
+
+  const started = useCallback(
+    (r: Started, label: string, kind: TurnKind) => {
+      atBottom.current = true;
+      if (searchTarget) navigate(`/s/${session.id}`);
+      optimistic(r.requestId, r.turnId, label, kind);
+    },
+    [optimistic, searchTarget, session.id],
+  );
+
+  const fork = useCallback(
+    (turnId: string | null) =>
+      void act(async () => {
+        const res = await post<{ session: SessionInfo }>(`/api/sessions/${session.id}/fork`, { turnId });
+        onSessionCreated(res.session);
+      }),
+    [act, session.id, onSessionCreated],
+  );
+
+  const historyEntries = useHistoryWithoutLiveItems(stream.entries, stream.hasNewer ? null : stream.live, searchTarget?.entryId);
+  const liveAsyncIdsKey = JSON.stringify(stream.hasNewer ? [] : (stream.live?.items ?? []).filter(l => asyncQuestions(l.item).length).map(l => l.item.id));
+  const liveAsyncItemIds = useMemo(() => new Set<string>(JSON.parse(liveAsyncIdsKey)), [liveAsyncIdsKey]);
+  const ctx: ViewContext = useMemo(
+    () => ({ session, workspaceRoot, actions: { fork: (turnId: string) => fork(turnId), rewind: setRewinding, busy: running },
+      liveAsyncItemIds, endedTurnKeys,
+      answerAsync: disabledReason ? undefined : async (text: string) => {
+        if (running) {
+          const result = await post<{recordedAt?: number}>(`/api/sessions/${session.id}/steer`, { text });
+          atBottom.current = true;
+          addSteer(text, result.recordedAt);
+        } else {
+          // A question reply must not consume unsent composer attachments or text.
+          const res = await post<Started>(`/api/sessions/${session.id}/turns`, { text });
+          started(res, text, 'prompt');
+        }
+      },
+    }),
+    [session, workspaceRoot, fork, running, disabledReason, addSteer, started, liveAsyncItemIds, endedTurnKeys],
+  );
+
+  const send = async (text: string, extras: PromptExtras) => {
+    const res = await post<Started>(`/api/sessions/${session.id}/turns`, { text, attachments: attachments.map((a) => a.path), ...extras });
+    started(res, text, 'prompt');
+    setAttachments([]);
+  };
+
+  const queuePrompt = async (text: string, extras: PromptExtras) => {
+    await post(`/api/sessions/${session.id}/queue`, { text, attachments: attachments.map((a) => a.path), ...extras });
+    setAttachments([]);
+  };
+
+  const lastAnswer = () => {
+    const live = stream.live?.items.filter((l) => l.item.type === 'agentMessage' && l.done).pop()?.item as { text?: string } | undefined;
+    if (live?.text) return live.text;
+    const e = [...stream.entries].reverse().find((x) => x.kind === 'agentMessage');
+    return (e?.data?.item?.text as string | undefined) ?? '';
+  };
+
+  /** Commands handled here, without a server round trip. */
+  const clientCommand = (cmd: ClientCommand) => {
+    setNotice(null);
+    switch (cmd) {
+      case '/copy': {
+        const text = lastAnswer();
+        if (!text) return setNotice(t('copy.nothing'));
+        void navigator.clipboard?.writeText(text).then(() => setNotice(t('copy.done')));
+        return;
+      }
+      case '/export':
+        downloadText(`${(session.title || 'codex-session').replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(0, 60)}.md`, transcriptMarkdown(session, stream.entries, { you: t('turn.you'), codex: t('turn.codex') }));
+        return;
+      case '/feedback':
+        return setDialog('feedback');
+      case '/ps':
+        return setDialog('terminals');
+      case '/cd':
+        return setDialog('folder');
+      case '/rename':
+        return setDialog('rename');
+      case '/delete':
+        return setDialog('delete');
+      case '/permissions':
+        return setDialog('settings');
+      case '/resume':
+        return onImport();
+      case '/usage':
+        return navigate('/admin/codex');
+      case '/experimental':
+      case '/hooks':
+      case '/plugins':
+      case '/apps':
+      case '/memories':
+        return navigate(`/admin/codex#${cmd.slice(1)}`);
+    }
+  };
+
+  const steer = async (text: string) => {
+    const result = await post<{recordedAt?: number}>(`/api/sessions/${session.id}/steer`, { text });
+    atBottom.current = true;
+    addSteer(text, result.recordedAt);
+  };
+
+  const command = async (text: string) => {
+    setNotice(null);
+    const res = await post<CommandResult>(`/api/sessions/${session.id}/command`, { command: text });
+    switch (res.kind) {
+      case 'session':
+        onSessionCreated(res.session);
+        break;
+      case 'turn':
+        started(res, text, text.startsWith('!') ? 'shell' : text.startsWith('/review') ? 'review' : text.startsWith('/compact') ? 'compact' : 'prompt');
+        break;
+      case 'settings':
+        onSessionUpdated(res.session);
+        setNotice(t('settings.updated'));
+        break;
+      case 'help':
+        setCommandResult(canOpenSideChat ? { ...res, commands: [...res.commands, { name: '/side', args: '[…]' }] } : res);
+        break;
+      case 'goal':
+        await refreshGoal();
+        if (text.trim() === '/goal') setCommandResult(res);
+        break;
+      case 'done':
+        setNotice(t('commands.done'));
+        void reload();
+        break;
+      default:
+        setCommandResult(res);
+    }
+  };
+
+  const updateSettings = async (p: Partial<SessionSettings>) => {
+    const res = await patch<{ session: SessionInfo }>(`/api/sessions/${session.id}/settings`, p);
+    onSessionUpdated(res.session);
+  };
+
+  const attach = (e: FileEntry) => {
+    setAttachments((prev) => (prev.some((a) => a.path === e.path) ? prev : [...prev, { path: e.path, name: e.name, size: e.size ?? 0 }]));
+  };
+
+  const showGoalBar = goal?.status === 'paused' || goal?.status === 'active';
+  const toggleGoal = () => {
+    if (!goal || goalBusy) return;
+    setGoalBusy(true);
+    void act(async () => {
+      const resume = goal.status === 'paused';
+      if (supportsGoalUpdate) {
+        await patch(`/api/sessions/${session.id}/goal`, { status: resume ? 'active' : 'paused' });
+      } else {
+        await post(`/api/sessions/${session.id}/command`, { command: resume ? '/goal resume' : '/goal pause' });
+      }
+      await refreshGoal();
+    }).finally(() => setGoalBusy(false));
+  };
+  const hasThread = session.threadId !== null;
+  const menu: MenuItem[] = [
+    { label: t('session.settings'), icon: 'sliders', onSelect: () => setDialog('settings') },
+    { label: t('session.review'), icon: 'eye', onSelect: () => setDialog('review'), disabled: running || !hasThread },
+    {
+      label: t('session.compact'),
+      icon: 'compress',
+      disabled: running || !hasThread,
+      onSelect: () => void act(async () => started(await post<Started>(`/api/sessions/${session.id}/compact`), '/compact', 'compact')),
+    },
+    { label: t('session.diff'), icon: 'edit', onSelect: () => setDialog('diff') },
+    { label: t('session.status'), icon: 'info', onSelect: () => setDialog('status') },
+    { label: t('session.goal'), icon: 'target', onSelect: () => setDialog('goal'), disabled: !hasThread },
+    { label: t('session.terminals'), icon: 'terminal', onSelect: () => setDialog('terminals'), disabled: !hasThread },
+    { label: t('session.folder'), icon: 'folder', onSelect: () => setDialog('folder'), disabled: running },
+    { label: t('session.export'), icon: 'download', onSelect: () => clientCommand('/export') },
+    { label: t('session.feedback'), icon: 'message', onSelect: () => setDialog('feedback') },
+    { label: t('session.fork'), icon: 'fork', onSelect: () => fork(null), disabled: running || !hasThread },
+    { label: t('session.rewindLast'), icon: 'undo', onSelect: () => setRewinding(''), disabled: running || !hasThread },
+    ...(hasThread
+      ? [
+          {
+            label: t('session.sync'),
+            icon: 'sync' as const,
+            disabled: running,
+            onSelect: () =>
+              void act(async () => {
+                const res = await post<{ imported: number }>(`/api/sessions/${session.id}/sync`);
+                setNotice(t('session.synced', { count: res.imported }));
+                void reload();
+              }),
+          },
+        ]
+      : []),
+    { label: t('session.rename'), icon: 'edit', onSelect: () => setDialog('rename') },
+    {
+      label: session.archivedAt === null ? t('session.archive') : t('session.unarchive'),
+      icon: 'archive',
+      onSelect: () =>
+        void act(async () => {
+          const res = await patch<{ session: SessionInfo }>(`/api/sessions/${session.id}`, { archived: session.archivedAt === null });
+          onSessionUpdated(res.session);
+        }),
+    },
+    { label: t('session.delete'), icon: 'trash', danger: true, disabled: running, onSelect: () => setDialog('delete') },
+  ];
+
+  const isEmpty = stream.loaded && stream.entries.length === 0 && !stream.live;
+
+  return (
+    <AsyncQuestionsProvider key={session.id} sessionId={session.id} onAnswer={ctx.answerAsync}>
+      <div className="main">
+        <div className="session-head">
+          <button id="session-sidebar-toggle" type="button" className="btn ghost icon small" onClick={onToggleSidebar} aria-label={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} title={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} aria-controls="session-sidebar" aria-expanded={sidebarExpanded}>
+            <Icon name="panelLeft" />
+          </button>
+          <div className="titles">
+            <h2 title={session.title}>{session.title || t('sessions.untitled')}</h2>
+            <div className={project ? "folder" : "folder mono"} title={session.cwd}>
+              {project ? <span className="session-project-name">
+                <Icon name="folder" size={13} /> {project.name}
+              </span> : session.workspacePath !== null ? session.workspacePath || '/' : `${session.cwd} (${t('session.outsideWorkspace')})`}
+              {session.apiKey ? (
+                <span className="badge" title={t('session.viaKeyHint')}>
+                  <Icon name="key" size={12} /> {session.apiKey.label}
+                </span>
+              ) : null}
+            </div>
+          </div>
+          {goal && !showGoalBar ? (
+            <button type="button" className="btn ghost small goal-pill hide-mobile" onClick={() => setDialog('goal')} title={goal.objective}>
+              <Icon name="target" size={15} />
+              <span>{goal.objective}</span>
+            </button>
+          ) : null}
+          <button type="button" className="btn ghost small" onClick={() => setDialog('settings')} title={t('session.settings')} aria-label={t('session.settings')}>
+            <Icon name="sliders" size={16} />
+          </button>
+          <Menu label={t('session.actions')} items={menu} />
+          <SubagentsButton session={session} workspaceRoot={workspaceRoot} running={running} />
+          {canOpenSideChat || sideRequest ? (
+            <button id="side-chat-toggle" type="button" className="btn small"
+              aria-label={t('sideChat.title')} title={t('sideChat.title')}
+              aria-controls="side-chat-panel" aria-expanded={Boolean(sideRequest)}
+              onClick={() => sideRequest ? closeSideChat() : openSideChat()}>
+              <Icon name="message" size={16} />
+              <span className="hide-mobile">{t('sideChat.title')}</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => { setFilesVisible(Boolean(sideRequest) || !filesOpen); closeSideChat(); }}
+            aria-pressed={filesOpen && !sideRequest}
+            disabled={session.workspacePath === null}
+            title={session.workspacePath === null ? t('files.unavailable') : t('session.files')}
+          >
+            <Icon name="panel" size={16} />
+            <span className="hide-mobile">{t('session.files')}</span>
+          </button>
+        </div>
+
+        {status && (status.state !== 'ready' || !status.signedIn || codexVersionMismatch(status.version)) || actionError || notice ? (
+          <div className="banners">
+            {status && status.state !== 'ready' ? (
+              <div className="alert warn">
+                <Icon name="alert" />
+                {t('codex.unavailable', { state: t(`codex.state.${status.state}`) })}
+              </div>
+            ) : status && !status.signedIn ? (
+              <div className="alert warn">
+                <Icon name="key" />
+                {t('codex.notSignedIn')}
+              </div>
+            ) : null}
+            {status && codexVersionMismatch(status.version) ? (
+              <div className="alert">
+                <Icon name="info" />
+                {t('codex.versionMismatch', { version: status.version ?? '?', tested: TESTED_CODEX_VERSION })}
+              </div>
+            ) : null}
+            {notice ? (
+              <div className="alert" role="status">
+                <Icon name="check" />
+                {notice}
+              </div>
+            ) : null}
+            <ErrorAlert error={actionError} />
+          </div>
+        ) : null}
+
+        {searchTarget ? (
+          <div className="search-context-bar" role="status">
+            <span>{searchTarget.outline ? t('outline.context') : t('search.context', { query: searchTarget.query })}</span>
+            <button type="button" className="btn small" onClick={() => { setLiveJumpTarget(null); atBottom.current = true; navigate(`/s/${session.id}`); }}>{t('search.latest')}</button>
+          </div>
+        ) : null}
+        <div className="transcript-area">
+          <div
+            className="transcript"
+            ref={scroller}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+            }}
+          >
+            <div className="transcript-inner">
+              {stream.hasMore ? (
+                <button type="button" className="btn small" style={{ alignSelf: 'center' }} onClick={() => void stream.loadOlder()}>
+                  {t('session.loadOlder')}
+                </button>
+              ) : null}
+              {!stream.loaded ? <Spinner label={t('common.loading')} /> : null}
+              <ErrorAlert error={stream.error} />
+              <History entries={historyEntries} ctx={ctx} highlightEntryId={searchTarget?.entryId} />
+              {stream.hasNewer ? (
+                <button type="button" className="btn small" style={{ alignSelf: 'center' }} onClick={() => void stream.loadNewer()}>{t('search.newer')}</button>
+              ) : stream.live ? (
+                <LiveTurnView live={stream.live} approvals={stream.approvals} questions={stream.questions} reviews={stream.reviews} ctx={ctx} />
+              ) : (
+                <PendingQuestions questions={stream.questions} />
+              )}
+              {isEmpty ? <p className="empty">{t('session.emptyTranscript')}</p> : null}
+              {!stream.connected && stream.loaded ? <div className="muted" style={{ fontSize: 12 }}>{t('turn.reconnecting')}</div> : null}
+            </div>
+          </div>
+
+          <ConversationOutline sessionId={session.id} scroller={scroller} live={stream.live}
+            onEndedTurns={setEndedTurnKeys}
+            revision={stream.entries.filter(e => e.kind === 'turnEnd').at(-1)?.id ?? 0}
+            onJump={(entryId) => { setLiveJumpTarget(null); onOutlineJump(entryId); }}
+            onLive={() => { atBottom.current = false; locatedLiveNode.current = null; setLiveJumpTarget(stream.live?.requestId ?? null); navigate(`/s/${session.id}`); }} />
+          {canOpenSideChat ? <AskInSideChat transcript={scroller} onAsk={(quote) => openSideChat(undefined, quote)} /> : null}
+        </div>
+
+        <Composer
+          session={session}
+          projectRoot={project && workspaceRoot ? `${workspaceRoot.replace(/[/\\]+$/, '')}/${project.path}` : undefined}
+          contextWindow={stream.contextWindow}
+          goalBar={showGoalBar && goal ? (
+            <GoalBar goal={goal} supportsGoalUpdate={supportsGoalUpdate} readOnly={viewOnly} busy={goalBusy}
+              onEdit={() => setDialog('goal')} onDelete={() => setDialog('deleteGoal')} onToggle={toggleGoal} />
+          ) : null}
+          models={models}
+          effective={effective}
+          running={running}
+          disabledReason={disabledReason}
+          attachments={attachments}
+          setAttachments={setAttachments}
+          queue={stream.queue}
+          savedPrompts={prompts}
+          onSend={send}
+          onQueue={queuePrompt}
+          onCommand={command}
+          onSteer={steer}
+          onStop={async () => {
+            await post(`/api/sessions/${session.id}/interrupt`);
+          }}
+          onSettings={updateSettings}
+          onTool={setDialog}
+          onSideChat={canOpenSideChat ? openSideChat : undefined}
+          onClientCommand={clientCommand}
+          onRemoveQueued={async (id) => {
+            await del(`/api/sessions/${session.id}/queue/${id}`);
+          }}
+          onResumeQueue={async () => {
+            await post(`/api/sessions/${session.id}/queue/resume`);
+          }}
+        />
+      </div>
+      {sideRequest ? (
+        <SideChatPanel parent={{ ...session, running }} models={models} workspaceRoot={workspaceRoot} request={sideRequest} onClose={closeSideChat} disabledReason={disabledReason} />
+      ) : filesOpen && session.workspacePath !== null ? (
+        <FilesPanel startPath={session.workspacePath} sessionId={session.id} onAttach={attach} onClose={() => setFilesVisible(false)} />
+      ) : null}
+      {dialog === 'rename' ? (
+        <RenameDialog
+          session={session}
+          onClose={() => setDialog(null)}
+          onDone={(next) => {
+            setDialog(null);
+            onSessionUpdated(next);
+          }}
+        />
+      ) : null}
+      {dialog === 'delete' ? <DeleteSessionDialog session={session} onClose={() => setDialog(null)} onDeleted={onDeleted} /> : null}
+      {dialog === 'settings' ? <SettingsDialog session={session} models={models} onClose={() => setDialog(null)} onSaved={onSessionUpdated} /> : null}
+      {dialog === 'review' ? <ReviewDialog sessionId={session.id} onClose={() => setDialog(null)} onStarted={(r, label) => started(r, label, 'review')} /> : null}
+      {dialog === 'diff' ? <DiffDialog sessionId={session.id} onClose={() => setDialog(null)} /> : null}
+      {dialog === 'status' ? <StatusDialog sessionId={session.id} onClose={() => setDialog(null)} /> : null}
+      {dialog === 'goal' ? (
+        <GoalDialog sessionId={session.id} initialGoal={goal} supportsGoalUpdate={supportsGoalUpdate} readOnly={viewOnly}
+          onDelete={() => setDialog('deleteGoal')} onClose={() => setDialog(null)}
+          onSaved={() => { setDialog(null); void refreshGoal().catch(setActionError); }} />
+      ) : null}
+      {dialog === 'deleteGoal' ? (
+        <ConfirmDialog title={t('goal.delete')} message={t('goal.confirmDelete')} confirmLabel={t('goal.delete')}
+          danger onClose={() => setDialog(null)} onConfirm={async () => {
+            await del(`/api/sessions/${session.id}/goal`);
+            await refreshGoal();
+          }}>
+          <p className="goal-delete-objective">{goal?.objective}</p>
+        </ConfirmDialog>
+      ) : null}
+      {commandResult ? <CommandResultDialog result={commandResult} onClose={() => setCommandResult(null)} /> : null}
+      {dialog === 'terminals' ? <TerminalsDialog sessionId={session.id} onClose={() => setDialog(null)} /> : null}
+      {dialog === 'feedback' ? <FeedbackDialog url={`/api/sessions/${session.id}/feedback`} onClose={() => setDialog(null)} /> : null}
+      {dialog === 'folder' ? <FolderDialog session={session} onClose={() => setDialog(null)} onSaved={onSessionUpdated} /> : null}
+      {rewinding !== null ? (
+        <ConfirmDialog
+          title={t('rewind.title')}
+          message={rewinding ? t('rewind.body') : t('rewind.bodyLast')}
+          confirmLabel={t('turn.rewind')}
+          danger
+          onClose={() => setRewinding(null)}
+          onConfirm={async () => {
+            await post(`/api/sessions/${session.id}/undo`, { turnId: rewinding || null });
+            setNotice(t('rewind.done'));
+            void reload();
+          }}
+        />
+      ) : null}
+    </AsyncQuestionsProvider>
+  );
+}

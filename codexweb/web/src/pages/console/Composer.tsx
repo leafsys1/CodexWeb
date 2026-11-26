@@ -1,0 +1,463 @@
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
+import type { ContextWindowUsage, EffectiveSettings, ModelInfo, QueuedPrompt, SavedPrompt, SessionInfo, SessionSettings, SkillInfo } from '../../../../shared/api.js';
+import { AttachButton, AttachmentChip, AttachmentProgress, pasteAttachments, uploadAttachments, type UploadProgress, type Attachment } from './ComposerAttachments';
+export type { Attachment } from './ComposerAttachments';
+import { Menu } from '../../components/Menu';
+import { ErrorAlert } from '../../components/ui';
+import { useI18n } from '../../i18n';
+import { Icon } from '../../icons';
+import { ModelPicker } from './ModelPicker';
+import { ContextWindowMeter } from './ContextWindowMeter';
+import { CLIENT_COMMANDS, COMPOSER_COMMANDS, commandKey, ImageUrlDialog, MentionDialog, SkillsDialog, type ClientCommand } from './SessionTools';
+
+export interface PromptExtras {
+  mentions: string[];
+  skills: string[];
+  imageUrls: string[];
+}
+
+/** Commands that open a dialog instead of being sent as text. */
+export type ToolDialog = 'settings' | 'review' | 'goal' | 'status' | 'diff';
+const DIALOG_COMMANDS: Record<string, ToolDialog> = {
+  '/model': 'settings',
+  '/approvals': 'settings',
+  '/sandbox': 'settings',
+  '/network': 'settings',
+  '/review': 'review',
+  '/goal': 'goal',
+  '/status': 'status',
+  '/diff': 'diff',
+};
+
+export function Composer({
+  session,
+  projectRoot,
+  models,
+  effective,
+  contextWindow,
+  goalBar,
+  running,
+  disabledReason,
+  attachments,
+  setAttachments,
+  queue,
+  savedPrompts,
+  onSend,
+  onQueue,
+  onCommand,
+  onSteer,
+  onStop,
+  onSettings,
+  onTool,
+  onSideChat,
+  onClientCommand,
+  onRemoveQueued,
+  onResumeQueue,
+}: {
+  session: SessionInfo;
+  projectRoot?: string;
+  models: ModelInfo[];
+  effective: EffectiveSettings | null;
+  contextWindow: ContextWindowUsage | null;
+  goalBar: ReactNode;
+  running: boolean;
+  disabledReason: string | null;
+  attachments: Attachment[];
+  setAttachments: (next: Attachment[] | ((prev: Attachment[]) => Attachment[])) => void;
+  queue: { queue: QueuedPrompt[]; paused: boolean };
+  savedPrompts: SavedPrompt[];
+  onSend: (text: string, extras: PromptExtras) => Promise<void>;
+  onQueue: (text: string, extras: PromptExtras) => Promise<void>;
+  onCommand: (text: string) => Promise<void>;
+  onSteer: (text: string) => Promise<void>;
+  onStop: () => Promise<void>;
+  onSettings: (patch: Partial<SessionSettings>) => Promise<void>;
+  onTool: (tool: ToolDialog) => void;
+  onSideChat?: (prompt?: string) => void;
+  onClientCommand: (cmd: ClientCommand) => void;
+  onRemoveQueued: (id: string) => Promise<void>;
+  onResumeQueue: () => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [text, setText] = useState('');
+  const [mentions, setMentions] = useState<Array<{ path: string; name: string }>>([]);
+  const [skills, setSkills] = useState<SkillInfo[]>([]);
+  const [imageUrls, setImageUrls] = useState<string[]>([]);
+  const [dialog, setDialog] = useState<'mention' | 'skills' | 'imageUrl' | null>(null);
+  const [uploading, setUploading] = useState<UploadProgress | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [menuIndex, setMenuIndex] = useState(0);
+  const [menuDismissed, setMenuDismissed] = useState(false);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const menuList = useRef<HTMLUListElement>(null);
+  const draftKey = `cc.draft.${session.id}`;
+
+  useEffect(() => {
+    try {
+      setText(sessionStorage.getItem(draftKey) ?? '');
+    } catch {
+      setText('');
+    }
+    setMentions([]);
+    setSkills([]);
+    setImageUrls([]);
+    setError(null);
+  }, [session.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    try {
+      if (text) sessionStorage.setItem(draftKey, text);
+      else sessionStorage.removeItem(draftKey);
+    } catch {
+      // storage unavailable
+    }
+    const el = textarea.current;
+    if (el) {
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(el.scrollHeight + 2, window.innerHeight * 0.4)}px`;
+    }
+  }, [text, draftKey]);
+
+  const canAttach = session.workspacePath !== null;
+  const trimmed = text.trim();
+  const isCommand = trimmed.startsWith('/') || trimmed.startsWith('!');
+  const hasExtras = attachments.length + mentions.length + skills.length + imageUrls.length > 0;
+  const planMode = session.settings.mode === 'plan';
+
+  const changeSettings = (settings: Partial<SessionSettings>) => {
+    setError(null);
+    void onSettings(settings).catch(setError);
+  };
+
+  // Slash-command menu, including saved prompts as `/prompts:<name>`.
+  const allCommands = useMemo(() => [
+    ...COMPOSER_COMMANDS.filter((c) => c !== '/side' || onSideChat),
+    ...savedPrompts.map((p) => `/prompts:${p.name}`),
+  ], [savedPrompts, onSideChat]);
+  const matches = useMemo(() => {
+    if (menuDismissed || !/^[/!][a-z:_-]*$/i.test(text)) return [];
+    return allCommands.filter((c) => c.startsWith(text) || (text === '!' && c === '!'));
+  }, [text, menuDismissed, allCommands]);
+  useEffect(() => setMenuIndex(0), [matches.length]);
+  useEffect(() => {
+    menuList.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [menuIndex]);
+  useEffect(() => setMenuDismissed(false), [text === '']); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const describe = (c: string) => {
+    if (c.startsWith('/prompts:')) return savedPrompts.find((p) => `/prompts:${p.name}` === c)?.description || t('cmd.prompts');
+    return t(commandKey(c));
+  };
+
+  const pickCommand = (name: string) => {
+    if (name === '/side' && onSideChat) {
+      setText('');
+      onSideChat();
+      return;
+    }
+    if (name.startsWith('/prompts:')) {
+      const p = savedPrompts.find((x) => `/prompts:${x.name}` === name);
+      setText(p ? p.content.trim() : '');
+      textarea.current?.focus();
+      return;
+    }
+    const tool = DIALOG_COMMANDS[name];
+    if (tool) {
+      setText('');
+      onTool(tool);
+      return;
+    }
+    if (name === '/mention') {
+      setText('');
+      setDialog('mention');
+      return;
+    }
+    if (name === '/skills') {
+      setText('');
+      setDialog('skills');
+      return;
+    }
+    if ((CLIENT_COMMANDS as readonly string[]).includes(name)) {
+      setText('');
+      onClientCommand(name as ClientCommand);
+      return;
+    }
+    setText(name === '!' ? '!' : `${name} `);
+    textarea.current?.focus();
+  };
+
+  const run = async (fn: () => Promise<void>, clear: () => void) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+      clear();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const extras = (): PromptExtras => ({ mentions: mentions.map((m) => m.path), skills: skills.map((s) => s.name), imageUrls });
+  const clearAll = () => {
+    setText('');
+    setMentions([]);
+    setSkills([]);
+    setImageUrls([]);
+  };
+
+  const submit = async (mode: 'send' | 'steer' = 'send') => {
+    if (busy) return;
+    if (isCommand) {
+      const name = trimmed.split(/\s/, 1)[0]!;
+      if (name === '/side' && onSideChat) {
+        onSideChat(trimmed.slice(name.length).trim() || undefined);
+        setText('');
+        return;
+      }
+      if ((CLIENT_COMMANDS as readonly string[]).includes(name) && trimmed === name) {
+        setText('');
+        onClientCommand(name as ClientCommand);
+        return;
+      }
+      if (trimmed.length > 1) await run(() => onCommand(trimmed), () => setText(''));
+      return;
+    }
+    if (disabledReason) return;
+    if (!trimmed && !hasExtras) return;
+    if (running && mode === 'steer') {
+      if (trimmed) await run(() => onSteer(trimmed), () => setText(''));
+      return;
+    }
+    if (running) {
+      await run(() => onQueue(text, extras()), clearAll);
+      return;
+    }
+    await run(() => onSend(text, extras()), clearAll);
+  };
+
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Enter confirms an IME candidate while composition is active, including
+    // browsers that report keyCode 229 instead of isComposing on that keydown.
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    // Enter always inserts a newline, independently of device or IME identity.
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) return;
+    if (matches.length > 0) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMenuIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length);
+        return;
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        if (e.repeat) return;
+        pickCommand(matches[menuIndex] ?? matches[0]!);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMenuDismissed(true);
+        return;
+      }
+    }
+    if (e.key === 'Enter' && !e.altKey && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (e.repeat) return;
+      void submit(e.shiftKey && (e.ctrlKey || e.metaKey) ? 'steer' : 'send');
+    }
+  };
+
+  const upload = async (files: File[]) => {
+    if (files.length === 0 || session.workspacePath === null) return;
+    setError(null);
+    const dir = session.workspacePath ? `${session.workspacePath}/uploads` : 'uploads';
+    try {
+      await uploadAttachments(session.id, dir, files, setUploading, saved => setAttachments(prev => [...prev, ...saved]));
+    } catch (err) { setError(err); }
+    finally { setUploading(null); }
+  };
+
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.files.length || !canAttach) return;
+    e.preventDefault();
+    setDragging(false);
+    void upload(Array.from(e.dataTransfer.files));
+  };
+
+  const sendLabel = isCommand ? t('composer.run') : running ? t('composer.queue') : t('composer.send');
+  const sendDisabled = busy || (isCommand ? trimmed.length < 2 : Boolean(disabledReason) || (!trimmed && !hasExtras));
+
+  return (
+    <div className="composer">
+      <div className="composer-inner">
+        {queue.queue.length > 0 ? (
+          <div className="queue-list" aria-label={t('queue.title')}>
+            <div className="queue-head">
+              <Icon name="layers" size={14} />
+              <span>{queue.paused ? t('queue.paused') : t('queue.title')}</span>
+              {queue.paused && !running ? (
+                <button type="button" className="btn small" onClick={() => void onResumeQueue().catch(setError)}>
+                  <Icon name="play" size={13} />
+                  {t('queue.resume')}
+                </button>
+              ) : null}
+            </div>
+            {queue.queue.map((q) => (
+              <div className="queue-item" key={q.id}>
+                <span className="clip-text">{q.text || t('queue.attachmentsOnly')}</span>
+                <button type="button" className="btn ghost icon small" onClick={() => void onRemoveQueued(q.id).catch(setError)} aria-label={t('queue.remove')} title={t('queue.remove')}>
+                  <Icon name="x" size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {disabledReason ? (
+          <div className="alert warn">
+            <Icon name="alert" />
+            {disabledReason}
+          </div>
+        ) : null}
+        {goalBar}
+        <div
+          className={`composer-card ${dragging ? 'dragging' : ''} ${planMode ? 'plan' : ''}`}
+          onDragOver={(e) => {
+            if (canAttach && e.dataTransfer.types.includes('Files')) {
+              e.preventDefault();
+              setDragging(true);
+            }
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={onDrop}
+        >
+          {hasExtras ? (
+            <div className="chips">
+              {attachments.map(a => <AttachmentChip key={`a:${a.path}`} file={a}
+                onRemove={() => setAttachments(prev => prev.filter(x => x.path !== a.path))} />)}
+              {mentions.map((m) => (
+                <span className="chip" key={`m:${m.path}`}>
+                  <Icon name="at" size={14} />
+                  <span title={m.path}>{m.name}</span>
+                  <button type="button" onClick={() => setMentions((prev) => prev.filter((x) => x.path !== m.path))} aria-label={t('composer.removeAttachment', { name: m.name })}>
+                    <Icon name="x" size={14} />
+                  </button>
+                </span>
+              ))}
+              {skills.map((s) => (
+                <span className="chip" key={`s:${s.name}`}>
+                  <Icon name="sparkle" size={14} />
+                  <span title={s.description}>{s.name}</span>
+                  <button type="button" onClick={() => setSkills((prev) => prev.filter((x) => x.name !== s.name))} aria-label={t('composer.removeAttachment', { name: s.name })}>
+                    <Icon name="x" size={14} />
+                  </button>
+                </span>
+              ))}
+              {imageUrls.map((u) => (
+                <span className="chip" key={`u:${u}`}>
+                  <Icon name="link" size={14} />
+                  <span title={u}>{u.replace(/^https:\/\//, '')}</span>
+                  <button type="button" onClick={() => setImageUrls((prev) => prev.filter((x) => x !== u))} aria-label={t('composer.removeAttachment', { name: u })}>
+                    <Icon name="x" size={14} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {uploading ? <AttachmentProgress upload={uploading} /> : null}
+          <div className="composer-field">
+            {matches.length > 0 ? (
+              <ul className="cmd-menu" role="listbox" aria-label={t('commands.title')} ref={menuList}>
+                {matches.map((c, i) => (
+                  <li key={c} role="option" aria-selected={i === menuIndex}>
+                    <button type="button" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => pickCommand(c)} onMouseEnter={() => setMenuIndex(i)}>
+                      <span className="mono">{c}</span>
+                      <span className="muted">{describe(c)}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <label className="sr-only" htmlFor="composer-text">
+              {running ? t('composer.steerPlaceholder') : t('composer.placeholder')}
+            </label>
+            <textarea
+              id="composer-text"
+              ref={textarea}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={onKey}
+              onPaste={event => { if (canAttach) pasteAttachments(event, upload); }}
+              placeholder={running ? t('composer.steerPlaceholder') : t('composer.placeholder')}
+              rows={2}
+              enterKeyHint="enter"
+              aria-autocomplete="list"
+              aria-expanded={matches.length > 0}
+            />
+          </div>
+          <div className="composer-bar">
+            <button type="button" className={`btn ghost small${projectRoot ? ' project-skill-trigger' : ''}`} disabled={Boolean(disabledReason)}
+              onClick={() => setDialog('skills')}>
+              <Icon name="sparkle" size={16} />
+              {t(projectRoot ? 'projects.skills' : 'composer.useSkill')}
+            </button>
+            <AttachButton available={canAttach} disabled={!!uploading} onFiles={upload} />
+            <Menu
+              label={t('composer.addContext')}
+              icon="plus"
+              items={[
+                { label: t('composer.mentionFile'), icon: 'at', onSelect: () => setDialog('mention'), disabled: !canAttach },
+                { label: t('composer.imageLink'), icon: 'link', onSelect: () => setDialog('imageUrl') },
+              ]}
+            />
+            <span className="bar-sep" />
+            <ContextWindowMeter usage={contextWindow} />
+            <ModelPicker models={models} settings={session.settings} effective={effective} running={running} onChange={changeSettings} />
+            <button
+              type="button"
+              className={`chip-btn plan-toggle ${planMode ? 'on' : ''}`}
+              aria-pressed={planMode}
+              title={t('composer.planHint')}
+              onClick={() => changeSettings({ mode: planMode ? 'default' : 'plan' })}
+            >
+              <Icon name="listCheck" size={14} />
+              {t('composer.plan')}
+            </button>
+            <span className="spacer" />
+            {running ? (
+              <>
+                <button type="button" className="btn ghost small" onClick={() => void submit('steer')} disabled={busy || !trimmed || isCommand} title={t('composer.steerHint')}>
+                  <Icon name="steer" size={14} />
+                  {t('composer.steer')}
+                </button>
+                <button type="button" className="btn small danger stop-btn" onClick={() => void onStop().catch(setError)} aria-label={t('composer.stop')} title={t('composer.stop')}>
+                  <Icon name="stop" size={14} />
+                </button>
+              </>
+            ) : null}
+            <button
+              type="button"
+              className={`send-btn ${running && !isCommand ? 'queue' : ''}`}
+              onClick={() => void submit('send')}
+              disabled={sendDisabled}
+              aria-label={sendLabel}
+              title={`${sendLabel} · ${t('composer.hint')}`}
+            >
+              <Icon name={isCommand ? 'terminal' : running ? 'layers' : 'arrowUp'} size={17} />
+            </button>
+          </div>
+        </div>
+        <ErrorAlert error={error} />
+      </div>
+      {dialog === 'mention' ? (
+        <MentionDialog sessionId={session.id} onClose={() => setDialog(null)} onPick={(f) => setMentions((prev) => (prev.some((x) => x.path === f.path) ? prev : [...prev, f]))} />
+      ) : null}
+      {dialog === 'skills' ? (
+        <SkillsDialog sessionId={session.id} projectRoot={projectRoot} onClose={() => setDialog(null)} onPick={(s) => setSkills((prev) => (prev.some((x) => x.name === s.name) ? prev : [...prev, s]))} />
+      ) : null}
+      {dialog === 'imageUrl' ? <ImageUrlDialog onClose={() => setDialog(null)} onAdd={(u) => setImageUrls((prev) => (prev.includes(u) ? prev : [...prev, u]))} /> : null}
+    </div>
+  );
+}

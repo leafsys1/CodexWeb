@@ -1,0 +1,13 @@
+CodexWeb
+
+Current maintenance and product-specific changes: leafsys1.
+
+This distribution includes source derived from the MIT-licensed project at:
+https://github.com/2328312928-commits/CodexConsole
+
+The original copyright and full license terms are preserved in LICENSE.
+The Git history is retained. No claim is made that the entire codebase was
+written from scratch by the current maintainer.
+
+Existing installations retain some internal identifiers for encrypted state,
+protocol compatibility and service/data locations. See docs/COMPATIBILITY.md.

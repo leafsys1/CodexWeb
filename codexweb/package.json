@@ -1,0 +1,59 @@
+{
+  "name": "codexweb",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hosted CodexWeb workspace with native Goals, scoped keys, browser trust and a responsive console.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "npm run build:web && npm run build:server",
+    "build:web": "vite build --config web/vite.config.ts",
+    "build:server": "tsc -p server/tsconfig.json",
+    "start": "node dist/server/index.js",
+    "setup": "node dist/server/cli/setup.js",
+    "codex:check": "node dist/server/cli/codex-check.js",
+    "tailscale": "node dist/server/cli/tailscale.js",
+    "package:portable": "node scripts/portable.mjs",
+    "package:windows": "node scripts/portable.mjs win-x64",
+    "dev": "node scripts/dev.mjs",
+    "typecheck": "tsc -p server/tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fastify/cookie": "11.1.5",
+    "@fastify/http-proxy": "11.6.9",
+    "@fastify/multipart": "10.1.6",
+    "@fastify/static": "10.1.10",
+    "@node-rs/argon2": "2.2.2",
+    "@openai/codex": "0.171.0",
+    "fastify": "5.12.7",
+    "qrcode": "1.5.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "@types/qrcode": "1.5.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.1.2",
+    "dompurify": "3.4.17",
+    "marked": "18.1.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vite": "8.3.5",
+    "vitest": "4.1.12"
+  },
+  "homepage": "https://github.com/leafsys1/CodexWeb#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leafsys1/CodexWeb.git"
+  },
+  "bugs": {
+    "url": "https://github.com/leafsys1/CodexWeb/issues"
+  }
+}

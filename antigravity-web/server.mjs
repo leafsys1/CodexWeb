@@ -1,0 +1,155 @@
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import { timingSafeEqual } from 'node:crypto';
+import { AcpClient, RpcError } from './acp.mjs';
+import { GoogleLogin } from './login.mjs';
+import { HttpError, SessionManager, workspaceChildren, publicRpcError } from './sessions.mjs';
+
+const assets = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/index.html', ['index.html', 'text/html; charset=utf-8']],
+  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/app.css', ['app.css', 'text/css; charset=utf-8']],
+  ['/logo.svg', ['logo.svg', 'image/svg+xml']]
+]);
+const publicDirectory = fileURLToPath(new URL('./public/', import.meta.url));
+const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'; worker-src 'none'";
+
+function authorized(req, secret) {
+  const supplied = req.headers['x-codexweb-agy-gateway'];
+  if (typeof supplied !== 'string') return false;
+  const actual = Buffer.from(supplied);
+  return actual.length === secret.length && timingSafeEqual(actual, secret);
+}
+function json(res, status, body) {
+  if (res.headersSent) return res.end();
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(body));
+}
+async function readJson(req) {
+  if (!String(req.headers['content-type'] || '').startsWith('application/json'))
+    throw new HttpError(415, 'Expected JSON body');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 1_000_000) throw new HttpError(413, 'Request too large');
+    chunks.push(chunk);
+  }
+  try {
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error();
+    return body;
+  } catch { throw new HttpError(400, 'Invalid JSON body'); }
+}
+function sessionRoute(pathname) {
+  const match = pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(open|stream|prompt|config|cancel|permission))?$/);
+  if (!match) return null;
+  try { return { id: decodeURIComponent(match[1]), action: match[2] || 'view' }; }
+  catch { throw new HttpError(400, 'Invalid session id'); }
+}
+
+export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpArgs, loginHelper, python }) {
+  root = await realpath(root);
+  if (!(await stat(root)).isDirectory()) throw new Error('Invalid workspace root');
+  const secret = Buffer.from((await readFile(gatewayFile, 'utf8')).trim());
+  if (secret.length < 32) throw new Error('Gateway secret must be at least 32 bytes');
+  expectedOrigin = new URL(expectedOrigin).origin;
+  const acp = new AcpClient({ bin, args: acpArgs, root });
+  const sessions = new SessionManager({ acp, root });
+  const login = new GoogleLogin({ bin, root, helperPath: loginHelper, python, onSuccess: () => acp.stop() });
+
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Security-Policy', csp);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    // The proxy sets this header after authenticating the CodexWeb administrator.
+    if (!authorized(req, secret)) return json(res, 401, { error: 'Gateway authorization required' });
+    // Every state-changing request must come from the configured HTTPS site.
+    if (!['GET', 'HEAD'].includes(req.method) && req.headers.origin !== expectedOrigin)
+      return json(res, 403, { error: 'Invalid request origin' });
+
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      const route = sessionRoute(url.pathname);
+      if (req.method === 'GET') {
+        if (assets.has(url.pathname)) {
+          const [name, type] = assets.get(url.pathname);
+          const contents = await readFile(path.join(publicDirectory, name));
+          res.writeHead(200, { 'Content-Type': type });
+          return res.end(contents);
+        }
+        if (url.pathname === '/api/health') return json(res, 200, { ok: true });
+        if (url.pathname === '/api/status') {
+          const pending = login.snapshot();
+          if (['starting', 'awaiting_code', 'verifying'].includes(pending.state)) {
+            return json(res, 200, { authenticated: false, version: acp.initialized?.agentInfo?.version || null, login: pending });
+          }
+          return json(res, 200, { ...(await sessions.status()), login: pending });
+        }
+        if (url.pathname === '/api/login') return json(res, 200, login.snapshot());
+        if (url.pathname === '/api/workspaces')
+          return json(res, 200, await workspaceChildren(root, url.searchParams.get('path') || '.'));
+        if (url.pathname === '/api/sessions') {
+          if (['starting', 'awaiting_code', 'verifying'].includes(login.state))
+            throw new HttpError(409, 'Complete Google sign-in first');
+          return json(res, 200, { sessions: await sessions.list() });
+        }
+        if (route?.action === 'view') return json(res, 200, sessions.snapshot(sessions.get(route.id)));
+        if (route?.action === 'stream') return sessions.subscribe(sessions.get(route.id), res);
+      }
+      if (req.method === 'POST') {
+        const body = await readJson(req);
+        if (url.pathname === '/api/login/start') {
+          sessions.reset();
+          return json(res, 200, login.start());
+        }
+        if (url.pathname === '/api/login/code') {
+          try { return json(res, 200, login.submit(body.code)); }
+          catch { throw new HttpError(400, 'Invalid code or no active authorization'); }
+        }
+        if (url.pathname === '/api/login/cancel') return json(res, 200, login.cancel());
+        if (['starting', 'awaiting_code', 'verifying'].includes(login.state))
+          throw new HttpError(409, 'Complete Google sign-in first');
+        if (url.pathname === '/api/sessions') return json(res, 201, await sessions.create(body.cwd));
+        if (route?.action === 'open') return json(res, 200, await sessions.open(route.id));
+        if (route?.action === 'config') return json(res, 200, await sessions.setConfig(sessions.get(route.id), body.configId, body.value));
+        if (route?.action === 'prompt') return json(res, 202, sessions.prompt(sessions.get(route.id), body.prompt));
+        if (route?.action === 'cancel') return json(res, 200, sessions.cancel(sessions.get(route.id)));
+        if (route?.action === 'permission') return json(res, 200, sessions.permission(sessions.get(route.id), body.requestId, body.optionId));
+      }
+      return json(res, 404, { error: 'Not found' });
+    } catch (err) {
+      if (err instanceof HttpError) return json(res, err.status, { error: err.message });
+      if (err instanceof RpcError) {
+        if (err.code === -32000) return json(res, 409, { error: 'Google authentication required', authRequired: true });
+        return json(res, 502, { error: publicRpcError(err) });
+      }
+      return json(res, 500, { error: 'Antigravity Web service request failed' });
+    }
+  });
+  server.on('close', () => { login.cancel(); acp.stop(); });
+  server.shutdown = () => {
+    for (const state of sessions.states.values()) for (const stream of state.streams) stream.end();
+    login.cancel();
+    acp.stop();
+    server.close();
+  };
+  return server;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const server = await makeServer({
+    bin: process.env.AGY_BIN || 'agy',
+    root: process.env.AGY_WORKSPACE_ROOT,
+    gatewayFile: process.env.AGY_GATEWAY_TOKEN_FILE,
+    expectedOrigin: process.env.AGY_EXPECTED_ORIGIN
+  });
+  const port = Number(process.env.AGY_PORT || 3999);
+  server.listen(port, '127.0.0.1', () => console.log(`Antigravity Web service listening on loopback port ${port}`));
+  process.once('SIGTERM', () => server.shutdown());
+  process.once('SIGINT', () => server.shutdown());
+}

@@ -1,43 +1,49 @@
-# dependencies and build output
-node_modules/
-dist/
-coverage/
-# the deploy program's packaged files and downloaded Node.js binaries
-deployer/release/
-deployer/.cache/
-# the Windows package and the binaries it is built from
-/release/
-/.cache/
-
-# local configuration and secrets: never commit these
+# Runtime data and user-mounted projects
+/state/
+/workspace/
+/data/
+/backups/
+/logs/
+**/.codex/
+**/.gemini/
+**/.dsh/
+**/.docker/
+**/.ssh/
+**/.config/gh/
+# Local deployment variables and private credentials
 .env
 .env.*
 !.env.example
-data/
-*.db
-*.db-*
-*.sqlite
-*.pem
-*.key
-*.crt
-*.p12
-certs/
-secrets.json
-dev-credentials.json
-*.sqlite-*
-# the console's data dir, if ever pointed inside the repo
-.codexconsole/
-
-# local tool settings
-.claude/
-
-# generated Codex protocol reference (npm run codex:check -- --schema)
-.codex-schema/
-
-# misc
-*.log
+*.env
+!*.env.example
+**/auth.json
+**/oauth_creds.json
+**/credentials.json
+**/secrets.json
+**/hosts.yml
+**/gateway.key
+**/entry.url
+**/session.json
+**/*.pem
+**/*.key
+**/*.p12
+**/*.sqlite*
+**/*.db
+**/*.db-*
+**/*.jsonl
+**/*.log
+# Generated build/test files
+**/node_modules/
+**/dist/
+**/__pycache__/
+**/.cache/
+**/.npm/
+**/*.pyc
+**/*.bak
+**/*.tgz
+**/*.tar.gz
 .DS_Store
-
-# Private local validation scripts and deployment audit artifacts
-local-validation/
-.npm-audit-deployment.json
+# Local Compose overrides may include site-specific credentials.
+compose.local.yaml
+compose.override.yaml
+docker-compose.override.yml

@@ -1,0 +1,31 @@
+.context-window-meter { display: inline-flex; flex: none; position: relative; }
+.context-window-meter .context-window-trigger {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  color: var(--muted);
+}
+.context-window-trigger svg { stroke-width: 2.4; }
+.context-window-track { stroke: var(--meter-track); }
+.context-window-track[stroke-dasharray] { stroke: currentColor; opacity: .65; }
+.context-window-tooltip {
+  position: absolute;
+  z-index: 41;
+  bottom: 100%;
+  width: max-content;
+  max-width: min(240px, calc(100vw - 16px));
+  box-sizing: border-box;
+  display: grid;
+  gap: 2px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  background: #202124;
+  color: #c8c9cc;
+  box-shadow: 0 4px 18px #0003;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.context-window-tooltip strong { color: #fff; font-weight: 550; }
