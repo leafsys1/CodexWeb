@@ -265,7 +265,7 @@ export interface ConversationOutlineItem {
   lastId: number;
   prompt: string;
   response: string;
-  kind: TurnKind | null;
+  kind: RequestKind | null;
   createdAt: number;
 }
 
@@ -326,6 +326,7 @@ export interface LiveItem {
 
 /** `auto`: a turn Codex started by itself, e.g. to keep working on a thread goal. */
 export type TurnKind = 'prompt' | 'review' | 'compact' | 'shell' | 'auto';
+export type RequestKind = TurnKind | 'sidechat';
 
 /** A prompt waiting to run after the current turn. */
 export interface QueuedPrompt {

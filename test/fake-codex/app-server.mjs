@@ -482,6 +482,17 @@ const handlers = {
     getThread(p.threadId).name = p.name;
     return {};
   },
+  'thread/sample': (p) => {
+    const thread = getThread(p.threadId, true);
+    if (!thread.turns.some(turn => turn.id === p.expectedTurnId) &&
+      !(p.allowInProgressTurn && activeTurns.has(p.expectedTurnId))) throw rpcError(-32600, 'not the latest source turn');
+    if (p.interruptOnCancel !== false || p.disableMcp !== true) throw rpcError(-32600, 'unsafe sampling parameters');
+    return {
+      sourceTurnId: p.expectedTurnId, responseId: uuid(),
+      text: p.prompt.includes('EMPTY_SIDECHAT') ? null : 'Sidechat reply: ' + p.prompt.split('Current sidechat question:\n').at(-1),
+      inputTokens: 45, cachedInputTokens: 10, outputTokens: 12,
+    };
+  },
   'thread/fork': (p) => {
     const src = getThread(p.threadId);
     const cut = p.lastTurnId ? src.turns.findIndex((x) => x.id === p.lastTurnId) : src.turns.length - 1;

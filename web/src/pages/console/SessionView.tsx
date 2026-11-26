@@ -12,6 +12,7 @@ import { Icon } from '../../icons';
 import { Composer, type Attachment, type PromptExtras, type ToolDialog } from './Composer';
 import { DeleteSessionDialog, RenameDialog } from './dialogs';
 import { FilesPanel } from './FilesPanel';
+import { Sidechat } from './Sidechat';
 import { downloadText, transcriptMarkdown } from './exportMarkdown';
 import { CommandResultDialog, DiffDialog, FeedbackDialog, FolderDialog, GoalDialog, ReviewDialog, SettingsDialog, StatusDialog, TerminalsDialog, type ClientCommand } from './SessionTools';
 import { History, LiveTurnView, PendingQuestions, type ViewContext } from './Transcript';
@@ -50,6 +51,7 @@ export function SessionView({
   const { t } = useI18n();
   const { status } = useCodexStatus();
   const stream = useSessionStream(session.id, onSessionUpdated, searchTarget?.entryId);
+  const [sidechatOpen, setSidechatOpen] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [filesOpen, setFilesOpen] = useState(() => {
     try {
@@ -327,6 +329,8 @@ export function SessionView({
     { label: t('session.diff'), icon: 'edit', onSelect: () => setDialog('diff') },
     { label: t('session.status'), icon: 'info', onSelect: () => setDialog('status') },
     { label: t('session.goal'), icon: 'target', onSelect: () => setDialog('goal'), disabled: !hasThread },
+    { label: t('session.sidechat'), icon: 'message', onSelect: () => setSidechatOpen(true),
+      disabled: !hasThread || key?.access !== 'full' || keyCapped(key) },
     { label: t('session.terminals'), icon: 'terminal', onSelect: () => setDialog('terminals'), disabled: !hasThread },
     { label: t('session.folder'), icon: 'folder', onSelect: () => setDialog('folder'), disabled: running },
     { label: t('session.export'), icon: 'download', onSelect: () => clientCommand('/export') },
@@ -394,8 +398,11 @@ export function SessionView({
           <button
             type="button"
             className="btn small"
-            onClick={() => setFilesVisible(!filesOpen)}
-            aria-pressed={filesOpen}
+            onClick={() => {
+              setFilesVisible(sidechatOpen || !filesOpen);
+              setSidechatOpen(false);
+            }}
+            aria-pressed={filesOpen && !sidechatOpen}
             disabled={session.workspacePath === null}
             title={session.workspacePath === null ? t('files.unavailable') : t('session.files')}
           >
@@ -504,7 +511,8 @@ export function SessionView({
           }}
         />
       </div>
-      {filesOpen && session.workspacePath !== null ? (
+      <Sidechat sessionId={session.id} open={sidechatOpen} onClose={() => setSidechatOpen(false)} />
+      {filesOpen && !sidechatOpen && session.workspacePath !== null ? (
         <FilesPanel startPath={session.workspacePath} sessionId={session.id} onAttach={attach} onClose={() => setFilesVisible(false)} />
       ) : null}
       {dialog === 'rename' ? (

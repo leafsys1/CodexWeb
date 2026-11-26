@@ -180,6 +180,7 @@ export const USED_CLIENT_REQUESTS = [
   'account/read',
   'account/rateLimits/read',
   'thread/fork',
+  'thread/sample',
   'thread/revert',
   'turn/steer',
   'thread/compact/start',

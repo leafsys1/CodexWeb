@@ -18,7 +18,7 @@ export function statusTone(s: RequestStatus): string {
   return 'bad';
 }
 
-const KIND_KEYS = { prompt: 'requests.kind.prompt', review: 'turn.kind.review', compact: 'turn.kind.compact', shell: 'turn.kind.shell', auto: 'turn.kind.auto' } as const;
+const KIND_KEYS = { prompt: 'requests.kind.prompt', review: 'turn.kind.review', compact: 'turn.kind.compact', shell: 'turn.kind.shell', auto: 'turn.kind.auto', sidechat: 'session.sidechat' } as const;
 
 function kindLabel(t: (k: MessageKey) => string, kind: string): string {
   return kind in KIND_KEYS ? t(KIND_KEYS[kind as keyof typeof KIND_KEYS]) : kind;
