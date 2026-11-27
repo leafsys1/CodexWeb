@@ -8,10 +8,9 @@ import { Icon, type IconName } from '../../icons';
 import { PanelResizer } from '../../components/PanelResizer';
 import { usePanelWidth } from '../../components/panelSizing';
 import { TextEditorDialog, canEditText } from './TextEditorDialog';
-import { ReadableImage } from '../../components/ImageViewer';
-import { HtmlPreviewDialog, isHtmlFile } from '../../components/HtmlPreviewDialog';
+import { FilePreviewDialog } from '../../components/FilePreviewDialog';
+import { isHtmlFile } from '../../components/HtmlPreviewDialog';
 
-const TEXT_PREVIEW_MAX = 1024 * 1024;
 
 function iconFor(e: FileEntry): IconName {
   if (e.type === 'dir') return 'folder';
@@ -21,62 +20,12 @@ function iconFor(e: FileEntry): IconName {
   return 'file';
 }
 
-export function PreviewDialog({ entry, sessionId, onClose, onAttach, onReference, onEdit }: { entry: FileEntry; sessionId?: string; onClose: () => void; onAttach?: (e: FileEntry) => void; onReference?: (e: FileEntry) => void; onEdit?: () => void }) {
-  const { t } = useI18n();
-  const [text, setText] = useState<string | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const url = fileUrl(entry.path, 'view', sessionId);
-  const isText = !isHtmlFile(entry.name) && !entry.media && entry.mime !== null && (entry.mime.startsWith('text/') || entry.mime === 'application/json');
-  useEffect(() => {
-    if (!isText || (entry.size ?? 0) > TEXT_PREVIEW_MAX) return;
-    fetch(url, { credentials: 'same-origin' })
-      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
-      .then(setText)
-      .catch(setError);
-  }, [url, isText, entry.size]);
-  if (entry.type==='file' && isHtmlFile(entry.name)) return <HtmlPreviewDialog source={{path:entry.path,name:entry.name,sessionId}} onClose={onClose} onEdit={onEdit}
+export function PreviewDialog({entry,sessionId,workspaceRoot,onClose,onAttach,onReference,onEdit}:{entry:FileEntry;sessionId?:string;workspaceRoot?:string|null;onClose:()=>void;onAttach?:(e:FileEntry)=>void;onReference?:(e:FileEntry)=>void;onEdit?:()=>void}) {
+  return <FilePreviewDialog source={{path:entry.path,name:entry.name,sessionId,workspaceRoot,mime:entry.mime,size:entry.size}} onClose={onClose} onEdit={onEdit}
     onReference={onReference?()=>{onReference(entry);onClose();}:undefined} onAttach={onAttach?()=>{onAttach(entry);onClose();}:undefined}/>;
-  return (
-    <Modal
-      title={entry.name}
-      onClose={onClose}
-      wide
-      footer={
-        <>
-          {onEdit ? <button type="button" className="btn" onClick={onEdit}>{t('files.edit')}</button> : null}
-          {onReference ? <button type="button" className="btn" onClick={()=>{onReference(entry);onClose();}}>{t('files.reference')}</button> : null}
-          {onAttach ? (
-            <button type="button" className="btn" onClick={() => { onAttach(entry); onClose(); }}>
-              <Icon name="clip" size={15} />
-              {t('files.attach')}
-            </button>
-          ) : null}
-          <a className="btn primary" href={fileUrl(entry.path, 'download', sessionId)} download>
-            <Icon name="download" size={15} />
-            {t('common.download')}
-          </a>
-        </>
-      }
-    >
-      {entry.media === 'image' ? (
-        <ReadableImage source={{url,name:entry.name,download:fileUrl(entry.path,'download',sessionId)}} lazy={false}/>
-      ) : entry.media === 'video' ? (
-        <video className="preview-media" src={url} controls autoPlay playsInline />
-      ) : entry.media === 'audio' ? (
-        <audio src={url} controls autoPlay style={{ width: '100%' }} />
-      ) : isText && (entry.size ?? 0) <= TEXT_PREVIEW_MAX ? (
-        error ? <ErrorAlert error={error} /> : text === null ? <Spinner /> : <pre className="preview-text">{text}</pre>
-      ) : (
-        <p className="muted">{t('files.noPreview')}</p>
-      )}
-      <p className="muted mono" style={{ fontSize: 12 }}>
-        {entry.path} · {fmtBytes(t, entry.size)}
-      </p>
-    </Modal>
-  );
 }
 
-export function FilesPanel({ startPath, sessionId, onAttach, onReference, onClose }: { startPath: string; sessionId?: string; onAttach?: (e: FileEntry) => void; onReference?: (e: FileEntry) => void; onClose: () => void }) {
+export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onReference, onClose }: { startPath: string; sessionId?: string; workspaceRoot?:string|null; onAttach?: (e: FileEntry) => void; onReference?: (e: FileEntry) => void; onClose: () => void }) {
   const panel = usePanelWidth('files');
   const { t, lang } = useI18n();
   const [dir, setDir] = useState(startPath);
@@ -258,9 +207,9 @@ export function FilesPanel({ startPath, sessionId, onAttach, onReference, onClos
         {supportsTextEdit && context.entry.type!=='link' ? <button type="button" role="menuitem" onClick={()=>{setRenaming(context.entry);setContext(null);}}>{t('files.rename')}</button> : null}
         {context.entry.type!=='link' ? <button type="button" role="menuitem" className="danger" onClick={()=>{setDeleting(context.entry);setContext(null);}}>{t('common.delete')}</button> : null}
       </div> : null}
-      {preview ? <PreviewDialog entry={preview} sessionId={sessionId} onClose={()=>setPreview(null)} onAttach={onAttach} onReference={onReference?reference:undefined}
+      {preview ? <PreviewDialog entry={preview} sessionId={sessionId} workspaceRoot={workspaceRoot} onClose={()=>setPreview(null)} onAttach={onAttach} onReference={onReference?reference:undefined}
         onEdit={supportsTextEdit&&canEditText(preview)?()=>{setEditor(preview);setPreview(null);}:undefined} /> : null}
-      {editor ? <TextEditorDialog entry={editor} onClose={()=>setEditor(null)} onReference={onReference?reference:undefined} onSaved={()=>void load()} onPreview={isHtmlFile(editor.name)?()=>{setPreview(editor);setEditor(null);}:undefined}/> : null}
+      {editor ? <TextEditorDialog entry={editor} onClose={()=>setEditor(null)} onReference={onReference?reference:undefined} onSaved={()=>void load()} onPreview={()=>{setPreview(editor);setEditor(null);}}/> : null}
       {creating ? <FileNameDialog title={t('files.newFile')} initial="" onClose={()=>setCreating(false)} onSubmit={async name=>{
         const res=await post<{path:string}>('/api/files/create',{path:dir?dir+'/'+name:name});
         setCreating(false);void load();setSelected(res.path);setEditor({name,path:res.path,type:'file',size:0,mtime:null,mime:null,media:null});

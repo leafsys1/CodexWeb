@@ -1,6 +1,6 @@
 # CodexWeb_team 部署手册
 
-`CodexWeb_team` 是 CodexWeb 的 Docker 部署分支，保留完整 Web 应用源码、AGY 集成源码、依赖锁文件及容器启动和测试脚本。使用同一个容器部署 CodexWeb、Google Antigravity（AGY）和 DeepSeek Harness（DSH），三个服务通过各自的账户或 API Key 登录，Web 入口均由 CodexWeb 提供访问控制。此版本合入截至 2026-11-27 的线上 CodexWeb：紧凑的分层项目树、默认项目及子项目选择、运行会话置顶、侧栏状态记忆、紧凑导航和会话栏；历史消息原地编辑重发、Goal 原生暂停与 Steer、侧聊拖宽；多图片草稿、工作区文件引用与在线编辑、HTML 沙箱预览及交互图表、长图阅读器、子代理显示等。
+`CodexWeb_team` 是 CodexWeb 的 Docker 部署分支，保留完整 Web 应用源码、AGY 集成源码、依赖锁文件及容器启动和测试脚本。使用同一个容器部署 CodexWeb、Google Antigravity（AGY）和 DeepSeek Harness（DSH），三个服务通过各自的账户或 API Key 登录，Web 入口均由 CodexWeb 提供访问控制。此版本合入截至 2026-11-27 的线上 CodexWeb：紧凑的分层项目树、默认项目及子项目选择、运行会话置顶、侧栏状态记忆、紧凑导航和会话栏；历史消息原地编辑重发、Goal 原生暂停与 Steer、侧聊拖宽；多图片草稿、工作区文件引用与在线编辑、HTML 沙箱预览及交互图表、长图阅读器、子代理显示等；r2 新增统一文件预览器，支持 Markdown 格式化与源码切换、PDF.js 本地渲染、CSV/TSV 表格、JSON 代码预览、DOCX/XLSX/PPTX 内容预览及统一下载入口。
 
 ## 1. 版本与环境
 
@@ -8,8 +8,8 @@ Docker Hub 镜像 [leafsys1/codexweb](https://hub.docker.com/r/leafsys1/codexweb
 
 | 项目 | 发布版本及说明 |
 | --- | --- |
-| 镜像标签 | `leafsys1/codexweb:20261127-r1`、`leafsys1/codexweb:latest`（后者可能更新） |
-| 已验证镜像摘要 | `sha256:8e00daa02565ca60d13ea46c62ad1378ada9e4f0b69b4db670a7e25574508b16`（版本标签及 `latest` 发布时相同） |
+| 镜像标签 | `leafsys1/codexweb:20261127-r2`、`leafsys1/codexweb:latest`（后者可能更新） |
+| 已验证镜像摘要 | `sha256:0aa8a2f7b7e8c893e2333f7a3014f96de2d1a8b712dfd8e7837ca3701e71f9ee`（版本标签及 `latest` 发布时相同） |
 | 平台 | Linux x86-64（`linux/amd64`） |
 | Codex CLI | 0.171.0 |
 | DSH | 0.2.2-rc.1 |
@@ -43,7 +43,7 @@ docker ps --filter name=codexweb
 docker logs -f codexweb
 ```
 
-按 Ctrl+C 退出日志查看，容器继续运行。如需固定版本，使用镜像 `leafsys1/codexweb:20261127-r1`，或通过 `docker image inspect --format '{{index .RepoDigests 0}}' leafsys1/codexweb:20261127-r1` 获取拉取后的完整摘要。对应修改拉取和运行命令中的镜像引用。
+按 Ctrl+C 退出日志查看，容器继续运行。如需固定版本，使用镜像 `leafsys1/codexweb:20261127-r2`，或通过 `docker image inspect --format '{{index .RepoDigests 0}}' leafsys1/codexweb:20261127-r2` 获取拉取后的完整摘要。对应修改拉取和运行命令中的镜像引用。
 
 如果 Docker 已有同名容器，先核对其运行状态与挂载目录；只有明确要替换时，才在任务结束并备份数据后停止、移除原容器。避免将新的发布实例直接覆盖共享的工作区或私有状态。
 
@@ -259,14 +259,16 @@ docker compose -f compose.yaml -f compose.local.yaml up -d --pull never
 
 ## 9. 已验证范围与复验
 
+文档预览采用本地静态资源，不依赖外部 CDN：PDF.js 浏览器渲染、Markdown 格式化及源码切换、CSV/TSV 表格、JSON 与代码预览；OOXML（DOCX/XLSX/PPTX）为内容预览，完整 Office 排版请下载原文件。
+
 2026-11-27 在 Linux x86-64 上对本次发布候选完成独立新容器验收、Docker Compose 浏览器实际访问检查，以及同一持久化目录删除、重建容器的恢复检查。
 
 | 项目 | 发布版本验证结果 |
 | --- | --- |
-| CodexWeb | HTTP 健康检查、新用户初始化、集成访问控制通过；类型检查及 43 个测试文件、291 项回归测试通过 |
+| CodexWeb | HTTP 健康检查、新用户初始化、集成访问控制通过；类型检查及 44 个测试文件、293 项回归测试通过 |
 | 子代理显示 | 容器空白会话的子代理列表接口及子代理相关回归用例通过；已登录账号的实际子代理执行由部署者验证 |
 | Codex | 官方设备码申请与取消通过；原生 CLI 在隔离的本地模拟服务中验证父子项目规则和 Skill 继承 |
-| 最新交互与 Compose | 实际镜像的 Web 静态资源、紧凑顶栏、默认项目、新建会话、文本读取/保存/重命名、HTML 交互预览及嵌套项目通过；Compose 浏览器访问 CodexWeb、DSH、AGY 入口通过 |
+| 最新交互与 Compose | 实际镜像的 Web 静态资源、紧凑顶栏、默认项目、新建会话、文本读取/保存/重命名、HTML 交互预览及嵌套项目通过；r2 追加实际镜像浏览器对 Markdown/CSV/JSON/PDF/DOCX/XLSX/PPTX 的统一预览、下载入口和 PDF 翻页验收；Compose 浏览器访问 CodexWeb、DSH、AGY 入口通过 |
 | AGY | 官方安装器下载 1.5.18、网页静态资源通过认证网关加载、官方 Google 授权发起与取消通过；ACP 与历史会话等 4 项模拟测试通过 |
 | DSH | 原生网页认证接入通过；本地模拟 API 服务的合成 API Key 可完成原生 Messages 流式请求 |
 | 宿主机挂载 | 非 root 用户可读写工作区，容器重新创建后状态及集成恢复；本地合成 Secret Service 凭据可恢复 |
@@ -278,7 +280,7 @@ docker compose -f compose.yaml -f compose.local.yaml up -d --pull never
 如需自动复验，可在仓库根目录使用独立空白状态的临时容器执行验收脚本。要求 Docker、Python 3，且本机 `18787` 端口空闲、官方服务可访问。此脚本会实际发起和取消官方登录流程，使用模拟模型服务测试 DSH，以及检查工作区和私有状态的容器重建持久性。请勿提供真实账号凭据。
 
 ```bash
-python3 docker/smoke-test.py --image leafsys1/codexweb:20261127-r1 --port 18787
+python3 docker/smoke-test.py --image leafsys1/codexweb:20261127-r2 --port 18787
 ```
 
 若需使用代理，脚本可通过 `--proxy-env-file` 接收仅供本次复验使用的私有运行环境文件（格式为 Docker `--env-file`），不要提交此文件。复验将创建、移除自身的临时容器及测试目录，并输出检查结果；不会替代各使用者自己的实际账号授权和推理请求检查。
@@ -292,4 +294,4 @@ python3 docker/smoke-test.py --image leafsys1/codexweb:20261127-r1 --port 18787
 
 ### Compose 自定义镜像和端口
 
-`CODEXWEB_IMAGE` 可固定到 `leafsys1/codexweb:20261127-r1`；`CODEXWEB_BIND` 与 `CODEXWEB_PORT` 分别控制宿主绑定地址和端口。修改端口时同时调整 `CC_PUBLIC_ORIGIN`。默认仍只绑定 `127.0.0.1:8787`。
+`CODEXWEB_IMAGE` 可固定到 `leafsys1/codexweb:20261127-r2`；`CODEXWEB_BIND` 与 `CODEXWEB_PORT` 分别控制宿主绑定地址和端口。修改端口时同时调整 `CC_PUBLIC_ORIGIN`。默认仍只绑定 `127.0.0.1:8787`。

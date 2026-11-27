@@ -1,7 +1,8 @@
 import type { MainDraft } from './mainChatDraft';
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ImageViewer, ReadableImage, type ImageSource } from '../../components/ImageViewer';
-import { HtmlPreviewDialog, type HtmlPreviewSource, isHtmlFile } from '../../components/HtmlPreviewDialog';
+import { FilePreviewDialog } from '../../components/FilePreviewDialog';
+import { filePreviewSource,type FilePreviewSource } from '../../filePreview';
 import type { ApprovalDecision, ApprovalInfo, AutoReview, MediaRef, PendingQuestion, SessionInfo, TranscriptEntry, TurnEndData, TurnKind } from '../../../../shared/api.js';
 import type { FileUpdateChange, ThreadItem, TurnPlanStep, UserInput } from '../../../../shared/codex.js';
 import { fileUrl, post } from '../../api';
@@ -71,7 +72,7 @@ function Markdown({ text, ctx, visualItemId, visualReady = false }: { text: stri
   }, [text, root, base, sessionId, visualItemId]);
   const ref = useRef<HTMLDivElement>(null);
   const [viewImage,setViewImage] = useState<ImageSource|null>(null);
-  const [viewHtml,setViewHtml] = useState<HtmlPreviewSource|null>(null);
+  const [viewFile,setViewFile] = useState<FilePreviewSource|null>(null);
   // A copy button on every code block (added after render: the HTML itself stays sanitized text).
   useEffect(() => {
     const root = ref.current;
@@ -98,21 +99,19 @@ function Markdown({ text, ctx, visualItemId, visualReady = false }: { text: stri
       setViewImage({url:target.currentSrc||target.src,name:target.alt||t('image.view')});
     };
     for (const img of root.querySelectorAll<HTMLImageElement>('img')) {img.tabIndex=0;img.setAttribute('role','button');img.setAttribute('aria-label',t('image.view')+': '+img.alt);img.classList.add('markdown-image-open');}
-    const openHtml=(event:MouseEvent)=>{
+    const openFile=(event:MouseEvent)=>{
       if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||event.defaultPrevented)return;
       const anchor=event.target instanceof Element?event.target.closest('a'):null;
-      if(!anchor)return;const link=new URL(anchor.href,location.origin);
-      if(link.origin!==location.origin||link.pathname!=='/api/files/html-preview')return;
-      const path=link.searchParams.get('path');if(!path||!isHtmlFile(path))return;
-      event.preventDefault();setViewHtml({path,name:path.split('/').pop()||path,sessionId:link.searchParams.get('session')??undefined,fragment:link.hash});
+      if(!anchor)return;const file=filePreviewSource(anchor.href,location.origin,ctx.workspaceRoot);if(!file)return;
+      event.preventDefault();setViewFile(file);
     };
-    root.addEventListener('click',openImage);root.addEventListener('keydown',openImage);root.addEventListener('click',openHtml);
+    root.addEventListener('click',openImage);root.addEventListener('keydown',openImage);root.addEventListener('click',openFile);
     const removeMermaid = attachMermaidDiagrams(root, { title: t('diagram.title'), source: t('diagram.source'), zoomIn: t('diagram.zoomIn'), zoomOut: t('diagram.zoomOut'), download: t('diagram.download'), open: t('diagram.open'), fit: t('diagram.fit'), fitWidth: t('diagram.fitWidth'), close: t('common.close'), dragHint: t('diagram.dragHint') });
     const removeVisual = visualItemId ? attachInlineVisualizations(root,nonce,refs,sessionId,visualItemId,visualReady,
       {loading:t('visualization.loading'),unavailable:t('visualization.unavailable'),retry:t('common.retry'),title:t('visualization.title'),sizing:t('visualization.sizing'),open:t('common.open')}) : () => {};
-    return () => { root.removeEventListener('click',openImage);root.removeEventListener('keydown',openImage);root.removeEventListener('click',openHtml);removeMermaid(); removeVisual(); };
+    return () => { root.removeEventListener('click',openImage);root.removeEventListener('keydown',openImage);root.removeEventListener('click',openFile);removeMermaid(); removeVisual(); };
   }, [html, t, nonce, refs, sessionId, visualItemId, visualReady]);
-  return <><div className="markdown" ref={ref} dangerouslySetInnerHTML={{ __html: html }} />{viewImage ? <ImageViewer source={viewImage} onClose={()=>setViewImage(null)}/> : null}{viewHtml ? <HtmlPreviewDialog source={viewHtml} onClose={()=>setViewHtml(null)}/> : null}</>;
+  return <><div className="markdown" ref={ref} dangerouslySetInnerHTML={{ __html: html }} />{viewImage ? <ImageViewer source={viewImage} onClose={()=>setViewImage(null)}/> : null}{viewFile ? <FilePreviewDialog source={viewFile} onClose={()=>setViewFile(null)}/> : null}</>;
 }
 
 function CopyText({ text }: { text: string }) {

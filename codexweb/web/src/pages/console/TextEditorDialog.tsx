@@ -4,11 +4,12 @@ import { get, put, qs } from '../../api';
 import { ErrorAlert, Modal, Spinner } from '../../components/ui';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
+import { previewKind } from '../../filePreview';
 
 const TEXT_MAX = 1024 * 1024;
-export function canEditText(entry: FileEntry): boolean {
-  return entry.type === 'file' && (entry.size ?? 0) <= TEXT_MAX &&
-    (!entry.mime || entry.mime.startsWith('text/') || entry.mime === 'application/json' || entry.mime === 'image/svg+xml');
+export function canEditText(entry:FileEntry):boolean {
+  if(entry.type!=='file'||(entry.size??0)>TEXT_MAX)return false;
+  return ['html','markdown','csv','json','text'].includes(previewKind(entry.name,entry.mime)) || entry.mime==='image/svg+xml';
 }
 
 interface TextDocument { text: string; revision: string; path: string }
@@ -66,7 +67,7 @@ export function TextEditorDialog({ entry, onClose, onReference, onSaved, onPrevi
   const lineNumbers = wrap ? '' : Array.from({length:Math.min(lines,30000)},(_,i)=>String(i+1)).join('\n');
   return <Modal title={entry.name} onClose={close} wide className="file-editor-dialog" closeOnBackdropClick={false}
     footer={<>
-      {onPreview ? <button type="button" className="btn" disabled={dirty||busy||!document} onClick={onPreview}><Icon name="eye" size={15}/>{t('files.previewHtml')}</button> : null}
+      {onPreview ? <button type="button" className="btn" disabled={dirty||busy||!document} onClick={onPreview}><Icon name="eye" size={15}/>{t(/\.html?$/i.test(entry.name)?'files.previewHtml':'files.preview')}</button> : null}
       {onReference ? <button type="button" className="btn" onClick={()=>onReference(entry)}>{t('files.reference')}</button> : null}
       <button type="button" className="btn" onClick={close}>{t('common.close')}</button>
       <button type="button" className="btn primary" disabled={!dirty || busy} onClick={()=>void save()}>
