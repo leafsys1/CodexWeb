@@ -129,7 +129,7 @@ User and intermediate messages reveal their copy controls and small gray date/ti
 
 The file panel remembers the browser’s last manual visibility choice across reloads and session switches. After each ordinary or Goal turn ends, adjacent tool and reasoning entries collapse into an execution group. Running tools, user prompts, intermediate messages and final answers retain their existing presentation. Counts exclude empty hidden reasoning. See the [2026-11-17 implementation and validation record](docs/fixes/2026-11-17-conversation-reading.md).
 
-Interrupted turns do not automatically scan the workspace for media. Completed-turn scans skip build output such as `dist`, and previously collected workspace media is collapsed but remains accessible. See the [media collection fix](docs/fixes/2026-11-20-interrupted-media.md).
+Workspace file links and media returned by tools can be opened directly. Expand the historical attachment section to see previously collected files.
 
 ## Skill search and Agent questions
 

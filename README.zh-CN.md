@@ -150,7 +150,7 @@ systemctl --user enable --now codexweb.service
 
 预览交互与 DSH 返回按钮的后续修正见 [交互修复记录](docs/fixes/2026-11-17-preview-hover-and-dsh-return.md)。
 
-中断轮次不会自动扫描工作区媒体。正常完成时跳过 `dist` 等构建目录，历史自动收集的媒体默认折叠，仍可展开查看。详见 [媒体收集修复记录](docs/fixes/2026-11-20-interrupted-media.md)。
+回复中的工作区文件链接和工具返回的媒体可直接查看。历史自动收集的附件默认折叠，可展开查看。
 
 ## 技能搜索与 Agent 问答
 

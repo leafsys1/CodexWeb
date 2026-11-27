@@ -251,7 +251,7 @@ export function Composer({
         return;
       }
     }
-    if (e.key === 'Enter' && !e.altKey && (e.ctrlKey || e.metaKey)) {
+    if (e.key === 'Enter' && !e.altKey && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       if (e.repeat) return;
       void submit(e.shiftKey && (e.ctrlKey || e.metaKey) ? 'steer' : 'send');
@@ -373,7 +373,7 @@ export function Composer({
               onPaste={event => { if (canAttach) pasteAttachments(event, upload); }}
               placeholder={running ? t('composer.steerPlaceholder') : t('composer.placeholder')}
               rows={2}
-              enterKeyHint="enter"
+              enterKeyHint="send"
               aria-autocomplete="list"
               aria-expanded={matches.length > 0}
             />

@@ -18,16 +18,25 @@ it('adopts a native Goal turn while the preceding turn is still finalizing media
   let entered!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const finishing = new Promise<void>((resolve) => { entered = resolve; });
-  const original = h.runtime.workspace.scanMedia.bind(h.runtime.workspace);
-  let first = true;
-  h.runtime.workspace.scanMedia = async (...args: Parameters<typeof original>) => {
-    if (first) { first = false; entered(); await gate; }
+  const original = h.runtime.media.fromPath.bind(h.runtime.media);
+  const capture = vi.spyOn(h.runtime.media, 'fromPath').mockImplementationOnce(async (...args) => {
+    entered();
+    await gate;
     return original(...args);
-  };
+  });
+  const nativeDone = new Promise<void>((resolve) => {
+    const finished = (method: string, params: { threadId?: string }) => {
+      if (method !== 'turn/completed' || params?.threadId !== h!.runtime.sessions.get(session.id)?.thread_id) return;
+      h!.runtime.bridge.off('notification', finished);
+      resolve();
+    };
+    h!.runtime.bridge.on('notification', finished);
+  });
   const initialDone = waitForEvent(h, session.id, 'turn_completed');
   try {
-    expect((await client.post(`/api/sessions/${session.id}/turns`, { text: 'hello' })).statusCode).toBe(200);
-    await finishing;
+    expect((await client.post(`/api/sessions/${session.id}/turns`, { text: 'make an image and a video' })).statusCode).toBe(200);
+    await Promise.all([finishing, nativeDone]);
+    expect(events.some((event) => event.type === 'turn_completed')).toBe(false);
     expect((await client.post(`/api/sessions/${session.id}/goal`, { objective: 'autostart a bounded test step' })).statusCode).toBe(200);
     const deadline = Date.now() + 5000;
     while (!events.some((event) => event.type === 'turn_completed' && event.end.kind === 'auto') && Date.now() < deadline) {
@@ -38,6 +47,7 @@ it('adopts a native Goal turn while the preceding turn is still finalizing media
   } finally {
     release();
     await initialDone;
+    capture.mockRestore();
   }
 });
 

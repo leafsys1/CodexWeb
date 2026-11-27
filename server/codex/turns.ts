@@ -31,7 +31,6 @@ import type { AuditLog, EventContext } from '../services/audit.js';
 import type { MediaStore } from '../services/media.js';
 import type { RequestLog } from '../services/requests.js';
 import type { SessionRow, SessionStore } from '../services/sessions.js';
-import type { Workspace } from '../services/workspace.js';
 import type { BridgeLogger, CodexBridge } from './bridge.js';
 import { RpcError, type RpcId } from './rpc.js';
 
@@ -107,8 +106,6 @@ interface ActiveTurn {
   settings: EffectiveSettings;
   apiKey: KeyContext | null;
   quotaStop: boolean;
-  scanDir: string | null;
-  attachmentRels: Set<string>;
   finished: boolean;
   turnIdWaiters: Array<(id: string | null) => void>;
   doneWaiters: Array<() => void>;
@@ -231,7 +228,6 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       bridge: CodexBridge;
       sessions: SessionStore;
       requests: RequestLog;
-      workspace: Workspace;
       media: MediaStore;
       audit: AuditLog;
       logger: BridgeLogger;
@@ -441,9 +437,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     prompt: string;
     settings: EffectiveSettings;
     apiKey: KeyContext | null;
-    attachments?: Attachment[];
   }): ActiveTurn {
-    const relCwd = this.deps.sessions.workspacePath(opts.session.cwd);
     return {
       requestId: opts.requestId,
       kind: opts.kind,
@@ -466,8 +460,6 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       settings: opts.settings,
       apiKey: opts.apiKey,
       quotaStop: false,
-      scanDir: relCwd === null ? null : opts.session.cwd,
-      attachmentRels: new Set((opts.attachments ?? []).map((a) => a.rel)),
       finished: false,
       turnIdWaiters: [],
       doneWaiters: [],
@@ -527,7 +519,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     }
 
     const requestId = requests.start(base);
-    const turn = this.newTurn({ requestId, kind: 'prompt', session, prompt: opts.text, settings, apiKey, attachments: opts.attachments });
+    const turn = this.newTurn({ requestId, kind: 'prompt', session, prompt: opts.text, settings, apiKey });
     this.bySession.set(session.id, turn);
     this.armKeyExpiry(turn);
 
@@ -1050,7 +1042,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     await Promise.allSettled([...t.pendingItems]);
     await t.modelRead;
     if (t.modelSource === 'unknown') await this.captureTurnModel(t);
-    const { sessions, requests, workspace } = this.deps;
+    const { sessions, requests } = this.deps;
 
     for (const [id, a] of this.approvals) {
       if (a.info.sessionId === t.session.id && a.info.turnId === t.turnId) this.respondApproval(id, 'decline', 'cancelled', {});
@@ -1083,18 +1075,6 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       error = 'The API key reached its token quota, so the turn was stopped.';
     }
 
-    let produced: MediaRef[] = [];
-    // Workspace timestamps can include unrelated files copied during a stopped turn.
-    if (t.scanDir && status === 'completed') {
-      produced = await workspace.scanMedia(t.scanDir, t.startedAt - 2000, t.attachmentRels).catch(() => []);
-    }
-    const seen = new Set<string>();
-    for (const live of t.items.values()) for (const m of live.media) seen.add(`${m.source}:${m.path}`);
-    produced = produced.filter((m) => !seen.has(`${m.source}:${m.path}`));
-    if (produced.length > 0) {
-      sessions.addTranscript(t.session.id, { requestId: t.requestId, turnId: t.turnId, itemId: null, kind: 'media', data: { files: produced } });
-    }
-
     const durationMs = turn?.durationMs ?? Date.now() - t.startedAt;
     const end: TurnEndData = {
       startedAt: timestampSeconds(turn?.startedAt) ?? t.startedAt,
@@ -1113,14 +1093,14 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     };
     // The prompt is kept so history still shows it when Codex never echoed a userMessage.
     sessions.addTranscript(t.session.id, { requestId: t.requestId, turnId: t.turnId, itemId: null, kind: 'turnEnd', data: { ...end, prompt: t.prompt } });
-    const mediaCount = produced.length + [...t.items.values()].reduce((s, l) => s + l.media.length, 0);
+    const mediaCount = [...t.items.values()].reduce((s, l) => s + l.media.length, 0);
     requests.finish(t.requestId, { status, error, durationMs, mediaCount, model: t.model });
     sessions.touch(t.session.id);
 
     // A successor may already own these maps; never clear its binding here.
     if (this.bySession.get(t.session.id) === t) this.bySession.delete(t.session.id);
     if (t.threadId && this.byThread.get(t.threadId) === t) this.byThread.delete(t.threadId);
-    this.emitEvent(t.session.id, { type: 'turn_completed', requestId: t.requestId, turnId: t.turnId, end, media: produced });
+    this.emitEvent(t.session.id, { type: 'turn_completed', requestId: t.requestId, turnId: t.turnId, end, media: [] });
     this.emitSessionUpdated(t.session.id);
     for (const w of t.doneWaiters.splice(0)) w();
     if (t.kind !== 'shell') void this.deps.bridge.refreshRateLimits();

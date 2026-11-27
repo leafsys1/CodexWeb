@@ -616,7 +616,7 @@ export function SessionView({
       {sideRequest ? (
         <SideChatPanel parent={{ ...session, running }} models={models} workspaceRoot={workspaceRoot} request={sideRequest} onClose={closeSideChat} disabledReason={disabledReason} />
       ) : filesOpen && session.workspacePath !== null ? (
-        <FilesPanel startPath={session.workspacePath} sessionId={session.id} onAttach={attach} onReference={entry => setMentions(prev => prev.some(x => x.path === entry.path) ? prev : [...prev, {path:entry.path,name:entry.name}])} onClose={() => setFilesVisible(false)} />
+        <FilesPanel startPath={session.workspacePath} sessionId={session.id} workspaceRoot={workspaceRoot} onAttach={attach} onReference={entry => setMentions(prev => prev.some(x => x.path === entry.path) ? prev : [...prev, {path:entry.path,name:entry.name}])} onClose={() => setFilesVisible(false)} />
       ) : null}
       {dialog === 'rename' ? (
         <RenameDialog

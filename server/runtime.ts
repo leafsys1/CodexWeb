@@ -79,7 +79,6 @@ export async function createRuntime(config: AppConfig, opts: RuntimeOptions): Pr
     bridge,
     sessions,
     requests,
-    workspace,
     media,
     audit: stores.audit,
     logger: opts.logger,

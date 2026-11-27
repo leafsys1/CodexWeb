@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { FileEntry, MediaRef } from '../../shared/api.js';
+import type { FileEntry } from '../../shared/api.js';
 import { ApiError } from '../lib/errors.js';
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -101,11 +101,6 @@ export function sanitizeFilename(name: string): string | null {
   return n;
 }
 
-const SKIP_DIRS = new Set(['node_modules', '__pycache__', 'venv', 'target', 'bower_components', 'dist']);
-
-function skipMediaDirectory(name: string): boolean {
-  return name.startsWith('.') || SKIP_DIRS.has(name);
-}
 const pathInvalid = () => new ApiError(400, 'path_invalid');
 const outside = () => new ApiError(403, 'path_outside_workspace');
 
@@ -444,36 +439,5 @@ export class Workspace {
     if (!r.exists) throw new ApiError(404, 'file_not_found');
     const lst = await fsp.lstat(r.abs);
     await fsp.rm(r.abs, { recursive: lst.isDirectory(), force: false });
-  }
-
-  /** Media files created or modified under `absDir` since `sinceMs` (bounded walk, no symlinks). */
-  async scanMedia(absDir: string, sinceMs: number, exclude: Set<string> = new Set(), maxResults = 50): Promise<MediaRef[]> {
-    const relDir = this.relOf(absDir);
-    if (relDir === null || relDir.split('/').some(skipMediaDirectory)) return [];
-    const found: Array<MediaRef & { mtime: number }> = [];
-    let visited = 0;
-    const walk = async (dir: string, depth: number): Promise<void> => {
-      if (depth > 6 || found.length >= maxResults) return;
-      const dirents = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
-      for (const d of dirents) {
-        if (++visited > 20_000 || found.length >= maxResults) return;
-        const abs = path.join(dir, d.name);
-        if (d.isDirectory()) {
-          if (skipMediaDirectory(d.name)) continue;
-          await walk(abs, depth + 1);
-        } else if (d.isFile()) {
-          const mime = mimeFor(d.name);
-          const kind = mediaKind(mime);
-          if (!kind) continue;
-          const rel = this.relOf(abs);
-          if (rel === null || exclude.has(rel)) continue;
-          const st = await fsp.stat(abs).catch(() => null);
-          if (!st || st.mtimeMs < sinceMs) continue;
-          found.push({ kind, source: 'workspace', path: rel, name: d.name, mime: mime!, size: st.size, mtime: st.mtimeMs });
-        }
-      }
-    };
-    await walk(path.resolve(absDir), 0);
-    return found.sort((a, b) => a.mtime - b.mtime).map(({ mtime: _m, ...ref }) => ref);
   }
 }

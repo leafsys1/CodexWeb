@@ -503,10 +503,10 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
         </div> : null}
         <textarea ref={input} value={draft.text} readOnly={busy} onChange={event => updateSideComposer(session.id, { draft: { ...sideComposer(session.id).draft, text: event.target.value } })}
           onPaste={event => { if (canAttach) pasteAttachments(event, chooseFiles); }}
-          rows={2} enterKeyHint="enter" placeholder={t(canSteer ? 'composer.steerPlaceholder' : 'sideChat.placeholder')} aria-label={t('sideChat.placeholder')}
+          rows={2} enterKeyHint="send" placeholder={t(canSteer ? 'composer.steerPlaceholder' : 'sideChat.placeholder')} aria-label={t('sideChat.placeholder')}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-            if (event.key === 'Enter' && !event.altKey && (event.ctrlKey || event.metaKey)) {
+            if (event.key === 'Enter' && !event.altKey && (!event.shiftKey || event.ctrlKey || event.metaKey)) {
               event.preventDefault();
               if (!event.repeat) void submit(running && event.shiftKey ? 'steer' : 'send');
             }

@@ -95,20 +95,6 @@ describe('workspace confinement', () => {
     expect(Buffer.byteLength(sanitizeFilename(`${'长'.repeat(200)}.png`)!)).toBeLessThanOrEqual(200);
   });
 
-  it('finds newly produced media but skips build outputs, dependencies and excluded files', async () => {
-    const since = Date.now() - 1000;
-    fs.writeFileSync(path.join(ws.realRoot, 'proj', 'chart.png'), 'x');
-    fs.writeFileSync(path.join(ws.realRoot, 'proj', 'node_modules', 'icon.png'), 'x');
-    fs.writeFileSync(path.join(ws.realRoot, 'proj', 'input.jpg'), 'x');
-    const build = path.join(ws.realRoot, 'proj', 'dist', 'web');
-    fs.mkdirSync(build, { recursive: true });
-    fs.writeFileSync(path.join(build, 'logo.png'), 'x');
-    const media = await ws.scanMedia(path.join(ws.realRoot, 'proj'), since, new Set(['proj/input.jpg']));
-    expect(media.map((m) => m.path)).toEqual(['proj/chart.png']);
-    expect(await ws.scanMedia(build, since)).toEqual([]);
-    expect(await ws.scanMedia(outside, since)).toEqual([]);
-  });
-
   it('never deletes the workspace root', async () => {
     await expect(ws.remove('')).rejects.toMatchObject({ code: 'path_invalid' });
     await expect(ws.remove('/')).rejects.toMatchObject({ code: 'path_invalid' });

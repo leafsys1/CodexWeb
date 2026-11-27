@@ -217,14 +217,22 @@ describe('sessions and turns', () => {
     expect(event.type === 'turn_completed' && event.end.status).toBe('usage_limited');
   });
 
-  it('captures images Codex views and media it creates', async () => {
+  it('shows native media items and leaves workspace files available without collecting them', async () => {
     const s = await newSession();
     const done = waitForEvent(h, s.id, 'turn_completed');
+    const copiedAssets = path.join(s.cwd, 'candidate', 'docs', 'images');
+    fs.mkdirSync(copiedAssets, { recursive: true });
+    fs.writeFileSync(path.join(copiedAssets, 'old-screenshot.png'), 'fixture copied into the workspace');
     await client.post(`/api/sessions/${s.id}/turns`, { text: 'make an image and a video' });
     const { event, seen } = await done;
     const viewed = seen.find((e) => e.type === 'item_completed' && e.item.type === 'imageView');
     expect(viewed && viewed.type === 'item_completed' && viewed.media[0]).toMatchObject({ kind: 'image', source: 'workspace', name: 'fake-plot.png' });
-    expect(event.type === 'turn_completed' && event.media.map((m) => m.name)).toEqual(['clip.webm']);
+    expect(event).toMatchObject({ type: 'turn_completed', end: { status: 'completed' }, media: [] });
+    const history = (await client.get(`/api/sessions/${s.id}/history`)).json();
+    expect(history.entries.some((entry: { kind: string }) => entry.kind === 'media')).toBe(false);
+    const video = await client.get(`/api/files/view?path=${encodeURIComponent(`${s.workspacePath}/clip.webm`)}`);
+    expect(video.headers['content-type']).toBe('video/webm');
+    expect(video.statusCode).toBe(200);
     const img = await client.get(`/api/files/view?path=${encodeURIComponent(`${s.workspacePath}/fake-plot.png`)}`);
     expect(img.statusCode).toBe(200);
     expect(img.headers['content-type']).toBe('image/png');
