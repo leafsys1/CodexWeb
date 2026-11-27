@@ -203,6 +203,7 @@ describe('what a key reaches', () => {
     expect(await denied('POST', `/api/sessions/${ownerSession.id}/turns`, { text: 'hi' })).toBe('setting_not_allowed');
     expect(await denied('POST', `/api/sessions/${ownerSession.id}/queue`, { text: 'hi' })).toBe('setting_not_allowed');
     expect(await denied('POST', `/api/sessions/${ownerSession.id}/goal`, { objective: 'keep going' })).toBe('setting_not_allowed');
+    expect(await denied('PATCH', `/api/sessions/${ownerSession.id}/goal`, { status: 'active' })).toBe('setting_not_allowed');
     expect(await denied('PATCH', `/api/sessions/${ownerSession.id}/settings`, { approvalPolicy: 'never' })).toBe('setting_not_allowed');
     expect(await denied('POST', `/api/sessions/${ownerSession.id}/steer`, { text: 'also do this' })).toBe('setting_not_allowed');
     expect(await denied('DELETE', `/api/sessions/${ownerSession.id}`)).toBe('setting_not_allowed');

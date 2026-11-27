@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { BackgroundTerminal, CommandResult, EffectiveSettings, ModelInfo, ReviewTarget, SessionInfo, SessionSettings, SessionStatus, SkillInfo, ThreadGoal } from '../../../../shared/api.js';
-import { del, get, patch, post, qs } from '../../api';
+import { get, patch, post, qs } from '../../api';
 import { keyCapped, sandboxAllowed, useSignedInKey } from '../../auth';
 import { ErrorAlert, InfoTip, Modal, Spinner } from '../../components/ui';
 import { fmtCompact, fmtDuration } from '../../format';
@@ -130,7 +130,7 @@ export function SettingsDialog({ session, onClose, onSaved }: { session: Session
             <label htmlFor="st-roots">
               {t('settings.writableRoots')} <InfoTip text={t('settings.writableRootsHint')} />
             </label>
-            <textarea id="st-roots" className="mono" rows={2} value={roots} onChange={(e) => setRoots(e.target.value)} spellCheck={false} placeholder={t('settings.writableRootsPlaceholder')} />
+            <textarea id="st-roots" className="mono" rows={4} value={roots} onChange={(e) => setRoots(e.target.value)} spellCheck={false} placeholder={t('settings.writableRootsPlaceholder')} />
           </div>
         ) : null}
         <ErrorAlert error={error} />
@@ -231,7 +231,7 @@ export function FeedbackDialog({ url, onClose }: { url: string; onClose: () => v
     );
   }
   return (
-    <Modal title={t('feedback.title')} onClose={onClose}>
+    <Modal title={t('feedback.title')} onClose={onClose} className="writing-dialog">
       <form
         onSubmit={async (e) => {
           e.preventDefault();
@@ -256,7 +256,7 @@ export function FeedbackDialog({ url, onClose }: { url: string; onClose: () => v
         </div>
         <div className="field">
           <label htmlFor="fb-reason">{t('feedback.details')}</label>
-          <textarea id="fb-reason" rows={4} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={4000} />
+          <textarea id="fb-reason" rows={7} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={4000} />
         </div>
         <label className="checkbox" style={{ marginBottom: 12 }}>
           <input type="checkbox" checked={includeLogs} onChange={(e) => setIncludeLogs(e.target.checked)} />
@@ -354,7 +354,7 @@ export function ReviewDialog({ sessionId, onClose, onStarted }: { sessionId: str
   };
   const needsValue = kind !== 'uncommittedChanges';
   return (
-    <Modal title={t('review.title')} onClose={onClose}>
+    <Modal title={t('review.title')} onClose={onClose} className={kind === 'custom' ? 'writing-dialog' : undefined}>
       <form onSubmit={submit}>
         {(['uncommittedChanges', 'baseBranch', 'commit', 'custom'] as const).map((k) => (
           <label key={k} className="checkbox" style={{ marginBottom: 8 }}>
@@ -366,7 +366,7 @@ export function ReviewDialog({ sessionId, onClose, onStarted }: { sessionId: str
           <div className="field" style={{ marginTop: 8 }}>
             <label htmlFor="review-value">{t(REVIEW_VALUE_KEYS[kind as keyof typeof REVIEW_VALUE_KEYS])}</label>
             {kind === 'custom' ? (
-              <textarea id="review-value" rows={4} value={value} onChange={(e) => setValue(e.target.value)} required autoFocus />
+              <textarea id="review-value" rows={8} value={value} onChange={(e) => setValue(e.target.value)} required autoFocus />
             ) : (
               <input id="review-value" className="mono" value={value} onChange={(e) => setValue(e.target.value)} required autoFocus />
             )}
@@ -502,84 +502,94 @@ export function StatusDialog({ sessionId, onClose }: { sessionId: string; onClos
   );
 }
 
-export function GoalDialog({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
+export function GoalDialog({ sessionId, initialGoal, supportsGoalUpdate, readOnly, onClose, onSaved, onDelete }: {
+  sessionId: string;
+  initialGoal: ThreadGoal | null | undefined;
+  supportsGoalUpdate: boolean | undefined;
+  readOnly: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+  onDelete: () => void;
+}) {
   const { t, lang } = useI18n();
-  const [goal, setGoal] = useState<ThreadGoal | null | undefined>(undefined);
-  const [objective, setObjective] = useState('');
-  const [budget, setBudget] = useState('');
+  // Retain the goal the user opened. A background update must not replace their draft.
+  const [goal, setGoal] = useState(initialGoal);
+  const [objective, setObjective] = useState(initialGoal?.objective ?? '');
+  const [budget, setBudget] = useState(String(initialGoal?.tokenBudget ?? ''));
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
-  const updating = useRef(false);
+  const url = `/api/sessions/${sessionId}/goal`;
+  const editing = goal?.status === 'paused' || goal?.status === 'active';
+  const fieldsReadOnly = readOnly || (editing && !supportsGoalUpdate);
   useEffect(() => {
-    get<{ goal: ThreadGoal | null }>(`/api/sessions/${sessionId}/goal`)
-      .then((r) => {
-        setGoal(r.goal);
-        setObjective(r.goal?.objective ?? '');
-        setBudget(r.goal?.tokenBudget?.toString() ?? '');
-      })
-      .catch(setError);
-  }, [sessionId]);
-  const mutate = async (work: () => Promise<unknown>) => {
-    if (updating.current || goal === undefined) return;
-    updating.current = true;
-    setBusy(true);
+    if (goal !== undefined) return;
+    let current = true;
+    get<{ goal: ThreadGoal | null }>(url).then(({ goal: found }) => {
+      if (!current) return;
+      setGoal(found);
+      setObjective(found?.objective ?? '');
+      setBudget(String(found?.tokenBudget ?? ''));
+    }).catch((err) => { if (current) setError(err); });
+    return () => { current = false; };
+  }, [url, goal]);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (fieldsReadOnly || busy || goal === undefined || !objective.trim()) return;
     setError(null);
+    setBusy(true);
+    const tokenBudget = budget ? Number(budget) : null;
     try {
-      await work();
-      onClose();
+      if (editing) {
+        await patch(url, {
+          objective: objective.trim(),
+          expectedStatus: goal.status,
+          ...(tokenBudget !== goal.tokenBudget ? { tokenBudget } : {}),
+        });
+      } else {
+        await post(url, { objective: objective.trim(), tokenBudget });
+      }
+      onSaved();
     } catch (err) {
       setError(err);
-    } finally {
-      updating.current = false;
       setBusy(false);
     }
   };
-  const save = (e: FormEvent) => {
-    e.preventDefault();
-    const method = goal ? patch : post;
-    void mutate(() => method(`/api/sessions/${sessionId}/goal`, { objective: objective.trim(), tokenBudget: budget ? Number(budget) : null }));
-  };
   return (
-    <Modal title={t('goal.title')} onClose={() => { if (!updating.current) onClose(); }} closeOnBackdropClick={false}>
-      <p className="muted" style={{ marginTop: 0 }}>
-        {t('goal.body')}
-      </p>
-      {goal ? (
-        <p>
-          <GoalStatus status={goal.status} />{' '}
-          {t('goal.progress', { tokens: fmtCompact(lang, goal.tokensUsed), time: fmtDuration(t, goal.timeUsedSeconds * 1000) })}
-        </p>
-      ) : null}
-      <form onSubmit={save}>
-        <div className="field">
-          <label htmlFor="goal-objective">{t('goal.objective')}</label>
-          <textarea id="goal-objective" rows={3} value={objective} onChange={(e) => setObjective(e.target.value)} required maxLength={4000} autoFocus />
-        </div>
-        <div className="field">
-          <label htmlFor="goal-budget">{t('goal.budget')}</label>
-          <input id="goal-budget" type="number" min={1} value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="200000" />
-        </div>
-        <ErrorAlert error={error} />
-        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
+    <Modal title={t(editing && !fieldsReadOnly ? 'goal.edit' : 'goal.title')} onClose={busy ? () => undefined : onClose} closeOnBackdropClick={false} className="goal-editor-dialog"
+      footer={goal !== undefined && !readOnly ? <>
+        {goal ? <button type="button" className="btn danger" onClick={onDelete} disabled={busy}>{t('goal.delete')}</button> : null}
+        <span className="spacer" />
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>{t('common.cancel')}</button>
+        <button type="submit" form="goal-editor-form" className="btn primary" disabled={busy || fieldsReadOnly || !objective.trim()}>{t(editing ? 'common.save' : 'goal.set')}</button>
+      </> : undefined}>
+      {goal === undefined ? (error ? <ErrorAlert error={error} /> : <Spinner label={t('common.loading')} />) : (
+        <>
+          <p className="muted" style={{ marginTop: 0 }}>{t('goal.body')}</p>
           {goal ? (
-            <button
-              type="button"
-              className="btn danger"
-              disabled={busy}
-              onClick={() => void mutate(() => del(`/api/sessions/${sessionId}/goal`))}
-            >
-              {t('goal.clear')}
-            </button>
+            <p>
+              <GoalStatus status={goal.status} />{' '}
+              {t('goal.progress', { tokens: fmtCompact(lang, goal.tokensUsed), time: fmtDuration(t, goal.timeUsedSeconds * 1000) })}
+            </p>
           ) : null}
-          <span className="spacer" />
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>
-            {t('common.cancel')}
-          </button>
-          <button type="submit" className="btn primary" disabled={busy || goal === undefined || !objective.trim()}>
-            {t(goal ? 'goal.save' : 'goal.set')}
-          </button>
-        </div>
-      </form>
+          {editing && !readOnly && supportsGoalUpdate === false ? <p className="muted">{t('goal.editAfterUpdate')}</p> : null}
+          <form id="goal-editor-form" onSubmit={save} onKeyDown={event => {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+              event.preventDefault(); if (!fieldsReadOnly && !busy) event.currentTarget.requestSubmit();
+            }
+          }}>
+            <div className="field goal-objective-field">
+              <label htmlFor="goal-objective">{t('goal.objective')}</label>
+              <textarea id="goal-objective" rows={12} value={objective} onChange={(e) => setObjective(e.target.value)} required maxLength={4000} readOnly={fieldsReadOnly || busy} autoFocus />
+              <div className="goal-objective-meta"><span className="muted">{t('goal.editorHint')}</span><span className="muted">{t('goal.characterCount', {count: objective.length, max: 4000})}</span></div>
+            </div>
+            <div className="field">
+              <label htmlFor="goal-budget">{t('goal.budget')}</label>
+              <input id="goal-budget" type="number" min={1} value={budget} onChange={(e) => setBudget(e.target.value)} readOnly={fieldsReadOnly} placeholder="200000" />
+            </div>
+            <ErrorAlert error={error} />
+          </form>
+        </>
+      )}
     </Modal>
   );
 }
@@ -691,6 +701,7 @@ export function commandKey(name: string) {
     '/help': 'cmd.help',
     '/new': 'cmd.new',
     '/fork': 'cmd.fork',
+    '/side': 'sideChat.command',
     '/undo': 'cmd.undo',
     '/model': 'cmd.model',
     '/approvals': 'cmd.approvals',
@@ -733,7 +744,7 @@ export function commandKey(name: string) {
 }
 
 export const COMPOSER_COMMANDS = [
-  '/help', '/new', '/clear', '/resume', '/fork', '/undo', '/rename', '/archive', '/unarchive', '/delete',
+  '/help', '/new', '/clear', '/resume', '/fork', '/side', '/undo', '/rename', '/archive', '/unarchive', '/delete',
   '/model', '/permissions', '/approvals', '/sandbox', '/network', '/plan',
   '/review', '/compact', '/summary', '/diff', '/status', '/goal', '/init',
   '/mention', '/skills', '/mcp', '/ps', '/stop', '/cd', '/pwd',
@@ -795,7 +806,12 @@ export function MentionDialog({ sessionId, onClose, onPick }: { sessionId: strin
   );
 }
 
-export function SkillsDialog({ sessionId, onClose, onPick }: { sessionId: string; onClose: () => void; onPick: (s: SkillInfo) => void }) {
+export function SkillsDialog({ sessionId, projectRoot, onClose, onPick }: {
+  sessionId: string;
+  projectRoot?: string;
+  onClose: () => void;
+  onPick: (s: SkillInfo) => void;
+}) {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [skills, setSkills] = useState<SkillInfo[] | null>(null);
@@ -806,7 +822,13 @@ export function SkillsDialog({ sessionId, onClose, onPick }: { sessionId: string
       .catch(setError);
   }, [sessionId]);
   const needle = query.trim().toLowerCase();
-  const matches = skills?.filter((s) => !needle || [s.name, s.description].some((text) => text.toLowerCase().includes(needle)));
+  const matches = skills?.filter((s) => !needle || [s.name, s.description].some((text) => text.toLowerCase().includes(needle))) ?? [];
+  const localPrefix = projectRoot ? `${projectRoot.replace(/[/\\]+$/, '')}/.agents/skills/`.replaceAll('\\', '/') : null;
+  const inProject = (skill: SkillInfo) => Boolean(localPrefix && skill.path.replaceAll('\\', '/').startsWith(localPrefix));
+  const groups = projectRoot ? [
+    { label: t('projects.skills'), skills: matches.filter(inProject) },
+    { label: t('skills.other'), skills: matches.filter(skill => !inProject(skill)) },
+  ] : [{ label: '', skills: matches }];
   return (
     <Modal title={t('skills.title')} onClose={onClose}>
       <p className="muted" style={{ marginTop: 0 }}>
@@ -832,31 +854,38 @@ export function SkillsDialog({ sessionId, onClose, onPick }: { sessionId: string
       ) : matches?.length === 0 ? (
         <p id="skills-results" className="muted" role="status">{t('skills.noMatches')}</p>
       ) : (
-        <ul id="skills-results" className="thread-list">
-          {matches?.map((s) => (
-            <li key={s.path}>
-              <div className="info">
-                <div>
-                  <strong>{s.name}</strong> <span className="muted">({s.scope})</span>
-                </div>
-                <div className="muted" style={{ fontSize: 12, whiteSpace: 'normal' }}>
-                  {s.description}
-                </div>
-              </div>
-              <button
-                type="button"
-                className="btn small"
-                disabled={!s.enabled}
-                onClick={() => {
-                  onPick(s);
-                  onClose();
-                }}
-              >
-                {t('skills.use')}
-              </button>
-            </li>
+        <div id="skills-results">
+          {groups.filter(group => group.skills.length).map(group => (
+            <div key={group.label}>
+              {group.label ? <div className="skill-group-label">{group.label}</div> : null}
+            <ul className="thread-list" aria-label={group.label || undefined}>
+              {group.skills.map((s) => (
+                <li key={s.path}>
+                  <div className="info">
+                    <div>
+                      <strong>{s.name}</strong> <span className="muted">({s.scope})</span>
+                    </div>
+                    <div className="muted" style={{ fontSize: 12, whiteSpace: 'normal' }}>
+                      {s.description}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn small"
+                    disabled={!s.enabled}
+                    onClick={() => {
+                      onPick(s);
+                      onClose();
+                    }}
+                  >
+                    {t('skills.use')}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            </div>
           ))}
-        </ul>
+        </div>
       )}
     </Modal>
   );

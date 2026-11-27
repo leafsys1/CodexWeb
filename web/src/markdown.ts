@@ -1,46 +1,28 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
-import { fileUrl } from './api.js';
+import { workspaceFileLink, type MarkdownWorkspace } from './workspaceFileLink.js';
 
 marked.setOptions({ gfm: true, breaks: false });
 
-const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+let currentWorkspace: MarkdownWorkspace | null = null;
 
-/** Join a relative reference onto the session folder, refusing to climb out of it. */
-function workspaceRef(base: string | null, ref: string): string | null {
-  if (base === null || SCHEME.test(ref) || ref.startsWith('/') || ref.startsWith('#') || ref.startsWith('//')) return null;
-  let clean: string;
-  try {
-    clean = decodeURIComponent(ref.split(/[?#]/)[0]!);
-  } catch {
-    return null; // malformed escape: not a usable workspace path
-  }
-  const segs = [...base.split('/').filter(Boolean)];
-  for (const s of clean.split('/')) {
-    if (s === '' || s === '.') continue;
-    if (s === '..') {
-      if (segs.length === 0) return null;
-      segs.pop();
-    } else segs.push(s);
-  }
-  return segs.join('/');
-}
-
-let currentBase: string | null = null;
+// Rewrite local file aliases before the sanitizer checks the URI scheme. Only
+// the scoped file API URL goes through the normal href/src sanitization.
+DOMPurify.addHook('uponSanitizeAttribute', (node, attr) => {
+  const image = node.tagName === 'IMG' && attr.attrName === 'src';
+  if (!currentWorkspace || !(image || (node.tagName === 'A' && attr.attrName === 'href'))) return;
+  const url = workspaceFileLink(attr.attrValue, currentWorkspace, image);
+  if (url !== null) attr.attrValue = url;
+});
 
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   if (node.tagName === 'A') {
-    const href = node.getAttribute('href') ?? '';
-    const rel = workspaceRef(currentBase, href);
-    if (rel !== null) node.setAttribute('href', fileUrl(rel, 'download'));
     node.setAttribute('target', '_blank');
     node.setAttribute('rel', 'noopener noreferrer');
   }
   if (node.tagName === 'IMG') {
     const src = node.getAttribute('src') ?? '';
-    const rel = workspaceRef(currentBase, src);
-    if (rel !== null) {
-      node.setAttribute('src', fileUrl(rel, 'view'));
+    if (src.startsWith('/api/files/view?')) {
       node.setAttribute('loading', 'lazy');
     } else if (!src.startsWith('data:image/')) {
       // Remote images are blocked by the CSP; keep the alt text instead of a broken icon.
@@ -50,11 +32,10 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
 });
 
 /**
- * Markdown from Codex → sanitized HTML. Relative links and images are resolved
- * against the session's workspace folder and served by the file API.
+ * Markdown from Codex → sanitized HTML, with local files served in the signed-in workspace.
  */
-export function renderMarkdown(text: string, workspaceBase: string | null): string {
-  currentBase = workspaceBase;
+export function renderMarkdown(text: string, workspace: MarkdownWorkspace): string {
+  currentWorkspace = workspace;
   try {
     const html = marked.parse(text, { async: false });
     return DOMPurify.sanitize(html, {
@@ -63,6 +44,6 @@ export function renderMarkdown(text: string, workspaceBase: string | null): stri
       FORBID_ATTR: ['style'],
     });
   } finally {
-    currentBase = null;
+    currentWorkspace = null;
   }
 }

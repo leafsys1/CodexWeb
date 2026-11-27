@@ -1,4 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import type { MainDraft } from './mainChatDraft';
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { ImageViewer, ReadableImage, type ImageSource } from '../../components/ImageViewer';
+import { HtmlPreviewDialog, type HtmlPreviewSource, isHtmlFile } from '../../components/HtmlPreviewDialog';
 import type { ApprovalDecision, ApprovalInfo, AutoReview, MediaRef, PendingQuestion, SessionInfo, TranscriptEntry, TurnEndData, TurnKind } from '../../../../shared/api.js';
 import type { FileUpdateChange, ThreadItem, TurnPlanStep, UserInput } from '../../../../shared/codex.js';
 import { fileUrl, post } from '../../api';
@@ -9,22 +12,19 @@ import { useSignedInKey } from '../../auth';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
 import { renderMarkdown } from '../../markdown';
+import { attachMermaidDiagrams } from '../../mermaidDiagram';
+import { splitInlineVisualizations, type VisualizationReference } from '../../../../shared/inlineVisualization.js';
+import { attachInlineVisualizations } from '../../inlineVisualizations';
 import { AsyncQuestions, QuestionCard, QuestionLog } from './Questions';
 import { asyncQuestions } from './asyncQuestions';
-import { entryTurnKey, groupProcessEntries, processFailureCount, reasoningText } from './transcriptProcess';
+import { entryTurnKey, groupLiveProcessItems, groupProcessEntries, latestReasoningSummary, liveProcessSummary, omitLiveDuplicates, processFailureCount, reasoningSummaryText, reasoningText } from './transcriptProcess';
 import { messageStamp, storedMessageStamp, turnEndStamp, type MessageStamp } from './messageTimes';
 import type { LiveTurn } from './useSessionStream';
-
-const SUBAGENT_ACTIVITY = {
-  started: 'subagents.activity.started',
-  interacted: 'subagents.activity.interacted',
-  completed: 'subagents.activity.completed',
-  interrupted: 'subagents.activity.interrupted',
-} as const;
 
 export interface TurnActions {
   fork: (turnId: string) => void;
   rewind: (turnId: string) => void;
+  edit?: (turnId:string,draft:MainDraft)=>void;
   /** A turn is running: history can't be changed. */
   busy: boolean;
 }
@@ -32,6 +32,7 @@ export interface TurnActions {
 export interface ViewContext {
   session: SessionInfo;
   workspaceRoot: string | null;
+  readOnly?: boolean;
   actions?: TurnActions | null;
   answerAsync?: (text: string) => Promise<void>;
   liveAsyncItemIds?: ReadonlySet<string>;
@@ -55,10 +56,22 @@ export function mediaUrl(ref: MediaRef, sessionId: string): string {
   return ref.source === 'store' ? `/api/media/${ref.path.split('/').map(encodeURIComponent).join('/')}` : fileUrl(ref.path, 'view', sessionId);
 }
 
-function Markdown({ text, base }: { text: string; base: string | null }) {
+function Markdown({ text, ctx, visualItemId, visualReady = false }: { text: string; ctx: ViewContext; visualItemId?: string; visualReady?: boolean }) {
   const { t } = useI18n();
-  const html = useMemo(() => renderMarkdown(text, base), [text, base]);
+  const { workspaceRoot: root, session: { workspacePath: base, id: sessionId } } = ctx;
+  const { html, refs, nonce } = useMemo(() => {
+    const refs: VisualizationReference[] = [];
+    const nonce = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16)).join('-');
+    const markdown = visualItemId ? splitInlineVisualizations(text).map(part => {
+      if (!part.reference) return part.text;
+      const index = refs.push(part.reference)-1;
+      return '\n\n<div data-cc-visual-ref="' + nonce + ':' + index + '"></div>\n\n';
+    }).join('') : text;
+    return { html: renderMarkdown(markdown, { root, base, sessionId }), refs, nonce };
+  }, [text, root, base, sessionId, visualItemId]);
   const ref = useRef<HTMLDivElement>(null);
+  const [viewImage,setViewImage] = useState<ImageSource|null>(null);
+  const [viewHtml,setViewHtml] = useState<HtmlPreviewSource|null>(null);
   // A copy button on every code block (added after render: the HTML itself stays sanitized text).
   useEffect(() => {
     const root = ref.current;
@@ -77,8 +90,29 @@ function Markdown({ text, base }: { text: string; base: string | null }) {
       });
       pre.appendChild(btn);
     }
-  }, [html, t]);
-  return <div className="markdown" ref={ref} dangerouslySetInnerHTML={{ __html: html }} />;
+    const openImage = (event: MouseEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent && event.key !== 'Enter' && event.key !== ' ') return;
+      const target = event.target;
+      if (!(target instanceof HTMLImageElement) || target.closest('.mermaid-figure')) return;
+      event.preventDefault(); event.stopPropagation();
+      setViewImage({url:target.currentSrc||target.src,name:target.alt||t('image.view')});
+    };
+    for (const img of root.querySelectorAll<HTMLImageElement>('img')) {img.tabIndex=0;img.setAttribute('role','button');img.setAttribute('aria-label',t('image.view')+': '+img.alt);img.classList.add('markdown-image-open');}
+    const openHtml=(event:MouseEvent)=>{
+      if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||event.defaultPrevented)return;
+      const anchor=event.target instanceof Element?event.target.closest('a'):null;
+      if(!anchor)return;const link=new URL(anchor.href,location.origin);
+      if(link.origin!==location.origin||link.pathname!=='/api/files/html-preview')return;
+      const path=link.searchParams.get('path');if(!path||!isHtmlFile(path))return;
+      event.preventDefault();setViewHtml({path,name:path.split('/').pop()||path,sessionId:link.searchParams.get('session')??undefined,fragment:link.hash});
+    };
+    root.addEventListener('click',openImage);root.addEventListener('keydown',openImage);root.addEventListener('click',openHtml);
+    const removeMermaid = attachMermaidDiagrams(root, { title: t('diagram.title'), source: t('diagram.source'), zoomIn: t('diagram.zoomIn'), zoomOut: t('diagram.zoomOut'), download: t('diagram.download'), open: t('diagram.open'), fit: t('diagram.fit'), fitWidth: t('diagram.fitWidth'), close: t('common.close'), dragHint: t('diagram.dragHint') });
+    const removeVisual = visualItemId ? attachInlineVisualizations(root,nonce,refs,sessionId,visualItemId,visualReady,
+      {loading:t('visualization.loading'),unavailable:t('visualization.unavailable'),retry:t('common.retry'),title:t('visualization.title'),sizing:t('visualization.sizing'),open:t('common.open')}) : () => {};
+    return () => { root.removeEventListener('click',openImage);root.removeEventListener('keydown',openImage);root.removeEventListener('click',openHtml);removeMermaid(); removeVisual(); };
+  }, [html, t, nonce, refs, sessionId, visualItemId, visualReady]);
+  return <><div className="markdown" ref={ref} dangerouslySetInnerHTML={{ __html: html }} />{viewImage ? <ImageViewer source={viewImage} onClose={()=>setViewImage(null)}/> : null}{viewHtml ? <HtmlPreviewDialog source={viewHtml} onClose={()=>setViewHtml(null)}/> : null}</>;
 }
 
 function CopyText({ text }: { text: string }) {
@@ -103,9 +137,11 @@ function CopyText({ text }: { text: string }) {
   );
 }
 
-function MessageActions({ text, stamp, showTime = true }: { text: string; stamp?: MessageStamp | null; showTime?: boolean }) {
+function MessageActions({ text, stamp, showTime = true, onEdit, editDisabled }: { text: string; stamp?: MessageStamp | null; showTime?: boolean; onEdit?:()=>void; editDisabled?:boolean }) {
+  const {t}=useI18n();
   return <div className="message-actions">
     <CopyText text={text} />
+    {onEdit?<button type="button" className="btn ghost icon small msg-edit" aria-label={t('turn.editMessage')} title={t('turn.editMessage')} disabled={editDisabled} onClick={onEdit}><Icon name="edit" size={15}/></button>:null}
     {showTime ? <MessageTime stamp={stamp} /> : null}
   </div>;
 }
@@ -114,12 +150,11 @@ export function MediaTile({ media, sessionId, single }: { media: MediaRef; sessi
   const { t } = useI18n();
   const url = mediaUrl(media, sessionId);
   const download = media.source === 'workspace' ? fileUrl(media.path, 'download', sessionId) : url;
+  const [natural,setNatural]=useState<{width:number;height:number}|null>(null);
   return (
-    <figure className={`media-tile ${single ? 'media-single' : ''}`} style={{ margin: 0 }}>
+    <figure className={`media-tile ${single ? 'media-single' : ''}${media.kind==='image'?' media-image-tile':''}`} style={{ margin: 0, ...(natural ? {'--image-natural-width':`${natural.width}px`} : {}) } as CSSProperties}>
       {media.kind === 'image' ? (
-        <a href={url} target="_blank" rel="noopener noreferrer">
-          <img src={url} alt={media.name} loading="lazy" />
-        </a>
+        <ReadableImage source={{url,name:media.name,download}} onSize={setNatural}/>
       ) : media.kind === 'video' ? (
         <video src={url} controls preload="metadata" playsInline />
       ) : (
@@ -128,6 +163,7 @@ export function MediaTile({ media, sessionId, single }: { media: MediaRef; sessi
       <figcaption className="caption">
         <Icon name={media.kind === 'image' ? 'image' : media.kind === 'video' ? 'video' : 'audio'} size={14} />
         <span title={media.path}>{media.name}</span>
+        {natural ? <small className="muted media-dimensions">{natural.width}×{natural.height}</small> : null}
         {media.size !== null ? <small className="muted">{fmtBytes(t, media.size)}</small> : null}
         <a className="btn ghost icon small" href={download} download aria-label={`${t('common.download')} ${media.name}`}>
           <Icon name="download" size={14} />
@@ -182,18 +218,41 @@ function Collapsible({ head, children, open }: { head: React.ReactNode; children
   );
 }
 
-export function UserBubble({ content, prompt, ctx, stamp }: { content?: UserInput[]; prompt?: string; ctx: ViewContext; stamp?: MessageStamp | null }) {
+export function UserBubble({ content, prompt, ctx, stamp, editTurnId }: { content?: UserInput[]; prompt?: string; ctx: ViewContext; stamp?: MessageStamp | null; editTurnId?:string }) {
   const { t } = useI18n();
   const texts = content?.filter((c) => c.type === 'text').map((c) => (c as { text: string }).text) ?? [];
   const images = content?.filter((c) => c.type === 'localImage').map((c) => (c as { path: string }).path) ?? [];
-  // Hide the attachment note the server appends for non-image files.
-  const text = (texts.join('\n') || prompt || '').replace(/\n\n\[Attached files in the workspace: [^\]]*\]$/, '');
+  const raw = texts.join('\n') || prompt || '';
+  const note = '\n\n[Attached files in the workspace: ';
+  const noteStart = raw.endsWith(']') ? raw.lastIndexOf(note) : -1;
+  const text = noteStart < 0 ? raw : raw.slice(0, noteStart);
+  const filePaths = noteStart < 0 ? '' : raw.slice(noteStart + note.length, -1).replace(/\\/g, '/');
+  const root = ctx.workspaceRoot?.replace(/\\/g, '/').replace(/\/$/, '');
+  const prefix = root === undefined ? null : root + '/';
+  // The server lists absolute paths. Split at the next workspace root so a
+  // comma or closing bracket in an uploaded filename stays part of the name.
+  const documents = prefix && filePaths.startsWith(prefix)
+    ? filePaths.slice(prefix.length).split(', ' + prefix).filter(rel => rel && !rel.split('/').includes('..'))
+    : [];
+  const edit = editTurnId && ctx.actions?.edit ? () => {
+    const paths=[...new Set([...documents,...images.map(p=>toWorkspacePath(ctx,p)).filter((p):p is string=>p!==null)])];
+    const input=(content??[]) as Array<Record<string,unknown>>;
+    const mentions=input.filter(c=>c.type==='mention').flatMap(c=>{const p=c.path;if(typeof p!=='string')return [];const rel=toWorkspacePath(ctx,p);return rel!==null?[{path:rel,name:typeof c.name==='string'?c.name:rel.split('/').pop()||rel}]:[];});
+    const skills=input.filter(c=>c.type==='skill').flatMap(c=>typeof c.name==='string'?[{name:c.name,path:typeof c.path==='string'?c.path:'',description:'',scope:'',enabled:true}]:[]);
+    const imageUrls=input.filter(c=>c.type==='image'&&typeof c.url==='string').map(c=>c.url as string);
+    ctx.actions?.edit?.(editTurnId,{text,attachments:paths.map(path=>({path,name:path.split('/').pop()||path,size:0})),mentions,skills,imageUrls});
+  }:undefined;
   return (
     <div className="msg-user-block">
     <div className="msg-user">
       {text}
-      {images.length > 0 ? (
+      {documents.length > 0 || images.length > 0 ? (
         <div className="attachments">
+          {documents.map((rel, index) => (
+            <a className="chip" key={`doc-${index}`} href={fileUrl(rel, 'download', ctx.session.id)} title={rel.split('/').pop()}>
+              <Icon name="file" size={14} /><span>{rel.split('/').pop()}</span>
+            </a>
+          ))}
           {images.map((p) => {
             const rel = toWorkspacePath(ctx, p);
             return rel !== null ? (
@@ -210,7 +269,7 @@ export function UserBubble({ content, prompt, ctx, stamp }: { content?: UserInpu
         </div>
       ) : null}
     </div>
-    <MessageActions text={text} stamp={stamp} />
+    <MessageActions text={text} stamp={stamp} onEdit={edit} editDisabled={ctx.actions?.busy}/>
     </div>
   );
 }
@@ -224,6 +283,7 @@ export const ItemView = memo(function ItemView({
   live = false,
   stamp,
   final = false,
+  editTurnId,
   ctx,
 }: {
   item: ThreadItem & Record<string, any>;
@@ -234,33 +294,45 @@ export const ItemView = memo(function ItemView({
   live?: boolean;
   stamp?: MessageStamp | null;
   final?: boolean;
+  editTurnId?: string;
   ctx: ViewContext;
 }) {
   const { t } = useI18n();
-  const base = ctx.session.workspacePath;
   switch (item.type) {
     case 'userMessage':
-      return <UserBubble content={item.content as UserInput[]} ctx={ctx} stamp={stamp} />;
+      return <UserBubble content={item.content as UserInput[]} ctx={ctx} stamp={stamp} editTurnId={editTurnId}/>;
     case 'agentMessage': {
       const questions = asyncQuestions(item);
-      if (questions.length) return <div className="msg-agent"><AsyncQuestions sessionId={ctx.session.id} itemId={item.id} questions={questions} autoOpen={live && done} onAnswer={ctx.answerAsync} /><MessageActions text={String(item.text ?? '')} stamp={stamp} /></div>;
+      if (questions.length) return <div className="msg-agent">{ctx.readOnly ? <div className="approval question">
+        <h3><Icon name="help" size={16}/>{t('question.title')}</h3>
+        {questions.map((question, index) => <p key={index}>{question.title}</p>)}
+      </div> : <AsyncQuestions sessionId={ctx.session.id} itemId={item.id} questions={questions} autoOpen={live && done} onAnswer={ctx.answerAsync} />}<MessageActions text={String(item.text ?? '')} stamp={stamp} /></div>;
       const finalMessage = final || item.phase === 'final_answer';
       return (
         <div className="msg-agent">
-          <Markdown text={String(item.text ?? '')} base={base} />
+          <Markdown text={String(item.text ?? '')} ctx={ctx} visualItemId={item.id} visualReady={done} />
           {partial ? <div className="muted">{t('turn.partial')}</div> : null}
           {done || stamp ? <MessageActions text={String(item.text ?? '')} stamp={stamp} showTime={!finalMessage} /> : null}
         </div>
       );
     }
     case 'reasoning': {
-      // The summary, or Codex's raw reasoning when it streams that instead.
+      const nativeSummary = reasoningSummaryText(item);
+      if (nativeSummary) {
+        return (
+          <div className="reasoning reasoning-summary">
+            <Markdown text={nativeSummary} ctx={ctx} />
+            {!done ? <span className="spinner" aria-label={t('turn.thinking')} /> : null}
+          </div>
+        );
+      }
+      // Other reported reasoning items stay in the execution details.
       const summary = reasoningText(item);
       if (!summary) return done ? null : <Spinner label={t('turn.thinking')} />;
       return (
         <Collapsible head={<><Icon name="brain" size={15} /><span className="label">{t('turn.thinking')}</span>{!done ? <span className="spinner" /> : null}</>}>
           <div className="reasoning">
-            <Markdown text={summary} base={base} />
+            <Markdown text={summary} ctx={ctx} />
           </div>
         </Collapsible>
       );
@@ -273,20 +345,10 @@ export const ItemView = memo(function ItemView({
             <span className="label">{t('turn.plan')}</span>
           </div>
           <div className="item-body">
-            <Markdown text={String(item.text ?? '')} base={base} />
+            <Markdown text={String(item.text ?? '')} ctx={ctx} />
           </div>
         </div>
       );
-    case 'subAgentActivity': {
-      const agent = typeof item.agentPath === 'string' ? item.agentPath.split('/').filter(Boolean).at(-1) : null;
-      const label = typeof item.kind === 'string' && item.kind in SUBAGENT_ACTIVITY
-        ? t(SUBAGENT_ACTIVITY[item.kind as keyof typeof SUBAGENT_ACTIVITY]) : t('subagents.title');
-      return <div className="item-card"><div className="item-head">
-        <Icon name="user" size={15} />
-        <span className="label">{label}</span>
-        {agent ? <span className="muted">{agent}</span> : null}
-      </div></div>;
-    }
     case 'commandExecution': {
       const output = String(item.aggregatedOutput ?? '');
       return (
@@ -363,6 +425,19 @@ export const ItemView = memo(function ItemView({
           {item.result ? <pre className="output">{JSON.stringify(item.result.content, null, 2)}</pre> : null}
         </Collapsible>
       );
+    case 'subAgentActivity': {
+      const kind = String(item.kind ?? '');
+      const label = kind === 'started' ? t('turn.subAgentStarted') : kind === 'interacted' ? t('turn.subAgentInteracted')
+        : kind === 'completed' ? t('turn.subAgentCompleted') : kind === 'interrupted' ? t('turn.subAgentInterrupted') : t('turn.subAgent');
+      const agent = String(item.agentPath || item.agentThreadId || '');
+      const model = [item.model, item.reasoningEffort].filter(Boolean).join(' / ');
+      return <div className="approval-log">
+        <Icon name="sparkle" size={14} />
+        {label}
+        {agent ? <code className="cmd" title={agent}>{agent}</code> : null}
+        {model ? <span className="muted">{model}</span> : null}
+      </div>;
+    }
     case 'imageView':
     case 'imageGeneration':
       return (
@@ -375,6 +450,14 @@ export const ItemView = memo(function ItemView({
           {media.length > 0 ? <MediaGrid media={media} sessionId={ctx.session.id} /> : <span className="muted mono">{String(item.path ?? item.savedPath ?? '')}</span>}
         </div>
       );
+    case 'sleep': {
+      const duration = typeof item.durationMs === 'number' ? fmtDuration(t, item.durationMs) : '';
+      return <div className="approval-log muted">
+        {!done ? <span className="spinner" aria-hidden="true" /> : <Icon name="pauseCircle" size={14} />}
+        {t(done ? 'turn.waited' : 'turn.waiting')}
+        {duration ? <span>· {duration}</span> : null}
+      </div>;
+    }
     case 'contextCompaction':
       return <div className="approval-log">{t('turn.compacted')}</div>;
     default:
@@ -496,7 +579,7 @@ function AutoReviewCard({ review, ctx, live }: { review: AutoReview; ctx: ViewCo
         {review.action ? <code className="cmd">{review.action}</code> : null}
       </div>
       {review.rationale ? <div className="review-why">{review.rationale}</div> : null}
-      {review.status === 'denied' && live !== false && state !== 'done' ? (
+      {!ctx.readOnly && review.status === 'denied' && live !== false && state !== 'done' ? (
         <div className="row">
           <button
             type="button"
@@ -525,12 +608,9 @@ function AutoReviewCard({ review, ctx, live }: { review: AutoReview; ctx: ViewCo
 }
 
 function SteerBubble({ text, stamp }: { text: string; stamp?: MessageStamp | null }) {
-  const { t } = useI18n();
   return (
     <div className="msg-user-block">
-    <div className="msg-user steer">
-      <span className="badge info">{t('turn.steer')}</span> {text}
-    </div>
+    <div className="msg-user">{text}</div>
     <MessageActions text={text} stamp={stamp} />
     </div>
   );
@@ -559,36 +639,28 @@ function groupTurns(entries: TranscriptEntry[]): TurnGroup[] {
   return groups;
 }
 
-function FinishedProcess({ entries, children }: { entries: TranscriptEntry[]; children: React.ReactNode }) {
+function ProcessDetails({ count, active = 0, failures, children }: { count: number; active?: number; failures: number; children: React.ReactNode }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const failures = processFailureCount(entries);
-  return <details className="turn-process" open={open} data-process-count={entries.length}
+  return <details className="turn-process" open={open} data-process-count={count}
     onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><Icon name="chevronRight" size={14} className="chev" />
-      <span>{t('turn.process', { count: entries.length })}</span>
+      <span>{t('turn.process', { count })}</span>
+      {active ? <span className="working"><span className="spinner" />{t('turn.processActive', { count: active })}</span> : null}
       {failures ? <span className="badge bad">{t('turn.processFailures', { count: failures })}</span> : null}
     </summary>
     {open ? <div className="turn-process-items">{children}</div> : null}
   </details>;
 }
 
-function WorkspaceMedia({ files, sessionId }: { files: MediaRef[]; sessionId: string }) {
-  const { t } = useI18n();
-  const [open, setOpen] = useState(false);
-  if (!files.length) return null;
-  return (
-    <details className="turn-process" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>
-        <Icon name="chevronRight" size={14} className="chev" />
-        <span>{t('turn.workspaceMedia', { count: files.length })}</span>
-      </summary>
-      {open ? <div className="turn-process-items"><MediaGrid media={files} sessionId={sessionId} /></div> : null}
-    </details>
-  );
+/** Keep stored controls and unmatched items when only a portion of the current turn is live. */
+export function useHistoryWithoutLiveItems(entries: TranscriptEntry[], live: LiveTurn | null, keepId?: number): TranscriptEntry[] {
+  // The identity changes only when the live item roster or selected turn changes, not on every text delta.
+  const key = JSON.stringify(live ? { turnId: live.turnId, requestId: live.requestId, itemIds: live.items.map(entry => entry.item.id) } : null);
+  return useMemo(() => omitLiveDuplicates(entries, JSON.parse(key), keepId), [entries, key, keepId]);
 }
 
-/** Completed turns from the stored transcript. Memoised: streaming never re-renders it. */
+/** Completed turns from the stored transcript. Memoised: text deltas do not re-render it. */
 export const History = memo(function History({ entries, ctx, highlightEntryId }: { entries: TranscriptEntry[]; ctx: ViewContext; highlightEntryId?: number }) {
   const groups = useMemo(() => groupTurns(entries), [entries]);
   const endedKeys = useMemo(() => new Set([
@@ -608,7 +680,7 @@ export const History = memo(function History({ entries, ctx, highlightEntryId }:
         const endOnlyAnchor = endEntry && !end?.prompt && !g.entries.some(e => e.kind === 'userMessage' || e.kind === 'agentMessage') ? endEntry.id : undefined;
         const renderEntry = (e: TranscriptEntry) => {
           if (e.kind === 'turnEnd') return null;
-          if (e.kind === 'media') return <WorkspaceMedia key={e.id} files={e.data.files ?? []} sessionId={ctx.session.id} />;
+          if (e.kind === 'media') return <MediaGrid key={e.id} media={e.data.files as MediaRef[]} sessionId={ctx.session.id} />;
           if (e.kind === 'approval') return <ApprovalLog key={e.id} data={e.data} />;
           if (e.kind === 'question') return <QuestionLog key={e.id} data={e.data} />;
           if (e.kind === 'autoReview') return <AutoReviewCard key={e.id} review={e.data as AutoReview} ctx={ctx} />;
@@ -617,17 +689,19 @@ export const History = memo(function History({ entries, ctx, highlightEntryId }:
           if (ctx.liveAsyncItemIds?.has(e.data.item.id) && asyncQuestions(e.data.item).length) return null;
           const final = e.kind === 'agentMessage' && e.data.item.id === lastAgentId
             && e.data.item.phase !== 'commentary' && e.data.item.delivery !== 'async';
-          const item = <ItemView item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial} ctx={ctx} stamp={storedMessageStamp(e)} final={final} />;
+          const item = <ItemView item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial} ctx={ctx} stamp={storedMessageStamp(e)} final={final} editTurnId={endEntry && turnId && users[0]?.id===e.id ? turnId : undefined}/>;
           return e.kind === 'userMessage' || e.kind === 'agentMessage' ? (
             <div key={e.id} data-entry-id={e.id} tabIndex={-1} className={`transcript-entry${e.id === highlightEntryId ? ' search-target' : ''}`}>{item}</div>
           ) : <ItemView key={e.id} item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial} ctx={ctx} />;
         };
         return (
           <section className="turn" key={g.key} data-outline-key={g.entries[0]?.turnId ? `t:${g.entries[0].turnId}` : g.entries[0]?.requestId ? `r:${g.entries[0].requestId}` : `e:${g.entries[0]?.id}`} data-entry-id={endOnlyAnchor} tabIndex={-1} data-outline-entry={g.entries.find(e => e.kind === 'userMessage' || e.kind === 'agentMessage' || e.kind === 'turnEnd')?.id}>
-            {users.length === 0 && end?.prompt && endEntry ? <div data-entry-id={endEntry.id} tabIndex={-1}><UserBubble prompt={end.prompt} ctx={ctx} stamp={messageStamp({startedAt: end.startedAt})} /></div> : null}
-            {groupProcessEntries(g.entries, endedKeys.has(entryTurnKey(g.entries[0]!))).map(block => block.kind === 'message'
+            {users.length === 0 && end?.prompt && endEntry ? <div data-entry-id={endEntry.id} tabIndex={-1}><UserBubble prompt={end.prompt} ctx={ctx} stamp={messageStamp({startedAt: end.startedAt})} editTurnId={turnId??undefined}/></div> : null}
+            {groupProcessEntries(g.entries, !!ctx.readOnly || endedKeys.has(entryTurnKey(g.entries[0]!))).map(block => block.kind === 'message'
               ? renderEntry(block.entry)
-              : <FinishedProcess key={`process-${block.entries[0]!.id}`} entries={block.entries}>{block.entries.map(renderEntry)}</FinishedProcess>)}
+              : <ProcessDetails key={`process-${block.entries[0]!.id}`} count={block.entries.length}
+                active={ctx.readOnly ? block.entries.filter(e => e.data?.item?.status === 'inProgress').length : 0}
+                failures={processFailureCount(block.entries)}>{block.entries.map(renderEntry)}</ProcessDetails>)}
             {end && endEntry ? <TurnFooter end={end} turnId={turnId} ctx={ctx} stamp={turnEndStamp(endEntry)} /> : null}
           </section>
         );
@@ -711,6 +785,17 @@ export function LiveTurnView({ live, approvals, questions, reviews, ctx }: { liv
   const user = live.items.find((l) => l.item.type === 'userMessage');
   const rest = live.items.filter((l) => l !== user);
   const echoed = new Set(rest.filter((l) => l.item.type === 'userMessage').map((l) => userText(l.item as { content?: UserInput[] })));
+  const blocks = groupLiveProcessItems(rest);
+  const latestSummary = latestReasoningSummary(rest);
+  const detailedDiff = live.diff ? (
+    <Collapsible head={<><Icon name="edit" size={15} /><span className="label">{t('turn.diff')}</span></>}>
+      <DiffView diff={live.diff} />
+    </Collapsible>
+  ) : null;
+  const diffInGroup = !!detailedDiff && blocks.at(-1)?.kind === 'process';
+  const renderItem = (l: LiveTurn['items'][number]) => (
+    <ItemView key={l.item.id} item={l.item as ThreadItem & Record<string, any>} media={l.media} done={l.done} progress={l.progress} live ctx={ctx} stamp={messageStamp(l.timing)} />
+  );
   return (
     <section className="turn" aria-live="polite" data-live-turn={live.requestId} tabIndex={-1}>
       {user ? (
@@ -724,9 +809,18 @@ export function LiveTurnView({ live, approvals, questions, reviews, ctx }: { liv
         </div>
       ) : null}
       {live.plan ? <PlanView steps={live.plan.steps} /> : null}
-      {rest.map((l) => (
-        <ItemView key={l.item.id} item={l.item as ThreadItem & Record<string, any>} media={l.media} done={l.done} progress={l.progress} live ctx={ctx} stamp={messageStamp(l.timing)} />
-      ))}
+      {blocks.map((block, index) => {
+        if (block.kind === 'message') return renderItem(block.entry);
+        const summary = liveProcessSummary(block.entries);
+        const includeDiff = diffInGroup && index === blocks.length - 1;
+        const count = summary.count + (includeDiff ? 1 : 0);
+        return count > 0 ? (
+          <ProcessDetails key={`process-${block.entries[0]!.item.id}`} count={count} active={summary.active} failures={summary.failures}>
+            {block.entries.map(renderItem)}
+            {includeDiff ? detailedDiff : null}
+          </ProcessDetails>
+        ) : null;
+      })}
       {live.steers
         .filter((s) => !echoed.has(s.text))
         .map((s, i) => (
@@ -741,12 +835,14 @@ export function LiveTurnView({ live, approvals, questions, reviews, ctx }: { liv
       {questions.map((q) => (
         <QuestionCard key={q.id} question={q} />
       ))}
-      {live.diff ? (
-        <Collapsible head={<><Icon name="edit" size={15} /><span className="label">{t('turn.diff')}</span></>}>
-          <DiffView diff={live.diff} />
-        </Collapsible>
-      ) : null}
-      <Spinner label={live.statusMessage ?? t('turn.working')} />
+      {!diffInGroup ? detailedDiff : null}
+      {latestSummary ? (
+        <div className="working live-reasoning-status" role="status">
+          <span className="spinner" aria-hidden="true" />
+          {live.statusMessage ? <span className="live-reasoning-native-status">{live.statusMessage}</span> : null}
+          <span className="live-reasoning-text" title={latestSummary}>{latestSummary}</span>
+        </div>
+      ) : <Spinner label={live.statusMessage ?? t('turn.working')} />}
     </section>
   );
 }

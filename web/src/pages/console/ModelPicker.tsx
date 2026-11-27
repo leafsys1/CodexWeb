@@ -1,4 +1,4 @@
-import type { EffectiveSettings, ModelInfo, ReasoningSummary, SessionSettings } from '../../../../shared/api.js';
+import { supportsExtendedContext, type EffectiveSettings, type ModelInfo, type SessionSettings } from '../../../../shared/api.js';
 import type { MessageKey } from '../../../../shared/i18n/index.js';
 import { Popover } from '../../components/Popover';
 import { useI18n } from '../../i18n';
@@ -14,15 +14,12 @@ const EFFORT_KEYS: Record<string, MessageKey> = {
   max: 'effort.max',
   ultra: 'effort.ultra',
 };
-const SUMMARIES: Array<ReasoningSummary | null> = [null, 'concise', 'detailed', 'none'];
-const SUMMARY_KEYS: Record<string, MessageKey> = { auto: 'summary.auto', concise: 'summary.concise', detailed: 'summary.detailed', none: 'summary.none' };
-
 export function effortLabel(t: (k: MessageKey) => string, effort: string): string {
   return EFFORT_KEYS[effort] ? t(EFFORT_KEYS[effort]!) : effort;
 }
 
 /**
- * Model, reasoning level, speed and reasoning-summary detail for the next turn, from the options
+ * Model, reasoning level, context window and speed for the next turn, from the options
  * Codex itself offers for each model. The choice is kept for the session.
  */
 export function ModelPicker({
@@ -30,12 +27,14 @@ export function ModelPicker({
   settings,
   effective,
   onChange,
+  running,
   disabled,
 }: {
   models: ModelInfo[];
   settings: SessionSettings;
   effective: EffectiveSettings | null;
   onChange: (patch: Partial<SessionSettings>) => void;
+  running: boolean;
   disabled?: boolean;
 }) {
   const { t } = useI18n();
@@ -45,7 +44,9 @@ export function ModelPicker({
   const effort = settings.effort && current.efforts.includes(settings.effort) ? settings.effort : null;
   const shownEffort = effort ?? (effective?.model === current.id ? effective?.effort : null) ?? current.defaultEffort;
   const fast = settings.serviceTier !== null && current.serviceTiers.some((x) => x.id === settings.serviceTier);
-  const summary = settings.summary;
+  const extendedFor = (modelId: string) => supportsExtendedContext(modelId) &&
+    (settings.extendedContext ?? (effective?.model === modelId ? effective.extendedContext : true));
+  const extended = extendedFor(current.id);
   const trigger = (
     <>
       <span className="picker-model">{current.displayName}</span>
@@ -58,7 +59,15 @@ export function ModelPicker({
     <Popover trigger={trigger} label={t('picker.label')} className={`picker ${disabled ? 'disabled' : ''}`} placement="top">
       {(close) => (
         <div className="picker-body">
-          <div className="picker-section">{t('picker.model')}</div>
+          <div className="picker-section picker-model-heading">
+            {t('picker.model')}
+            {settings.model !== null ? (
+              <button type="button" className="link-btn" onClick={() => {
+                onChange({ model: null, effort: null });
+                close();
+              }}>{t('picker.useDefaultModel')}</button>
+            ) : null}
+          </div>
           <ul className="picker-models" role="listbox" aria-label={t('picker.model')}>
             {models.map((m) => {
               const selected = m.id === current.id;
@@ -68,6 +77,7 @@ export function ModelPicker({
                     type="button"
                     role="option"
                     aria-selected={selected}
+                    disabled={running && extendedFor(m.id) !== extended}
                     onClick={() => {
                       onChange({ model: m.id, effort: null, serviceTier: m.serviceTiers.some((x) => x.id === settings.serviceTier) ? settings.serviceTier : null });
                       close();
@@ -84,6 +94,20 @@ export function ModelPicker({
               );
             })}
           </ul>
+          {supportsExtendedContext(current.id) ? (
+            <>
+              <div className="picker-section">{t('sessionStatus.contextWindow')}</div>
+              <div className="seg-ctl" role="radiogroup" aria-label={t('sessionStatus.contextWindow')} title={running ? t('error.turn_in_progress') : undefined}>
+                <button type="button" role="radio" aria-checked={!extended} disabled={running} onClick={() => onChange({ extendedContext: false })}>
+                  {t('picker.modelDefault')}
+                </button>
+                <button type="button" role="radio" aria-checked={extended} disabled={running} onClick={() => onChange({ extendedContext: true })}>
+                  {t('picker.oneMillionTokens')}
+                </button>
+              </div>
+              <p className="picker-context-hint">{t('picker.contextHint')}</p>
+            </>
+          ) : null}
           {current.effortOptions.length > 0 ? (
             <>
               <div className="picker-section">{t('picker.reasoning')}</div>
@@ -119,14 +143,6 @@ export function ModelPicker({
               </div>
             </>
           ) : null}
-          <div className="picker-section">{t('picker.summary')}</div>
-          <div className="seg-ctl" role="radiogroup" aria-label={t('picker.summary')}>
-            {SUMMARIES.map((v) => (
-              <button key={v ?? 'auto'} type="button" role="radio" aria-checked={summary === v} onClick={() => onChange({ summary: v })}>
-                {t(SUMMARY_KEYS[v ?? 'auto']!)}
-              </button>
-            ))}
-          </div>
         </div>
       )}
     </Popover>

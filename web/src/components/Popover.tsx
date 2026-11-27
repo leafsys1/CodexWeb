@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 /** A button that opens a floating panel; closes on outside click or Escape. */
 export function Popover({
@@ -7,7 +7,6 @@ export function Popover({
   className,
   align = 'left',
   placement = 'bottom',
-  disabled = false,
   children,
 }: {
   trigger: ReactNode;
@@ -15,14 +14,33 @@ export function Popover({
   className?: string;
   align?: 'left' | 'right';
   placement?: 'top' | 'bottom';
-  disabled?: boolean;
   children: (close: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  const visible = open && !disabled;
+  const panelRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const panel = panelRef.current!;
+    const anchor = ref.current!;
+    const place = () => {
+      const box = anchor.getBoundingClientRect();
+      const left = align === 'left' ? box.left : box.right - panel.offsetWidth;
+      const rightLimit = document.documentElement.clientWidth - 8 - panel.offsetWidth;
+      panel.style.left = `${Math.max(8, Math.min(left, rightLimit)) - box.left}px`;
+      panel.style.right = 'auto';
+      const space = placement === 'top' ? box.top : window.innerHeight - box.bottom;
+      panel.style.maxHeight = `${Math.max(0, space - 16)}px`;
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(panel);
+    observer.observe(anchor);
+    window.addEventListener('resize', place);
+    return () => { observer.disconnect(); window.removeEventListener('resize', place); };
+  }, [open, align, placement]);
   useEffect(() => {
-    if (!visible) return;
+    if (!open) return;
     const onDoc = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
@@ -33,14 +51,14 @@ export function Popover({
       document.removeEventListener('mousedown', onDoc);
       document.removeEventListener('keydown', onKey);
     };
-  }, [visible]);
+  }, [open]);
   return (
     <div className={`popover ${className ?? ''}`} ref={ref}>
-      <button type="button" className="chip-btn" aria-haspopup="dialog" aria-expanded={visible} disabled={disabled} aria-label={label} title={label} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="chip-btn" aria-haspopup="dialog" aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen((v) => !v)}>
         {trigger}
       </button>
-      {visible ? (
-        <div className={`popover-panel ${align} ${placement}`} role="dialog" aria-label={label}>
+      {open ? (
+        <div ref={panelRef} className={`popover-panel ${align} ${placement}`} role="dialog" aria-label={label}>
           {children(() => setOpen(false))}
         </div>
       ) : null}

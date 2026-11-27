@@ -1,15 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { CodexThreadSummary, SessionInfo } from '../../../../shared/api.js';
+import type { CodexThreadSummary, ConsoleProject, SessionInfo } from '../../../../shared/api.js';
 import { del, get, patch, post, qs } from '../../api';
 import { ConfirmDialog, ErrorAlert, Modal, Spinner } from '../../components/ui';
 import { fmtRelative } from '../../format';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
 
-export function NewSessionDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (s: SessionInfo) => void }) {
+export function NewSessionDialog({ project, projects, onClose, onCreated }: { project?: ConsoleProject; projects:ConsoleProject[]; onClose: () => void; onCreated: (s: SessionInfo) => void }) {
   const { t } = useI18n();
   const [title, setTitle] = useState('');
   const [folder, setFolder] = useState('');
+  const [projectId,setProjectId]=useState(project?.id??'');
+  const selectedProject=projects.find(p=>p.id===projectId)??(project?.id===projectId?project:undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const submit = async (e: FormEvent) => {
@@ -17,7 +19,10 @@ export function NewSessionDialog({ onClose, onCreated }: { onClose: () => void; 
     setBusy(true);
     setError(null);
     try {
-      const res = await post<{ session: SessionInfo }>('/api/sessions', { title: title.trim() || undefined, folder: folder.trim() || undefined });
+      const res = await post<{ session: SessionInfo }>('/api/sessions', {
+        title: title.trim() || undefined,
+        ...(selectedProject ? { projectId: selectedProject.id } : { folder: folder.trim() || undefined }),
+      });
       onCreated(res.session);
     } catch (err) {
       setError(err);
@@ -32,10 +37,21 @@ export function NewSessionDialog({ onClose, onCreated }: { onClose: () => void; 
           <input id="ns-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} autoFocus />
         </div>
         <div className="field">
-          <label htmlFor="ns-folder">{t('newSession.folder')}</label>
-          <input id="ns-folder" className="mono" value={folder} onChange={(e) => setFolder(e.target.value)} maxLength={500} placeholder="my-project" spellCheck={false} />
-          <span className="hint">{t('newSession.folderHint')}</span>
+          <label htmlFor="ns-project">{t('newSession.project')}</label>
+          <select id="ns-project" value={projectId} disabled={busy} onChange={e=>setProjectId(e.target.value)}>
+            <option value="">{t('projects.defaultProject')}</option>
+            {projects.map(p=><option key={p.id} value={p.id}>{p.name}{p.parentId?` · ${p.path}`:''}</option>)}
+          </select>
+          {selectedProject?<span className="hint mono">{selectedProject.path}</span>:<span className="hint">{t('newSession.defaultProjectHint')}</span>}
         </div>
+        {!selectedProject ? <details className="new-session-folder-options">
+          <summary>{t('newSession.folder')}</summary>
+          <div className="field">
+            <label className="sr-only" htmlFor="ns-folder">{t('newSession.folder')}</label>
+            <input id="ns-folder" className="mono" value={folder} onChange={e=>setFolder(e.target.value)} maxLength={500} placeholder="my-project" spellCheck={false} disabled={busy}/>
+            <span className="hint">{t('newSession.folderHint')}</span>
+          </div>
+        </details>:null}
         <ErrorAlert error={error} />
         <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
           <button type="button" className="btn" onClick={onClose}>
@@ -135,28 +151,32 @@ export function RenameDialog({ session, onClose, onDone }: { session: SessionInf
   const { t } = useI18n();
   const [title, setTitle] = useState(session.title);
   const [error, setError] = useState<unknown>(null);
+  const [saving, setSaving] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true); setError(null);
     try {
       const res = await patch<{ session: SessionInfo }>(`/api/sessions/${session.id}`, { title });
       onDone(res.session);
     } catch (err) {
       setError(err);
+      setSaving(false);
     }
   };
   return (
-    <Modal title={t('session.rename')} onClose={onClose}>
+    <Modal title={t('session.rename')} onClose={saving ? () => undefined : onClose}>
       <form onSubmit={submit}>
         <div className="field">
           <label htmlFor="rn-title">{t('newSession.name')}</label>
-          <input id="rn-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} autoFocus />
+          <input id="rn-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} autoFocus onFocus={e=>e.currentTarget.select()} readOnly={saving} />
         </div>
         <ErrorAlert error={error} />
         <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" onClick={onClose} disabled={saving}>
             {t('common.cancel')}
           </button>
-          <button type="submit" className="btn primary">
+          <button type="submit" className="btn primary" disabled={saving}>
             {t('common.save')}
           </button>
         </div>

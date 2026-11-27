@@ -54,6 +54,25 @@ export const patch = <T>(url: string, body: unknown) => api<T>('PATCH', url, bod
 export const put = <T>(url: string, body: unknown) => api<T>('PUT', url, body);
 export const del = <T>(url: string) => api<T>('DELETE', url);
 
+export async function uploadProjectSkill(projectId: string, files: File[]): Promise<{ name: string; files: number }> {
+  const name = files[0]?.webkitRelativePath.split('/')[0];
+  if (!name || files.some(file => !file.webkitRelativePath.startsWith(name + '/')))
+    throw new ApiFailure(400, 'bad_request');
+  const form = new FormData();
+  form.append('manifest', JSON.stringify({ name, files: files.map(file => file.webkitRelativePath.slice(name.length + 1)) }));
+  for (const file of files) form.append('file', file, file.name);
+  let res: Response;
+  try {
+    res = await fetch(`/api/projects/${projectId}/skills`, {
+      method: 'POST', credentials: 'same-origin', headers: { 'X-Codex-Console': '1' }, body: form,
+    });
+  } catch {
+    throw new ApiFailure(0, 'network');
+  }
+  if (!res.ok) throw await parseFailure(res);
+  return res.json();
+}
+
 export function qs(params: Record<string, string | number | undefined | null>): string {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
@@ -61,7 +80,7 @@ export function qs(params: Record<string, string | number | undefined | null>): 
   return s ? `?${s}` : '';
 }
 
-export function fileUrl(path: string, mode: 'view' | 'download' = 'view', session?: string): string {
+export function fileUrl(path: string, mode: 'view' | 'download' | 'html-preview' = 'view', session?: string): string {
   return `/api/files/${mode}${qs({ path, session })}`;
 }
 
@@ -69,10 +88,15 @@ export function fileUrl(path: string, mode: 'view' | 'download' = 'view', sessio
 export function uploadFiles(
   dir: string,
   files: File[],
-  opts: { session?: string; onProgress?: (fraction: number) => void } = {},
+  opts: { session?: string; onProgress?: (fraction: number) => void; signal?: AbortSignal } = {},
 ): Promise<{ files: Array<{ path: string; name: string; size: number }> }> {
   return new Promise((resolve, reject) => {
+    if (opts.signal?.aborted) return reject(opts.signal.reason);
     const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    opts.signal?.addEventListener('abort', abort, { once: true });
+    xhr.onabort = () => reject(opts.signal?.reason ?? new DOMException('Upload aborted', 'AbortError'));
+    xhr.onloadend = () => opts.signal?.removeEventListener('abort', abort);
     xhr.open('POST', `/api/files/upload${qs({ path: dir, session: opts.session })}`);
     xhr.setRequestHeader('X-Codex-Console', '1');
     xhr.upload.onprogress = (e) => {

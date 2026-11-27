@@ -14,8 +14,10 @@ import type {
   SessionSettings,
   SessionStatus,
   SkillInfo,
+  GoalUpdate,
   ThreadGoal,
 } from '../../shared/api.js';
+import { supportsExtendedContext } from '../../shared/api.js';
 import type { AskForApproval, CodexModel, SandboxMode, Thread, UserInput } from '../../shared/codex.js';
 import { sandboxAllowed } from '../auth/apiKeys.js';
 import { ApiError } from '../lib/errors.js';
@@ -24,6 +26,7 @@ import type { SessionRow, SessionStore } from '../services/sessions.js';
 import type { SettingsStore } from '../services/settings.js';
 import type { Workspace } from '../services/workspace.js';
 import type { CodexBridge } from './bridge.js';
+import { RpcError } from './rpc.js';
 import { toGoal, type KeyContext, type TurnManager } from './turns.js';
 
 const GIT_DIFF_MAX_BYTES = 2 * 1024 * 1024;
@@ -108,7 +111,7 @@ export class SessionOps {
   /** What a turn runs with: the session's choices, then the console's and Codex's defaults, then the key's caps. */
   effective(session: SessionRow, caps?: KeyCaps | null, selected?: SessionSettings): EffectiveSettings {
     const defaults = this.d.settings.get();
-    const s = selected ?? this.d.sessions.settingsOf(session);
+    const s = selected ?? this.d.sessions.settingsOf(this.d.sessions.get(session.id) ?? session);
     const cfg = this.codexDefaults;
     const models = this.modelCache?.models ?? [];
     // Always name the model and effort: Codex keeps a turn's override for the next turns, so
@@ -137,6 +140,7 @@ export class SessionOps {
     }
     return {
       model,
+      extendedContext: supportsExtendedContext(model) && (s.extendedContext ?? true),
       effort,
       summary: s.summary ?? cfg.summary ?? null,
       serviceTier: tier,
@@ -155,12 +159,21 @@ export class SessionOps {
     return this.d.sessions.toInfo(session, this.d.turns.isRunning(session.id));
   }
 
-  private readonly settingsUpdates = new Map<string, Promise<SessionRow>>();
+  private readonly settingsUpdates = new Map<string, Promise<unknown>>();
 
   /** Serialize settings saves, merging against the last confirmed selection. */
   updateSettings(session: SessionRow, patch: Partial<SessionSettings>, caps?: KeyCaps | null): Promise<SessionRow> {
-    const previous = this.settingsUpdates.get(session.id) ?? Promise.resolve(session);
-    const next = previous.catch(() => session).then(() => this.applySettings(this.d.sessions.get(session.id) ?? session, patch, caps));
+    return this.withSessionSettings(session, (row) => this.applySettings(row, patch, caps));
+  }
+
+  /** Serialize session mutations and queued dispatch against the current stored session. */
+  withSessionSettings<T>(session: SessionRow, apply: (row: SessionRow) => Promise<T>): Promise<T> {
+    const previous = this.settingsUpdates.get(session.id) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(() => {
+      const row = this.d.sessions.get(session.id);
+      if (!row) throw new ApiError(404, 'session_not_found');
+      return apply(row);
+    });
     this.settingsUpdates.set(session.id, next);
     void next.finally(() => { if (this.settingsUpdates.get(session.id) === next) this.settingsUpdates.delete(session.id); }).catch(() => undefined);
     return next;
@@ -171,6 +184,7 @@ export class SessionOps {
     const pick = <K extends keyof SessionSettings>(k: K): SessionSettings[K] => (patch[k] === undefined ? cur[k] : (patch[k] as SessionSettings[K]));
     const next: SessionSettings = {
       model: pick('model'),
+      extendedContext: pick('extendedContext'),
       effort: pick('effort'),
       summary: pick('summary'),
       serviceTier: pick('serviceTier'),
@@ -193,27 +207,34 @@ export class SessionOps {
       if (next.writableRoots?.length && caps.maxSandbox !== 'danger-full-access') throw deny('extra writable folders need full access');
     }
     for (const rel of next.writableRoots ?? []) if (this.d.workspace.absOf(rel) === null) throw new ApiError(400, 'path_outside_workspace', rel);
-    // A loaded Goal can start turns without going through startTurn(). Apply and
-    // confirm its future settings before reporting a successful selection save.
-    if (session.thread_id && (['model', 'effort', 'summary', 'serviceTier', 'mode'] as const).some((k) => next[k] !== cur[k])) {
-      await this.warm();
-      const effective = this.effective(session, caps, next);
-      if (!effective.model) throw new ApiError(502, 'codex_error', 'Cannot confirm the default model from Codex.');
-      try { await this.d.turns.ensureThread(session, effective); }
-      catch (err) { throw new ApiError(502, 'codex_error', `Native thread settings were not confirmed: ${(err as Error).message}`); }
-    }
-    this.d.sessions.setSettings(session.id, next);
-    const threadId = session.thread_id;
-    if (threadId && next.webSearch !== cur.webSearch) {
-      // Web search is thread configuration: load the thread again with it on the next turn.
-      this.d.bridge.markThreadUnloaded(threadId);
-      void this.d.bridge.request('thread/unsubscribe', { threadId }).catch(() => undefined);
-    }
-    if (threadId && next.memory !== null && next.memory !== cur.memory) {
-      void this.d.bridge.request('thread/memoryMode/set', { threadId, mode: next.memory ? 'enabled' : 'disabled' }).catch(() => undefined);
-    }
-    this.d.turns.emitSessionUpdated(session.id);
-    return this.d.sessions.get(session.id)!;
+    const selectionChanged = (['model', 'effort', 'summary', 'serviceTier', 'mode', 'extendedContext'] as const).some((k) => next[k] !== cur[k]);
+    if (selectionChanged) await this.warm();
+    const effective = this.effective(session, caps, next);
+    const previous = this.effective(session, caps, cur);
+    const windowChanged = effective.extendedContext !== previous.extendedContext;
+    const save = async () => {
+      const threadId = this.d.sessions.get(session.id)?.thread_id;
+      if (threadId && selectionChanged) {
+        if (!effective.model) throw new ApiError(502, 'codex_error', 'Cannot confirm the default model from Codex.');
+        // An independent web search edit has always applied on the next turn.
+        // Keep that pending edit out of a live model/effort settings confirmation.
+        const loaded = this.d.bridge.loadedThreadConfig(threadId);
+        const settings = loaded && !windowChanged ? { ...effective, webSearch: loaded.webSearch } : effective;
+        try { await this.d.turns.ensureThread(session, settings); }
+        catch (err) {
+          if (err instanceof ApiError) throw err;
+          throw new ApiError(502, 'codex_error', `Native thread settings were not confirmed: ${(err as Error).message}`);
+        }
+      }
+      this.d.sessions.setSettings(session.id, next);
+      if (next.model !== cur.model || windowChanged) this.d.turns.invalidateContextUsage(session);
+      if (threadId && next.memory !== null && next.memory !== cur.memory) {
+        void this.d.bridge.request('thread/memoryMode/set', { threadId, mode: next.memory ? 'enabled' : 'disabled' }).catch(() => undefined);
+      }
+      this.d.turns.emitSessionUpdated(session.id);
+      return this.d.sessions.get(session.id)!;
+    };
+    return windowChanged ? this.d.turns.withIdleConfiguration(session.id, save) : save();
   }
 
   async models(): Promise<ModelInfo[]> {
@@ -251,25 +272,95 @@ export class SessionOps {
     return session.thread_id;
   }
 
+  private readonly openingSideChats = new Map<string, Promise<SessionRow>>();
+
+  /** Reopen the latest side chat, or snapshot a fresh one once for this client request id. */
+  async sideChat(parent: SessionRow, keyId: string, newChatId?: string, caps?: KeyCaps | null): Promise<SessionRow> {
+    if (parent.side_chat_parent_id) throw new ApiError(400, 'bad_request', 'a side chat cannot contain another side chat');
+    const existing = this.d.sessions.sideChat(parent.id, keyId, newChatId);
+    if (existing) return existing;
+    const requestId = newChatId ?? 'initial';
+    const key = `${parent.id}/${keyId}/${requestId}`;
+    const pending = this.openingSideChats.get(key);
+    if (pending) return pending;
+    const opening = this.createSideChat(parent, keyId, requestId, caps);
+    this.openingSideChats.set(key, opening);
+    try {
+      return await opening;
+    } finally {
+      this.openingSideChats.delete(key);
+    }
+  }
+
+  private async createSideChat(parent: SessionRow, keyId: string, requestId: string, caps?: KeyCaps | null): Promise<SessionRow> {
+    const { sessions, bridge } = this.d;
+    await this.d.turns.waitForForkablePrompt(parent.id);
+    const source = sessions.get(parent.id);
+    if (!source) throw new ApiError(404, 'session_not_found');
+    let threadId: string | undefined;
+    let inheritedThrough: string | null = null;
+    try {
+      if (source.thread_id && await this.hasForkableHistory(source.id, source.thread_id)) {
+        // Without a turn cutoff, Codex snapshots even a live parent's current context into an idle child.
+        const settings = this.effective(source, caps, sessions.settingsOf(source));
+        const thread = await this.forkThread(source.thread_id, null, settings);
+        threadId = thread.id;
+        if (settings.memory !== null) {
+          await bridge.request('thread/memoryMode/set', { threadId, mode: settings.memory ? 'enabled' : 'disabled' });
+        }
+        const latest = await bridge.request<{ data: Array<{ id: string }> }>('thread/turns/list', {
+          threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
+        });
+        inheritedThrough = latest.data[0]?.id ?? null;
+      }
+      return sessions.create({
+        title: '', titleAuto: true, cwd: source.cwd, deviceId: null, apiKeyId: keyId, threadId,
+        settings: sessions.settingsOf(source), sideChatParentId: parent.id, sideChatHistoryThrough: inheritedThrough,
+        sideChatRequestId: requestId,
+      });
+    } catch (err) {
+      // The child has not been published to the browser and cannot contain a user's side-chat turn.
+      if (threadId) await bridge.request('thread/delete', { threadId }).catch(() => undefined);
+      const existing = sessions.sideChat(parent.id, keyId, requestId);
+      if (existing) return existing;
+      if (!sessions.get(parent.id)) throw new ApiError(404, 'session_not_found');
+      if (err instanceof ApiError) throw err;
+      throw new ApiError(502, 'codex_error', (err as Error).message);
+    }
+  }
+
+  private async hasForkableHistory(sessionId: string, threadId: string): Promise<boolean> {
+    try {
+      await this.d.bridge.request('thread/turns/list', { threadId, limit: 1, itemsView: 'notLoaded' });
+      return true;
+    } catch (err) {
+      // Newly initialized threads have no saved rollout until the first user message.
+      if (err instanceof RpcError && err.code === -32600 && err.message.includes('is not materialized yet')) {
+        if (this.d.turns.isRunning(sessionId)) throw new ApiError(409, 'turn_in_progress', 'the source turn is still starting');
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  private async forkThread(threadId: string, lastTurnId: string | null, s: EffectiveSettings): Promise<Thread> {
+    const res = await this.d.bridge.request<{ thread: Thread }>('thread/fork', {
+      threadId, lastTurnId, model: s.model, approvalPolicy: s.approvalPolicy, approvalsReviewer: s.approvalsReviewer, sandbox: s.sandbox,
+      config: this.d.turns.threadConfig(s),
+      excludeTurns: true,
+    }).catch((err) => {
+      throw new ApiError(502, 'codex_error', (err as Error).message);
+    });
+    this.d.bridge.markThreadLoaded(res.thread.id, s);
+    return res.thread;
+  }
+
   /** Fork the session (optionally keeping history only up to `turnId`) into a new session. */
   async fork(session: SessionRow, turnId: string | null, ctx: EventContext, caps?: KeyCaps | null): Promise<SessionRow> {
     this.requireIdle(session);
     const threadId = this.requireThread(session);
     if (turnId && !this.d.sessions.turnIds(session.id).includes(turnId)) throw new ApiError(404, 'turn_not_found');
-    const s = this.effective(session, caps);
-    const res = await this.d.bridge
-      .request<{ thread: Thread; cwd?: string }>('thread/fork', {
-        threadId,
-        lastTurnId: turnId,
-        approvalPolicy: s.approvalPolicy,
-        sandbox: s.sandbox,
-        config: { sandbox_workspace_write: { network_access: s.networkAccess } },
-        excludeTurns: true,
-      })
-      .catch((err) => {
-        throw new ApiError(502, 'codex_error', (err as Error).message);
-      });
-    this.d.bridge.markThreadLoaded(res.thread.id);
+    const thread = await this.forkThread(threadId, turnId, this.effective(session, caps, this.d.sessions.settingsOf(session)));
     const row = this.d.sessions.create({
       title: `${session.title || 'Session'} (fork)`,
       titleAuto: false,
@@ -277,7 +368,7 @@ export class SessionOps {
       deviceId: ctx.deviceId ?? null,
       // The fork belongs to whoever made it.
       apiKeyId: ctx.apiKeyId ?? session.api_key_id,
-      threadId: res.thread.id,
+      threadId: thread.id,
       settings: this.d.sessions.settingsOf(session),
       forkedFrom: session.id,
     });
@@ -297,6 +388,7 @@ export class SessionOps {
       throw new ApiError(502, 'codex_error', (err as Error).message);
     });
     this.d.sessions.deleteFromTurn(session.id, target);
+    this.d.turns.invalidateContextUsage(session);
     this.d.sessions.touch(session.id);
     this.d.turns.emitTranscriptChanged(session.id);
     return { removedTurnId: target };
@@ -374,63 +466,59 @@ export class SessionOps {
     }
   }
 
-  async goal(session: SessionRow, requireFresh = false): Promise<ThreadGoal | null> {
+  async goal(session: SessionRow): Promise<ThreadGoal | null> {
     if (!session.thread_id) return null;
-    const res = await this.d.bridge.request<{ goal: unknown }>('thread/goal/get', { threadId: session.thread_id }).catch(err => {
-      if (requireFresh) throw new ApiError(502, 'codex_error', (err as Error).message);
-      return { goal: null };
+    const res = await this.d.bridge.request<{ goal: unknown }>('thread/goal/get', { threadId: session.thread_id }).catch((err) => {
+      throw new ApiError(502, 'codex_error', (err as Error).message);
+    });
+    return toGoal(res.goal);
+  }
+
+  private async writeGoal(threadId: string, change: { status?: 'paused' | 'active'; objective?: string; tokenBudget?: number | null }): Promise<ThreadGoal | null> {
+    const res = await this.d.bridge.request<{ goal: unknown }>('thread/goal/set', { threadId, ...change, origin: 'user' }).catch((err) => {
+      throw new ApiError(502, 'codex_error', (err as Error).message);
     });
     return toGoal(res.goal);
   }
 
   async setGoal(session: SessionRow, objective: string, tokenBudget: number | null, caps?: KeyCaps | null): Promise<ThreadGoal | null> {
-    await this.warm();
-    const threadId = await this.d.turns.ensureThread(session, this.effective(session, caps));
-    const res = await this.d.bridge
-      .request<{ goal: unknown }>('thread/goal/set', { threadId, objective, status: 'active', tokenBudget })
-      .catch((err) => {
-        throw new ApiError(502, 'codex_error', (err as Error).message);
-      });
-    return toGoal(res.goal);
+    return this.withSessionSettings(session, async (row) => {
+      await this.warm();
+      const threadId = await this.d.turns.ensureThread(row, this.effective(row, caps));
+      return this.writeGoal(threadId, { objective, status: 'active', tokenBudget });
+    });
   }
 
-  /** Change the goal details without changing its native lifecycle state. */
-  async editGoal(session: SessionRow, objective: string, tokenBudget: number | null, caps?: KeyCaps | null): Promise<ThreadGoal | null> {
-    this.requireThread(session);
-    const threadId = await this.d.turns.ensureThread(session, this.effective(session, caps), false);
-    const call = <T>(method: string, params: object) => this.d.bridge.request<T>(method, params).catch(err => {
-      throw new ApiError(502, 'codex_error', (err as Error).message);
+  async updateGoal(session: SessionRow, change: GoalUpdate, caps?: KeyCaps | null): Promise<ThreadGoal | null> {
+    return this.withSessionSettings(session, async (row) => {
+      const current = await this.goal(row);
+      if (!current || !row.thread_id) throw new ApiError(404, 'not_found', 'This session has no native Goal.');
+      if ('objective' in change) {
+        const { expectedStatus, ...edit } = change;
+        if (current.status !== (expectedStatus ?? 'paused')) {
+          throw new ApiError(409, expectedStatus ? 'goal_status_changed' : 'goal_not_paused');
+        }
+        // Omit status: an edit must not reactivate a Goal if native state changes during the write.
+        return this.writeGoal(row.thread_id, edit);
+      }
+      if (change.status === 'active') await this.warm();
+      const threadId = await this.d.turns.ensureThread(row, this.effective(row, caps), change.status === 'active');
+      return this.writeGoal(threadId, change);
     });
-    const current = await call<{ goal: unknown }>('thread/goal/get', { threadId });
-    if (!current.goal) throw new ApiError(404, 'not_found', 'This session has no native Goal.');
-    const { goal } = await call<{ goal: unknown }>('thread/goal/set', { threadId, objective, tokenBudget });
-    return toGoal(goal);
-  }
-
-  async changeGoalStatus(session: SessionRow, status: 'active' | 'paused', caps?: KeyCaps | null): Promise<ThreadGoal | null> {
-    if (!session.thread_id) throw new ApiError(404, 'not_found', 'This session has no native Goal.');
-    if (status === 'active') await this.warm();
-    const threadId = await this.d.turns.ensureThread(session, this.effective(session, caps), status === 'active');
-    const current = await this.d.bridge.request<{ goal: unknown }>('thread/goal/get', { threadId }).catch((err) => {
-      throw new ApiError(502, 'codex_error', (err as Error).message);
-    });
-    if (!current.goal) throw new ApiError(404, 'not_found', 'This session has no native Goal.');
-    const res = await this.d.bridge.request<{ goal: unknown }>('thread/goal/set', { threadId, status }).catch((err) => {
-      throw new ApiError(502, 'codex_error', (err as Error).message);
-    });
-    return toGoal(res.goal);
   }
 
   async clearGoal(session: SessionRow): Promise<void> {
-    if (!session.thread_id) return;
-    await this.d.bridge.request('thread/goal/clear', { threadId: session.thread_id }).catch((err) => {
-      throw new ApiError(502, 'codex_error', (err as Error).message);
+    await this.withSessionSettings(session, async (row) => {
+      if (!row.thread_id) return;
+      await this.d.bridge.request('thread/goal/clear', { threadId: row.thread_id, origin: 'user' }).catch((err) => {
+        throw new ApiError(502, 'codex_error', (err as Error).message);
+      });
     });
   }
 
   async skills(cwd: string): Promise<SkillInfo[]> {
     const res = await this.d.bridge
-      .request<{ data: Array<{ skills: Array<{ name: string; description: string; path: string; scope: string; enabled: boolean }> }> }>('skills/list', { cwds: [cwd] })
+      .request<{ data: Array<{ skills: Array<{ name: string; description: string; path: string; scope: string; enabled: boolean }> }> }>('skills/list', { cwds: [cwd], forceReload: true })
       .catch((err) => {
         throw new ApiError(502, 'codex_error', (err as Error).message);
       });
@@ -556,10 +644,10 @@ export class SessionOps {
     return {
       session: this.info(session),
       effective: this.effective(session, caps),
-      contextWindow: threadId ? (turns.contextWindows.get(threadId) ?? null) : null,
+      contextWindow: (await turns.contextUsage(session))?.maxTokens ?? null,
       totalTokens: total ? { input: total.inputTokens, cachedInput: total.cachedInputTokens, output: total.outputTokens, reasoning: total.reasoningOutputTokens } : null,
       lastTurnTokens,
-      goal: await this.goal(session),
+      goal: await this.goal(session).catch(() => null),
       rateLimits: bridge.status.rateLimits,
       pendingApprovals: turns.pendingApprovals(session.id).length,
       pendingQuestions: turns.pendingQuestions(session.id).length,

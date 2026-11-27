@@ -22,6 +22,9 @@ export const ERROR_CODES = [
   'invalid_totp',
   'session_not_found',
   'turn_in_progress',
+  'active_goal_settings_change',
+  'goal_not_paused',
+  'goal_status_changed',
   'no_active_turn',
   'prompt_empty',
   'prompt_too_long',
@@ -37,6 +40,8 @@ export const ERROR_CODES = [
   'workspace_unavailable',
   'file_not_found',
   'file_exists',
+  'file_changed',
+  'not_text_file',
   'file_too_large',
   'not_a_directory',
   'not_a_file',
@@ -63,6 +68,9 @@ export const ERROR_CODES = [
   'dsh_auth_required',
   'dsh_upstream_rejected',
   'dsh_token_not_accepted',
+  'agy_access_denied',
+  'agy_not_configured',
+  'agy_not_running',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

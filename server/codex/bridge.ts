@@ -5,6 +5,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { promisify } from 'node:util';
+import type { EffectiveSettings } from '../../shared/api.js';
 import type { CodexAccount, RateLimitSnapshot } from '../../shared/codex.js';
 import { connectRelay, runViaRelay } from './relay.js';
 import { RpcError, RpcPeer, type RpcId } from './rpc.js';
@@ -82,7 +83,7 @@ export function codexChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Pro
 export class CodexBridge extends EventEmitter<BridgeEvents> {
   private child: CodexProcess | null = null;
   private peer: RpcPeer | null = null;
-  private readonly loadedThreads = new Set<string>();
+  private readonly loadedThreads = new Map<string, Pick<EffectiveSettings, 'extendedContext' | 'webSearch'>>();
   private readonly stderrTail: string[] = [];
   private readonly warningLog: Array<{ at: number; kind: string; message: string }> = [];
   private readyWaiters: Array<{ resolve: () => void; reject: (e: Error) => void }> = [];
@@ -178,8 +179,12 @@ export class CodexBridge extends EventEmitter<BridgeEvents> {
     return this.loadedThreads.has(threadId);
   }
 
-  markThreadLoaded(threadId: string): void {
-    this.loadedThreads.add(threadId);
+  loadedThreadConfig(threadId: string) {
+    return this.loadedThreads.get(threadId);
+  }
+
+  markThreadLoaded(threadId: string, settings: Pick<EffectiveSettings, 'extendedContext' | 'webSearch'> = { extendedContext: false, webSearch: null }): void {
+    this.loadedThreads.set(threadId, { extendedContext: settings.extendedContext, webSearch: settings.webSearch });
   }
 
   /** Resolves once the app-server has completed its handshake. */

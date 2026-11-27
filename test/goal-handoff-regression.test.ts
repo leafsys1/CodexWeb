@@ -1,6 +1,6 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { ServerEvent } from '../shared/api.js';
-import { Client, issueConsoleKey, makeHarness, waitForEvent, type Harness } from './helpers.js';
+import { Client, issueConsoleKey, makeHarness, signIn, waitForEvent, type Harness } from './helpers.js';
 
 let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
@@ -54,4 +54,66 @@ it('maps /goal pause and resume to native status changes without replacing the o
     expect(response.statusCode).toBe(200);
     expect(response.json().goal).toMatchObject({ objective: 'Keep the original objective', tokenBudget: 12345, status });
   }
+});
+
+it('edits a paused Goal on an unloaded thread without activation, then resumes and deletes it', async () => {
+  h = await makeHarness();
+  const client = await signIn(h);
+  const session = (await client.post('/api/sessions', {})).json().session;
+  const url = '/api/sessions/' + session.id + '/goal';
+  const update = (body: object) => client.req('PATCH', url, { body });
+  expect((await update({ objective: 'A late edit' })).statusCode).toBe(404);
+  expect((await client.post(url, { objective: 'First objective', tokenBudget: 1000 })).statusCode).toBe(200);
+  expect((await update({ objective: 'Stale editor' })).json().error.code).toBe('goal_not_paused');
+  const activeEdit = await update({ objective: 'Change an active objective', expectedStatus: 'active' });
+  expect(activeEdit.json().goal).toMatchObject({ status: 'active', objective: 'Change an active objective' });
+  const paused = (await update({ status: 'paused' })).json().goal;
+  const staleActiveEdit = await update({ objective: 'Stale active editor', expectedStatus: 'active' });
+  expect(staleActiveEdit.statusCode).toBe(409);
+  expect(staleActiveEdit.json().error.code).toBe('goal_status_changed');
+  const threadId = h.runtime.sessions.get(session.id)!.thread_id!;
+  await h.runtime.bridge.request('thread/unsubscribe', { threadId });
+  h.runtime.bridge.markThreadUnloaded(threadId);
+  const native = vi.spyOn(h.runtime.bridge, 'request');
+
+  expect((await client.get(url)).json()).toMatchObject({ goal: paused, supportsGoalUpdate: true });
+  const objective = 'Rewritten paused objective';
+  expect((await update({ objective })).json().goal).toEqual({ ...paused, objective });
+  expect(native.mock.calls.filter(([name]) => name === 'thread/goal/set').map(([, params]) => params)).toEqual([
+    { threadId, objective, origin: 'user' },
+  ]);
+  expect(h.runtime.bridge.isThreadLoaded(threadId)).toBe(false);
+  expect((await update({ objective, tokenBudget: null })).json().goal.tokenBudget).toBeNull();
+  expect((await update({ objective, status: 'active' })).statusCode).toBe(400);
+  expect((await update({ objective: '  ' })).statusCode).toBe(400);
+  expect((await update({ status: 'active' })).json().goal).toMatchObject({ objective, tokenBudget: null, status: 'active' });
+  expect(h.runtime.bridge.isThreadLoaded(threadId)).toBe(true);
+  expect((await update({ objective: 'Stale paused editor', expectedStatus: 'paused' })).json().error.code).toBe('goal_status_changed');
+  expect((await update({ status: 'paused' })).json().goal.status).toBe('paused');
+  expect((await client.req('DELETE', url)).json().goal).toBeNull();
+  expect((await update({ status: 'active' })).statusCode).toBe(404);
+  expect((await update({ objective })).statusCode).toBe(404);
+  expect((await client.get(url)).json().goal).toBeNull();
+});
+
+it('stopping active Goal work pauses the native objective and queued prompts before interrupt', async () => {
+  h = await makeHarness({ fakeEnv: { FAKE_CODEX_DELAY_MS: '150' } });
+  const client = await signIn(h, new Client(h.app));
+  const session = (await client.post('/api/sessions', { title: 'Stop active Goal' })).json().session;
+  const base = '/api/sessions/' + session.id;
+  expect((await client.post(base + '/goal', { objective: 'Finish the bounded work' })).statusCode).toBe(200);
+  const started = waitForEvent(h, session.id, 'turn_started');
+  expect((await client.post(base + '/turns', { text: 'steady work' })).statusCode).toBe(200);
+  await started;
+  expect((await client.post(base + '/queue', { text: 'queued followup' })).statusCode).toBe(200);
+  const finished = waitForEvent(h, session.id, 'turn_completed');
+  const result = await client.post(base + '/interrupt');
+  expect(result.statusCode, result.body).toBe(200);
+  expect(result.json().goalPaused).toBe(true);
+  const end = (await finished).event;
+  expect(end.type === 'turn_completed' && end.end.status).toBe('interrupted');
+  expect((await client.get(base + '/goal')).json().goal.status).toBe('paused');
+  const queue = (await client.get(base + '/queue')).json();
+  expect(queue.paused).toBe(true);
+  expect(queue.queue.map((item: {text:string}) => item.text)).toEqual(['queued followup']);
 });

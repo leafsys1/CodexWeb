@@ -14,15 +14,19 @@ import { registerApiKeyRoutes } from './routes/apiKeys.js';
 import { registerCodexAdminRoutes } from './routes/codexAdmin.js';
 import { registerMcpRoutes } from './routes/mcp.js';
 import { DSH_CSP, isDshProxy, registerDshRoutes } from './routes/dsh.js';
+import { AGY_CSP, isAgyProxy, registerAgyRoutes } from './routes/agy.js';
 import { registerAuthRoutes } from './routes/auth.js';
+import { registerVisualizationRoutes } from './routes/visualizations.js';
+import { isVisualizationFrame } from './visualizationFrame.js';
 import { registerFileRoutes } from './routes/files.js';
+import { registerProjectRoutes } from './routes/projects.js';
 import { registerSessionRoutes } from './routes/sessions.js';
 import { registerSetupRoutes } from './routes/setup.js';
 
 const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const UNAUTH_API_PER_MIN = 120;
 /** Client-side routes of the web app; every other non-API path is a 404. */
-const APP_ROUTES = ['/', '/setup', '/s/:sessionId', '/admin', '/admin/:tab', '/dsh'];
+const APP_ROUTES = ['/', '/setup', '/s/:sessionId', '/admin', '/admin/:tab', '/dsh', '/agy'];
 
 /**
  * Whether the /api guards apply. The router matches on the *decoded* path, so the raw
@@ -142,10 +146,10 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
   });
 
   app.addHook('onSend', async (req, reply, payload) => {
-    if (!reply.hasHeader('Content-Security-Policy')) reply.header('Content-Security-Policy', isDshProxy(req) ? DSH_CSP : CSP);
+    if (!reply.hasHeader('Content-Security-Policy')) reply.header('Content-Security-Policy', isDshProxy(req) ? DSH_CSP : isAgyProxy(req) ? AGY_CSP : CSP);
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Referrer-Policy', 'no-referrer');
-    reply.header('X-Frame-Options', isDshProxy(req) ? 'SAMEORIGIN' : 'DENY');
+    reply.header('X-Frame-Options', isDshProxy(req) || isAgyProxy(req) || isVisualizationFrame(req.routeOptions.url) ? 'SAMEORIGIN' : 'DENY');
     reply.header('Cross-Origin-Opener-Policy', 'same-origin');
     reply.header('Cross-Origin-Resource-Policy', 'same-origin');
     reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()');
@@ -175,12 +179,15 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
   registerAuthRoutes(app, deps);
   registerSetupRoutes(app, deps);
   registerSessionRoutes(app, deps);
+  registerVisualizationRoutes(app, deps);
   registerFileRoutes(app, deps);
+  registerProjectRoutes(app, deps);
   registerAdminRoutes(app, deps);
   registerApiKeyRoutes(app, deps);
   registerCodexAdminRoutes(app, deps);
   registerMcpRoutes(app, deps);
   await registerDshRoutes(app, deps);
+  await registerAgyRoutes(app, deps);
   app.get('/api/health', { config: { auth: 'public' } }, async () => ({ ok: true }));
 
   const hasWeb = fs.existsSync(path.join(config.webDir, 'index.html'));

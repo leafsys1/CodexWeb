@@ -4,7 +4,7 @@ import { keyCaps, type ApiKeyStore } from '../auth/apiKeys.js';
 import { randomId } from '../lib/crypto.js';
 import { ApiError } from '../lib/errors.js';
 import type { EventContext } from '../services/audit.js';
-import type { SessionStore } from '../services/sessions.js';
+import type { SessionRow, SessionStore } from '../services/sessions.js';
 import type { BridgeLogger } from './bridge.js';
 import type { SessionOps } from './sessionOps.js';
 import type { Attachment, TurnManager } from './turns.js';
@@ -86,6 +86,14 @@ export class PromptQueue {
     else this.publish(sessionId);
   }
 
+  /** Stop automatic queue advancement without discarding pending prompts. */
+  pause(sessionId: string): void {
+    if (!this.items.get(sessionId)?.length) return;
+    this.paused.add(sessionId);
+    this.waiting.delete(sessionId);
+    this.publish(sessionId);
+  }
+
   /** Continue a paused queue. */
   resume(sessionId: string): void {
     this.paused.delete(sessionId);
@@ -117,6 +125,18 @@ export class PromptQueue {
   }
 
   private async next(sessionId: string): Promise<void> {
+    const session = this.d.sessions.get(sessionId);
+    if (!session) return this.clear(sessionId);
+    try {
+      await this.d.ops.withSessionSettings(session, (row) => this.dispatch(row));
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'session_not_found') return this.clear(sessionId);
+      throw err;
+    }
+  }
+
+  private async dispatch(session: SessionRow): Promise<void> {
+    const sessionId = session.id;
     if (this.d.turns.isRunning(sessionId) || this.paused.has(sessionId)) return;
     const list = this.items.get(sessionId);
     const item = list?.[0];
@@ -124,8 +144,6 @@ export class PromptQueue {
       this.waiting.delete(sessionId);
       return;
     }
-    const session = this.d.sessions.get(sessionId);
-    if (!session) return this.clear(sessionId);
     let caps = null;
     let apiKey = null;
     if (item.keyId) {

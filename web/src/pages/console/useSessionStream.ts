@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
-import type { ActiveTurnSnapshot, ApprovalInfo, AutoReview, LiveItem, PendingQuestion, QueuedPrompt, ServerEvent, SessionInfo, ThreadGoal, TranscriptEntry, TranscriptPage, TurnKind } from '../../../../shared/api.js';
+import type { ActiveTurnSnapshot, ApprovalInfo, AutoReview, ContextWindowUsage, LiveItem, PendingQuestion, QueuedPrompt, ServerEvent, SessionInfo, ThreadGoal, TranscriptEntry, TranscriptPage, TurnKind } from '../../../../shared/api.js';
 import type { ThreadItem, TokenUsageBreakdown, TurnPlanStep } from '../../../../shared/codex.js';
 import { authEvents, get, qs } from '../../api';
 
@@ -25,6 +25,7 @@ interface State {
   loaded: boolean;
   error: unknown;
   live: LiveTurn | null;
+  contextWindow: ContextWindowUsage | null;
   approvals: ApprovalInfo[];
   questions: PendingQuestion[];
   /** Automatic reviews of the running turn's approval requests. */
@@ -32,6 +33,7 @@ interface State {
   queue: { queue: QueuedPrompt[]; paused: boolean };
   /** Latest goal from the stream; undefined until Codex reports one. */
   goal: ThreadGoal | null | undefined;
+  supportsGoalUpdate: boolean | undefined;
   connected: boolean;
 }
 
@@ -42,6 +44,7 @@ type Action =
   | { type: 'newer'; entries: TranscriptEntry[]; hasNewer: boolean }
   | { type: 'error'; error: unknown }
   | { type: 'connected'; value: boolean }
+  | { type: 'goalRead'; goal: ThreadGoal | null | undefined; supportsGoalUpdate: boolean }
   | { type: 'events'; events: ServerEvent[] }
   | { type: 'optimistic'; requestId: string; turnId: string | null; prompt: string; kind: TurnKind }
   | { type: 'steer'; text: string; recordedAt?: number };
@@ -53,11 +56,13 @@ const initial: State = {
   loaded: false,
   error: null,
   live: null,
+  contextWindow: null,
   approvals: [],
   questions: [],
   reviews: [],
   queue: { queue: [], paused: false },
   goal: undefined,
+  supportsGoalUpdate: undefined,
   connected: false,
 };
 
@@ -105,6 +110,7 @@ function applyEvent(state: State, ev: ServerEvent): State {
       return {
         ...state,
         live: ev.turn ? fromSnapshot(ev.turn) : null,
+        contextWindow: ev.contextUsage ?? null,
         approvals: ev.turn?.approvals ?? [],
         questions: ev.turn?.questions ?? [],
         reviews: ev.turn?.reviews ?? [],
@@ -142,6 +148,8 @@ function applyEvent(state: State, ev: ServerEvent): State {
       return state.live ? { ...state, live: { ...state.live, plan: { explanation: ev.explanation, steps: ev.steps } } } : state;
     case 'diff':
       return state.live ? { ...state, live: { ...state.live, diff: ev.diff } } : state;
+    case 'context_usage':
+      return { ...state, contextWindow: ev.contextUsage };
     case 'usage':
       return state.live ? { ...state, live: { ...state.live, usage: ev.usage } } : state;
     case 'status':
@@ -195,6 +203,8 @@ function reducer(state: State, action: Action): State {
       return { ...state, entries: mergeEntries(state.entries, action.entries), hasNewer: action.hasNewer };
     case 'error':
       return { ...state, error: action.error, loaded: true };
+    case 'goalRead':
+      return { ...state, goal: action.goal === undefined ? state.goal : action.goal, supportsGoalUpdate: action.supportsGoalUpdate };
     case 'connected':
       return { ...state, connected: action.value };
     case 'optimistic':
@@ -211,7 +221,7 @@ const PAGE = 300;
 const EVENT_TYPES: Array<ServerEvent['type']> = [
   'snapshot', 'turn_started', 'item_started', 'item_delta', 'item_progress', 'item_completed', 'plan', 'diff', 'usage', 'status',
   'approval_requested', 'approval_resolved', 'question_requested', 'question_resolved', 'goal_updated', 'transcript_changed',
-  'queue_updated', 'auto_review', 'turn_completed', 'session_updated',
+  'queue_updated', 'auto_review', 'turn_completed', 'session_updated', 'context_usage',
 ];
 
 /** History from the API plus the live SSE stream for one session. */
@@ -222,8 +232,21 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
   activeView.current = viewKey;
   const queue = useRef<ServerEvent[]>([]);
   const frame = useRef<number | null>(null);
+  const goalRevision = useRef(0);
+  const latestGoalRead = useRef(0);
   const onUpdated = useRef(onSessionUpdated);
   onUpdated.current = onSessionUpdated;
+
+  // A native goal notification can arrive while a snapshot read is in flight.
+  const refreshGoal = useCallback(async () => {
+    if (!sessionId) return;
+    const revision = goalRevision.current;
+    const read = ++latestGoalRead.current;
+    const { goal, supportsGoalUpdate } = await get<{ goal: ThreadGoal | null; supportsGoalUpdate?: boolean }>(`/api/sessions/${sessionId}/goal`);
+    if (activeView.current === viewKey && latestGoalRead.current === read) {
+      dispatch({ type: 'goalRead', goal: goalRevision.current === revision ? goal : undefined, supportsGoalUpdate: supportsGoalUpdate === true });
+    }
+  }, [sessionId, viewKey]);
 
   const loadHistory = useCallback(
     async (clearLive?: string) => {
@@ -287,6 +310,11 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
           // After a reconnect, anything that finished while we were away is in history.
           if (snapshots++ > 0) void loadHistory();
         }
+        if (ev.type === 'goal_updated') {
+          ++goalRevision.current;
+          dispatch({ type: 'events', events: [ev] });
+          return;
+        }
         if (ev.type === 'session_updated') onUpdated.current(ev.session);
         if (ev.type === 'turn_completed') {
           flush();
@@ -327,5 +355,5 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
   );
   const addSteer = useCallback((text: string, recordedAt?: number) => dispatch({ type: 'steer', text, recordedAt }), []);
 
-  return { ...state, loadOlder, loadNewer, reload: loadHistory, optimistic, addSteer };
+  return { ...state, loadOlder, loadNewer, reload: loadHistory, refreshGoal, optimistic, addSteer };
 }

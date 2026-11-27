@@ -219,15 +219,6 @@ async function runTurn(thread, turnHandle, text) {
   const user = { type: 'userMessage', id: uuid(), clientId: null, content: turn.input };
   itemStart(user); itemDone(user);
 
-  if (turn.sidechat) {
-    const evidence = turn.input.slice(1).filter(item => item.type === 'text').map(item => item.text).join(' ');
-    const message = { type: 'agentMessage', id: uuid(), text: 'Sidechat fork reply: ' + evidence, phase: 'final_answer' };
-    itemStart(message);
-    itemDone(message);
-    addUsage(thread, turnId, step(65, 10, 15, 0));
-    return finish('completed');
-  }
-
   if (turn.mode === 'plan') {
     const planText = '1. Read the code\n2. Make the change\n3. Run the tests';
     const plan = { type: 'plan', id: uuid(), text: '' };
@@ -485,28 +476,26 @@ const handlers = {
     const data = [...threads.values()].filter((t) => !excluded.has(t.id) && !t.forkedFromId).map((t) => wire(t));
     return { data, nextCursor: null, backwardsCursor: null };
   },
-  'thread/turns/list': (p) => ({ data: getThread(p.threadId).turns, nextCursor: null, backwardsCursor: null }),
+  'thread/turns/list': (p) => {
+    const turns = [...getThread(p.threadId).turns];
+    if (p.sortDirection !== 'asc') turns.reverse();
+    const start = Number(p.cursor ?? 0);
+    const end = start + (p.limit ?? 50);
+    return { data: turns.slice(start, end), nextCursor: end < turns.length ? String(end) : null, backwardsCursor: null };
+  },
   'thread/archive': () => ({}),
   'thread/name/set': (p) => {
     getThread(p.threadId).name = p.name;
     return {};
   },
-  'thread/sample': (p) => {
-    const thread = getThread(p.threadId, true);
-    if (!thread.turns.some(turn => turn.id === p.expectedTurnId) &&
-      !(p.allowInProgressTurn && activeTurns.has(p.expectedTurnId))) throw rpcError(-32600, 'not the latest source turn');
-    if (p.interruptOnCancel !== false || p.disableMcp !== true) throw rpcError(-32600, 'unsafe sampling parameters');
-    return {
-      sourceTurnId: p.expectedTurnId, responseId: uuid(),
-      text: p.prompt.includes('EMPTY_SIDECHAT') ? null : 'Sidechat reply: ' + p.prompt.split('Current sidechat question:\n').at(-1),
-      inputTokens: 45, cachedInputTokens: 10, outputTokens: 12,
-    };
-  },
   'thread/fork': (p) => {
     const src = getThread(p.threadId);
     const cut = p.lastTurnId ? src.turns.findIndex((x) => x.id === p.lastTurnId) : src.turns.length - 1;
     if (p.lastTurnId && cut === -1) throw rpcError(-32600, 'turn not found');
-    const t = makeThread(src.cwd, { forkedFromId: src.id, model: p.model ?? src.model, preview: src.preview, turns: src.turns.slice(0, cut + 1), tokens: { ...src.tokens } });
+    const turns = src.turns.slice(0, cut + 1);
+    const active = [...activeTurns.values()].find((ctl) => ctl.threadId === src.id);
+    if (active && !p.lastTurnId) turns.push({ ...structuredClone(wireTurn(active.turn)), status: 'interrupted' });
+    const t = makeThread(src.cwd, { forkedFromId: src.id, model: src.model, preview: src.preview, turns, tokens: { ...src.tokens } });
     threads.set(t.id, t);
     loaded.add(t.id);
     return { thread: wire(t, !p.excludeTurns), model: t.model, modelProvider: 'openai', serviceTier: null, disabledPluginIds: [], cwd: t.cwd, instructionSources: [], approvalPolicy: p.approvalPolicy ?? 'on-request', approvalsReviewer: 'user', sandbox: { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false }, reasoningEffort: 'medium' };
@@ -529,7 +518,6 @@ const handlers = {
     if (!t.preview) t.preview = text.slice(0, 100);
     const handle = beginTurnDeferred(t, p.input ?? []);
     handle.turn.approvalPolicy = p.approvalPolicy;
-    handle.turn.sidechat = p.turnTrigger === 'sidechat';
     handle.turn.approvalsReviewer = p.approvalsReviewer ?? 'user';
     if (p.collaborationMode) t.mode = p.collaborationMode.mode;
     handle.turn.mode = t.mode ?? 'default';
@@ -620,11 +608,12 @@ const handlers = {
   },
   'thread/goal/get': (p) => ({ goal: getThread(p.threadId).goal }),
   'thread/goal/set': (p) => {
-    const t = getThread(p.threadId, true);
+    // A paused Goal can be rewritten directly on disk without loading the native thread.
+    const t = getThread(p.threadId, p.status === 'active');
     t.goal = { threadId: t.id, objective: p.objective ?? t.goal?.objective, status: p.status ?? t.goal?.status ?? 'active', tokenBudget: p.tokenBudget === undefined ? (t.goal?.tokenBudget ?? null) : p.tokenBudget, tokensUsed: t.goal?.tokensUsed ?? 0, timeUsedSeconds: t.goal?.timeUsedSeconds ?? 0, createdAt: t.goal?.createdAt ?? nowSec(), updatedAt: nowSec() };
     notify('thread/goal/updated', { threadId: t.id, turnId: null, goal: t.goal });
     // Like Codex's goal continuation: a turn nobody asked for, started by the server itself.
-    if (/autostart/i.test(p.objective ?? '')) setTimeout(() => void autoTurn(t), 30);
+    if (t.goal.status === 'active' && /autostart/i.test(p.objective ?? '')) setTimeout(() => void autoTurn(t), 30);
     return { goal: t.goal };
   },
   'thread/goal/clear': (p) => {
@@ -789,7 +778,7 @@ function beginTurnDeferred(thread, input) {
   let h = null;
   const turn = { id: uuid(), rootTurnId: null, items: [], itemsView: 'notLoaded', status: 'inProgress', error: null, startedAt: null, completedAt: null, durationMs: null, input };
   // Registered at once, like Codex: an interrupt right after turn/start must still land.
-  const ctl = { interrupted: false, steers: [], startedMs: Date.now() };
+  const ctl = { threadId: thread.id, turn, interrupted: false, steers: [], startedMs: Date.now() };
   activeTurns.set(turn.id, ctl);
   const handle = {
     turn,

@@ -1,8 +1,11 @@
+import { EditMessageDialog } from './EditMessageDialog';
+import { addMainAttachment, mainComposer, setMainDraftField, updateMainComposer, useMainDraftField, type MainDraft } from './mainChatDraft';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CommandResult, EffectiveSettings, FileEntry, ModelInfo, SavedPrompt, SessionInfo, SessionSettings, ThreadGoal, TurnKind } from '../../../../shared/api.js';
-import { del, get, patch, post } from '../../api';
+import type { CommandResult, ConsoleProject, EffectiveSettings, FileEntry, ModelInfo, SavedPrompt, SessionInfo, SessionSettings, ThreadGoal, TurnKind } from '../../../../shared/api.js';
+import { ApiFailure, del, get, patch, post } from '../../api';
 import { navigate } from '../../router';
 import { useCodexStatus } from '../../codexStatus';
+import { TESTED_CODEX_VERSION, codexVersionMismatch } from '../../../../shared/codex.js';
 import { Menu, type MenuItem } from '../../components/Menu';
 import { ConfirmDialog, ErrorAlert, Spinner } from '../../components/ui';
 import { textMatches } from '../../components/HighlightedText';
@@ -12,22 +15,25 @@ import { Icon } from '../../icons';
 import { Composer, type Attachment, type PromptExtras, type ToolDialog } from './Composer';
 import { DeleteSessionDialog, RenameDialog } from './dialogs';
 import { FilesPanel } from './FilesPanel';
-import { GoalBar } from './GoalBar';
-import { Sidechat } from './Sidechat';
-import { SubagentsButton } from './SubagentsPanel';
 import { downloadText, transcriptMarkdown } from './exportMarkdown';
 import { CommandResultDialog, DiffDialog, FeedbackDialog, FolderDialog, GoalDialog, ReviewDialog, SettingsDialog, StatusDialog, TerminalsDialog, type ClientCommand } from './SessionTools';
-import { History, LiveTurnView, PendingQuestions, type ViewContext } from './Transcript';
+import { History, LiveTurnView, PendingQuestions, useHistoryWithoutLiveItems, type ViewContext } from './Transcript';
 import { useSessionStream } from './useSessionStream';
+import { GoalBar } from './GoalBar';
 import { ConversationOutline } from './ConversationOutline';
 import { AsyncQuestionsProvider } from './Questions';
 import { asyncQuestions } from './asyncQuestions';
+import { AskInSideChat } from './AskInSideChat';
+import { SideChatPanel, type SideChatRequest } from './SideChatPanel';
+import { SubagentsButton } from './SubagentsPanel';
 
 type Started = { requestId: string; turnId: string | null };
 
 export function SessionView({
   session,
+  project,
   searchTarget,
+  sideChatTarget,
   onOutlineJump,
   workspaceRoot,
   models,
@@ -39,7 +45,9 @@ export function SessionView({
   onImport,
 }: {
   session: SessionInfo;
+  project?: ConsoleProject;
   searchTarget?: { entryId: number; query: string; revision?: number; outline?: boolean };
+  sideChatTarget: string | null;
   onOutlineJump: (entryId: number) => void;
   workspaceRoot: string | null;
   models: ModelInfo[];
@@ -53,8 +61,24 @@ export function SessionView({
   const { t } = useI18n();
   const { status } = useCodexStatus();
   const stream = useSessionStream(session.id, onSessionUpdated, searchTarget?.entryId);
-  const [sidechatOpen, setSidechatOpen] = useState(false);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const attachments=useMainDraftField(session.id,'attachments');
+  const mentions=useMainDraftField(session.id,'mentions');
+  const setAttachments = (next: Attachment[] | ((prev: Attachment[])=>Attachment[])) => setMainDraftField(session.id,'attachments',next);
+  const setMentions = (next: Array<{path:string;name:string}> | ((prev:Array<{path:string;name:string}>)=>Array<{path:string;name:string}>)) => setMainDraftField(session.id,'mentions',next);
+  const [sideRequest, setSideRequest] = useState<SideChatRequest | null>(null);
+  const sideRequestId = useRef(0);
+  const openSideChat = useCallback((prompt?: string, quote?: string) => {
+    setSideRequest({ id: ++sideRequestId.current, prompt, quote });
+  }, []);
+  const closeSideChat = useCallback(() => setSideRequest(null), []);
+  useEffect(() => {
+    if (!sideChatTarget || session.sideChatParentId) return;
+    setSideRequest({ id: ++sideRequestId.current, sessionId: sideChatTarget });
+    const params = new URLSearchParams(location.search);
+    params.delete('side');
+    const query = params.toString();
+    navigate(`/s/${session.id}${query ? '?' + query : ''}`, true);
+  }, [session.id, session.sideChatParentId, sideChatTarget]);
   const [filesOpen, setFilesOpen] = useState(() => {
     try {
       const saved = localStorage.getItem('codexweb.panel.files.open');
@@ -67,16 +91,13 @@ export function SessionView({
     try { localStorage.setItem('codexweb.panel.files.open', String(open)); } catch { /* The current view still works. */ }
   }, []);
   const [endedTurnKeys, setEndedTurnKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [dialog, setDialog] = useState<ToolDialog | 'rename' | 'delete' | 'terminals' | 'feedback' | 'folder' | 'clearGoal' | null>(null);
+  const [dialog, setDialog] = useState<ToolDialog | 'rename' | 'delete' | 'deleteGoal' | 'terminals' | 'feedback' | 'folder' | null>(null);
   const [effective, setEffective] = useState<EffectiveSettings | null>(null);
   const [prompts, setPrompts] = useState<SavedPrompt[]>([]);
   const [rewinding, setRewinding] = useState<string | null>(null);
+  const [editingMessage,setEditingMessage]=useState<{turnId:string;draft:MainDraft;rewound?:boolean}|null>(null);
   const [commandResult, setCommandResult] = useState<CommandResult | null>(null);
-  const [goal, setGoal] = useState<ThreadGoal | null>(null);
-  const [goalError, setGoalError] = useState<unknown>(null);
   const [goalBusy, setGoalBusy] = useState(false);
-  const goalAction = useRef(false);
-  const goalRevision = useRef(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -85,10 +106,9 @@ export function SessionView({
   const locatedSearchNode = useRef<HTMLElement | null>(null);
   const [liveJumpTarget, setLiveJumpTarget] = useState<string | null>(null);
   const locatedLiveNode = useRef<HTMLElement | null>(null);
-  const { optimistic, reload, addSteer } = stream;
+  const { optimistic, reload, addSteer, goal, refreshGoal, supportsGoalUpdate } = stream;
 
   useEffect(() => {
-    setAttachments([]);
     setNotice(null);
     setActionError(null);
     atBottom.current = !searchTarget;
@@ -106,29 +126,15 @@ export function SessionView({
       .catch(() => setPrompts([]));
   }, []);
 
-  const loadGoal = useCallback(async () => {
-    if (!session.threadId) return;
-    const revision = ++goalRevision.current;
-    try {
-      const result = await get<{ goal: ThreadGoal | null }>(`/api/sessions/${session.id}/goal`);
-      if (revision === goalRevision.current) setGoal(result.goal);
-    } catch {
-      // Keep the last confirmed state through a connection outage.
-    }
-  }, [session.id, session.threadId]);
-  useEffect(() => { void loadGoal(); }, [loadGoal, stream.connected]);
   useEffect(() => {
-    if (stream.goal !== undefined) {
-      ++goalRevision.current;
-      setGoal(stream.goal);
-    }
-  }, [stream.goal]);
+    // A reconnect can miss a goal change made while this page was offline.
+    if (session.threadId) void refreshGoal().catch(() => undefined);
+  }, [session.threadId, stream.connected, refreshGoal]);
 
-  const goalVisible = goal !== null;
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && atBottom.current && !searchTarget) el.scrollTop = el.scrollHeight;
-  }, [stream.entries, stream.live, stream.approvals, stream.questions, searchTarget, goalVisible]);
+  }, [stream.entries, stream.live, stream.approvals, stream.questions, searchTarget]);
 
   useLayoutEffect(() => {
     if (!searchTarget) { locatedSearch.current = ''; locatedSearchNode.current = null; return; }
@@ -178,6 +184,18 @@ export function SessionView({
   // A capped key may look at other keys' sessions but only work in its own.
   const key = useSignedInKey();
   const viewOnly = keyCapped(key) && session.apiKey?.id !== key?.id;
+  const canOpenSideChat = !viewOnly && !session.sideChatParentId && stream.live?.kind !== 'review';
+  useEffect(() => {
+    if (!canOpenSideChat) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'KeyS' || !event.altKey || !(event.ctrlKey || event.metaKey) || event.shiftKey ||
+          event.isComposing || document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      if (!event.repeat) openSideChat();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canOpenSideChat, openSideChat]);
   const disabledReason = viewOnly
     ? t('composer.viewOnly')
     : !status
@@ -216,10 +234,11 @@ export function SessionView({
     [act, session.id, onSessionCreated],
   );
 
+  const historyEntries = useHistoryWithoutLiveItems(stream.entries, stream.hasNewer ? null : stream.live, searchTarget?.entryId);
   const liveAsyncIdsKey = JSON.stringify(stream.hasNewer ? [] : (stream.live?.items ?? []).filter(l => asyncQuestions(l.item).length).map(l => l.item.id));
   const liveAsyncItemIds = useMemo(() => new Set<string>(JSON.parse(liveAsyncIdsKey)), [liveAsyncIdsKey]);
   const ctx: ViewContext = useMemo(
-    () => ({ session, workspaceRoot, actions: { fork: (turnId: string) => fork(turnId), rewind: setRewinding, busy: running },
+    () => ({ session, workspaceRoot, actions: { fork: (turnId: string) => fork(turnId), rewind: setRewinding, edit: viewOnly?undefined:(turnId,draft)=>setEditingMessage({turnId,draft}), busy: running },
       liveAsyncItemIds, endedTurnKeys,
       answerAsync: disabledReason ? undefined : async (text: string) => {
         if (running) {
@@ -233,18 +252,16 @@ export function SessionView({
         }
       },
     }),
-    [session, workspaceRoot, fork, running, disabledReason, addSteer, started, liveAsyncItemIds, endedTurnKeys],
+    [session, workspaceRoot, fork, running, viewOnly, disabledReason, addSteer, started, liveAsyncItemIds, endedTurnKeys],
   );
 
   const send = async (text: string, extras: PromptExtras) => {
     const res = await post<Started>(`/api/sessions/${session.id}/turns`, { text, attachments: attachments.map((a) => a.path), ...extras });
     started(res, text, 'prompt');
-    setAttachments([]);
   };
 
   const queuePrompt = async (text: string, extras: PromptExtras) => {
     await post(`/api/sessions/${session.id}/queue`, { text, attachments: attachments.map((a) => a.path), ...extras });
-    setAttachments([]);
   };
 
   const lastAnswer = () => {
@@ -312,6 +329,13 @@ export function SessionView({
         onSessionUpdated(res.session);
         setNotice(t('settings.updated'));
         break;
+      case 'help':
+        setCommandResult(canOpenSideChat ? { ...res, commands: [...res.commands, { name: '/side', args: '[…]' }] } : res);
+        break;
+      case 'goal':
+        await refreshGoal();
+        if (text.trim() === '/goal') setCommandResult(res);
+        break;
       case 'done':
         setNotice(t('commands.done'));
         void reload();
@@ -326,28 +350,55 @@ export function SessionView({
     onSessionUpdated(res.session);
   };
 
-  const toggleGoal = async (resume: boolean) => {
-    if (disabledReason || goalAction.current) return;
-    goalAction.current = true;
-    setGoalBusy(true);
-    setGoalError(null);
-    ++goalRevision.current;
-    try {
-      await post(`/api/sessions/${session.id}/command`, { command: resume ? '/goal resume' : '/goal pause' });
-      await loadGoal();
-    } catch (error) {
-      setGoalError(error);
-      await loadGoal();
-    } finally {
-      goalAction.current = false;
-      setGoalBusy(false);
-    }
-  };
-
   const attach = (e: FileEntry) => {
-    setAttachments((prev) => (prev.some((a) => a.path === e.path) ? prev : [...prev, { path: e.path, name: e.name, size: e.size ?? 0 }]));
+    addMainAttachment(session.id,{path:e.path,name:e.name,size:e.size??0});
   };
 
+  // Pause the persistent objective before interrupting the current native turn.
+  // This also works before the updated backend has been activated.
+  const stopExecution = async () => {
+    const base = '/api/sessions/' + session.id;
+    let current = goal;
+    let nativeStop = false;
+    if (session.threadId) {
+      try {
+        const state = await get<{ goal: ThreadGoal | null; supportsStopExecution?: boolean }>(base + '/goal');
+        current = state.goal;
+        nativeStop = state.supportsStopExecution === true;
+      } catch { /* The interrupt request can still stop work if the status read failed. */ }
+    }
+    if (nativeStop) {
+      await post(base + '/interrupt');
+      await refreshGoal().catch(() => undefined);
+      return;
+    }
+    let pauseError: unknown;
+    if (current?.status === 'active') {
+      try {
+        if (supportsGoalUpdate !== false) await patch(base + '/goal', { status: 'paused' });
+        else await post(base + '/command', { command: '/goal pause' });
+      } catch (error) { pauseError = error; }
+    }
+    try { await post(base + '/interrupt'); }
+    catch (error) { if (!(error instanceof ApiFailure && error.code === 'no_active_turn' && current)) throw error; }
+    await refreshGoal().catch(() => undefined);
+    if (pauseError) throw pauseError;
+  };
+
+  const showGoalBar = goal?.status === 'paused' || goal?.status === 'active';
+  const toggleGoal = () => {
+    if (!goal || goalBusy) return;
+    setGoalBusy(true);
+    void act(async () => {
+      const resume = goal.status === 'paused';
+      if (supportsGoalUpdate) {
+        await patch(`/api/sessions/${session.id}/goal`, { status: resume ? 'active' : 'paused' });
+      } else {
+        await post(`/api/sessions/${session.id}/command`, { command: resume ? '/goal resume' : '/goal pause' });
+      }
+      await refreshGoal();
+    }).finally(() => setGoalBusy(false));
+  };
   const hasThread = session.threadId !== null;
   const menu: MenuItem[] = [
     { label: t('session.settings'), icon: 'sliders', onSelect: () => setDialog('settings') },
@@ -360,9 +411,7 @@ export function SessionView({
     },
     { label: t('session.diff'), icon: 'edit', onSelect: () => setDialog('diff') },
     { label: t('session.status'), icon: 'info', onSelect: () => setDialog('status') },
-    { label: t('session.goal'), icon: 'target', onSelect: () => { setGoalError(null); setDialog('goal'); }, disabled: !hasThread || !!disabledReason || goalBusy },
-    { label: t('session.sidechat'), icon: 'message', onSelect: () => setSidechatOpen(true),
-      disabled: !hasThread || key?.access !== 'full' || keyCapped(key) },
+    { label: t('session.goal'), icon: 'target', onSelect: () => setDialog('goal'), disabled: !hasThread },
     { label: t('session.terminals'), icon: 'terminal', onSelect: () => setDialog('terminals'), disabled: !hasThread },
     { label: t('session.folder'), icon: 'folder', onSelect: () => setDialog('folder'), disabled: running },
     { label: t('session.export'), icon: 'download', onSelect: () => clientCommand('/export') },
@@ -408,37 +457,53 @@ export function SessionView({
           </button>
           <div className="titles">
             <h2 title={session.title}>{session.title || t('sessions.untitled')}</h2>
-            <div className="folder mono" title={session.cwd}>
-              {session.workspacePath !== null ? session.workspacePath || '/' : `${session.cwd} (${t('session.outsideWorkspace')})`}
+            <div className={project ? "folder" : "folder mono"} title={session.cwd}>
+              <span className="session-workdir">{project ? <span className="session-project-name">
+                <Icon name="folder" size={12} /> {project.name}
+              </span> : session.workspacePath !== null ? session.workspacePath || '/' : `${session.cwd} (${t('session.outsideWorkspace')})`}</span>
               {session.apiKey ? (
-                <span className="badge" title={t('session.viaKeyHint')}>
+                <span className="badge session-key-badge" title={t('session.viaKeyHint')+': '+session.apiKey.label}>
                   <Icon name="key" size={12} /> {session.apiKey.label}
                 </span>
               ) : null}
             </div>
           </div>
+          <div className="session-header-actions">
+          {goal && !showGoalBar ? (
+            <button type="button" className="btn ghost small goal-pill hide-mobile" aria-label={t('session.goal')} onClick={() => setDialog('goal')} title={goal.objective}>
+              <Icon name="target" size={15} />
+              <span>{goal.objective}</span>
+            </button>
+          ) : null}
           <button type="button" className="btn ghost small" onClick={() => setDialog('settings')} title={t('session.settings')} aria-label={t('session.settings')}>
             <Icon name="sliders" size={16} />
           </button>
           <Menu label={t('session.actions')} items={menu} />
           <SubagentsButton session={session} workspaceRoot={workspaceRoot} running={running} />
+          {canOpenSideChat || sideRequest ? (
+            <button id="side-chat-toggle" type="button" className="btn small"
+              aria-label={t('sideChat.title')} title={t('sideChat.title')}
+              aria-controls="side-chat-panel" aria-expanded={Boolean(sideRequest)}
+              onClick={() => sideRequest ? closeSideChat() : openSideChat()}>
+              <Icon name="message" size={16} />
+              <span className="hide-mobile">{t('sideChat.title')}</span>
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn small"
-            onClick={() => {
-              setFilesVisible(sidechatOpen || !filesOpen);
-              setSidechatOpen(false);
-            }}
-            aria-pressed={filesOpen && !sidechatOpen}
+            onClick={() => { setFilesVisible(Boolean(sideRequest) || !filesOpen); closeSideChat(); }}
+            aria-pressed={filesOpen && !sideRequest}
             disabled={session.workspacePath === null}
-            title={session.workspacePath === null ? t('files.unavailable') : t('session.files')}
+            aria-label={t('session.files')} title={session.workspacePath === null ? t('files.unavailable') : t('session.files')}
           >
             <Icon name="panel" size={16} />
             <span className="hide-mobile">{t('session.files')}</span>
           </button>
+          </div>
         </div>
 
-        {status && (status.state !== 'ready' || !status.signedIn || status.versionMismatch) || actionError || notice ? (
+        {status && (status.state !== 'ready' || !status.signedIn || codexVersionMismatch(status.version)) || actionError || notice ? (
           <div className="banners">
             {status && status.state !== 'ready' ? (
               <div className="alert warn">
@@ -451,10 +516,10 @@ export function SessionView({
                 {t('codex.notSignedIn')}
               </div>
             ) : null}
-            {status?.versionMismatch ? (
+            {status && codexVersionMismatch(status.version) ? (
               <div className="alert">
                 <Icon name="info" />
-                {t('codex.versionMismatch', { version: status.version ?? '?', tested: status.testedVersion })}
+                {t('codex.versionMismatch', { version: status.version ?? '?', tested: TESTED_CODEX_VERSION })}
               </div>
             ) : null}
             {notice ? (
@@ -490,7 +555,7 @@ export function SessionView({
               ) : null}
               {!stream.loaded ? <Spinner label={t('common.loading')} /> : null}
               <ErrorAlert error={stream.error} />
-              <History entries={stream.entries} ctx={ctx} highlightEntryId={searchTarget?.entryId} />
+              <History entries={historyEntries} ctx={ctx} highlightEntryId={searchTarget?.entryId} />
               {stream.hasNewer ? (
                 <button type="button" className="btn small" style={{ alignSelf: 'center' }} onClick={() => void stream.loadNewer()}>{t('search.newer')}</button>
               ) : stream.live ? (
@@ -508,34 +573,37 @@ export function SessionView({
             revision={stream.entries.filter(e => e.kind === 'turnEnd').at(-1)?.id ?? 0}
             onJump={(entryId) => { setLiveJumpTarget(null); onOutlineJump(entryId); }}
             onLive={() => { atBottom.current = false; locatedLiveNode.current = null; setLiveJumpTarget(stream.live?.requestId ?? null); navigate(`/s/${session.id}`); }} />
+          {canOpenSideChat ? <AskInSideChat transcript={scroller} onAsk={(quote) => openSideChat(undefined, quote)} /> : null}
         </div>
 
         <Composer
           session={session}
+          projectRoot={project && workspaceRoot ? `${workspaceRoot.replace(/[/\\]+$/, '')}/${project.path}` : undefined}
+          contextWindow={stream.contextWindow}
+          goalBar={showGoalBar && goal ? (
+            <GoalBar goal={goal} supportsGoalUpdate={supportsGoalUpdate} readOnly={viewOnly} busy={goalBusy}
+              onEdit={() => setDialog('goal')} onDelete={() => setDialog('deleteGoal')} onToggle={toggleGoal} />
+          ) : null}
           models={models}
           effective={effective}
-          goalBar={goal || goalError ? <>
-            {goal ? <GoalBar goal={goal} editable={!viewOnly} busy={goalBusy || !!disabledReason}
-              onToggle={resume => void toggleGoal(resume)}
-              onEdit={() => { setGoalError(null); setDialog('goal'); }}
-              onClear={() => { setGoalError(null); setDialog('clearGoal'); }} /> : null}
-            <ErrorAlert error={goalError} />
-          </> : null}
           running={running}
+          canSteer={running && (!stream.live || stream.live.kind === 'prompt' || stream.live.kind === 'auto')}
+          canStopExecution={running || goal?.status === 'active'}
           disabledReason={disabledReason}
           attachments={attachments}
           setAttachments={setAttachments}
+          mentions={mentions}
+          setMentions={setMentions}
           queue={stream.queue}
           savedPrompts={prompts}
           onSend={send}
           onQueue={queuePrompt}
           onCommand={command}
           onSteer={steer}
-          onStop={async () => {
-            await post(`/api/sessions/${session.id}/interrupt`);
-          }}
+          onStop={stopExecution}
           onSettings={updateSettings}
           onTool={setDialog}
+          onSideChat={canOpenSideChat ? openSideChat : undefined}
           onClientCommand={clientCommand}
           onRemoveQueued={async (id) => {
             await del(`/api/sessions/${session.id}/queue/${id}`);
@@ -545,11 +613,10 @@ export function SessionView({
           }}
         />
       </div>
-      <Sidechat sessionId={session.id} workspacePath={session.workspacePath} models={models}
-        parentModel={session.settings.model ?? effective?.model ?? null} parentRunning={running}
-        open={sidechatOpen} onClose={() => setSidechatOpen(false)} />
-      {filesOpen && !sidechatOpen && session.workspacePath !== null ? (
-        <FilesPanel startPath={session.workspacePath} sessionId={session.id} onAttach={attach} onClose={() => setFilesVisible(false)} />
+      {sideRequest ? (
+        <SideChatPanel parent={{ ...session, running }} models={models} workspaceRoot={workspaceRoot} request={sideRequest} onClose={closeSideChat} disabledReason={disabledReason} />
+      ) : filesOpen && session.workspacePath !== null ? (
+        <FilesPanel startPath={session.workspacePath} sessionId={session.id} onAttach={attach} onReference={entry => setMentions(prev => prev.some(x => x.path === entry.path) ? prev : [...prev, {path:entry.path,name:entry.name}])} onClose={() => setFilesVisible(false)} />
       ) : null}
       {dialog === 'rename' ? (
         <RenameDialog
@@ -567,31 +634,38 @@ export function SessionView({
       {dialog === 'diff' ? <DiffDialog sessionId={session.id} onClose={() => setDialog(null)} /> : null}
       {dialog === 'status' ? <StatusDialog sessionId={session.id} onClose={() => setDialog(null)} /> : null}
       {dialog === 'goal' ? (
-        <GoalDialog
-          sessionId={session.id}
-          onClose={() => {
-            setDialog(null);
-            loadGoal();
-          }}
-        />
+        <GoalDialog sessionId={session.id} initialGoal={goal} supportsGoalUpdate={supportsGoalUpdate} readOnly={viewOnly}
+          onDelete={() => setDialog('deleteGoal')} onClose={() => setDialog(null)}
+          onSaved={() => { setDialog(null); void refreshGoal().catch(setActionError); }} />
       ) : null}
-      {dialog === 'clearGoal' ? (
-        <ConfirmDialog
-          title={t('goal.clear')}
-          message={t('goal.clearConfirm')}
-          confirmLabel={t('goal.clear')}
-          danger
-          onClose={() => setDialog(null)}
-          onConfirm={async () => {
+      {dialog === 'deleteGoal' ? (
+        <ConfirmDialog title={t('goal.delete')} message={t('goal.confirmDelete')} confirmLabel={t('goal.delete')}
+          danger onClose={() => setDialog(null)} onConfirm={async () => {
             await del(`/api/sessions/${session.id}/goal`);
-            await loadGoal();
-          }}
-        />
+            await refreshGoal();
+          }}>
+          <p className="goal-delete-objective">{goal?.objective}</p>
+        </ConfirmDialog>
       ) : null}
       {commandResult ? <CommandResultDialog result={commandResult} onClose={() => setCommandResult(null)} /> : null}
       {dialog === 'terminals' ? <TerminalsDialog sessionId={session.id} onClose={() => setDialog(null)} /> : null}
       {dialog === 'feedback' ? <FeedbackDialog url={`/api/sessions/${session.id}/feedback`} onClose={() => setDialog(null)} /> : null}
       {dialog === 'folder' ? <FolderDialog session={session} onClose={() => setDialog(null)} onSaved={onSessionUpdated} /> : null}
+      {editingMessage?<EditMessageDialog draft={editingMessage.draft} sessionId={session.id} rewound={editingMessage.rewound} onClose={draft=>{
+        // If sending failed after the native rewind, recover the edited prompt in an empty composer.
+        if(editingMessage.rewound){const existing=mainComposer(session.id).draft;if(!existing.text&&!existing.attachments.length&&!existing.mentions.length&&!existing.skills.length&&!existing.imageUrls.length)updateMainComposer(session.id,{draft});}
+        setEditingMessage(null);
+      }} onSubmit={async draft=>{
+        updateMainComposer(session.id,{sending:true,error:null});
+        try {
+          if(!editingMessage.rewound){
+            await post(`/api/sessions/${session.id}/undo`,{turnId:editingMessage.turnId});
+            setEditingMessage(prev=>prev?{...prev,rewound:true}:prev);void reload();
+          }
+          const result=await post<Started>(`/api/sessions/${session.id}/turns`,{text:draft.text,attachments:draft.attachments.map(a=>a.path),mentions:draft.mentions.map(m=>m.path),skills:draft.skills.map(s=>s.name),imageUrls:draft.imageUrls});
+          started(result,draft.text,'prompt');setEditingMessage(null);
+        }finally{updateMainComposer(session.id,{sending:false});}
+      }}/>:null}
       {rewinding !== null ? (
         <ConfirmDialog
           title={t('rewind.title')}

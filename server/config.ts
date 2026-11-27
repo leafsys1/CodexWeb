@@ -28,6 +28,10 @@ export interface AppConfig {
     logFile: string | null;
     journalUnit: string;
   };
+  agy: {
+    url: string;
+    gatewayFile: string;
+  };
   codex: {
     bin: string;
     /** Set when Codex runs as its own user behind the relay (codex-console-codex.service). */
@@ -222,6 +226,11 @@ export function loadConfig(env: Env = process.env): AppConfig {
       dshUrl.username || dshUrl.password || dshUrl.pathname !== '/' || dshUrl.search || dshUrl.hash) {
     throw new ConfigError('CC_DSH_URL must be a loopback HTTP(S) origin without credentials or a path');
   }
+  const agyUrl = new URL(str(env, 'CC_AGY_URL') ?? 'http://127.0.0.1:3999');
+  if (agyUrl.protocol !== 'http:' || !isLoopbackHost(agyUrl.hostname) ||
+      agyUrl.username || agyUrl.password || agyUrl.pathname !== '/' || agyUrl.search || agyUrl.hash) {
+    throw new ConfigError('CC_AGY_URL must be a loopback HTTP origin without credentials or a path');
+  }
   const workspaceRoot = path.resolve(expandHome(str(env, 'CC_WORKSPACE_ROOT') ?? '~/codex-workspace'));
   if (workspaceRoot === dataDir || workspaceRoot.startsWith(dataDir + path.sep) || dataDir.startsWith(workspaceRoot + path.sep)) {
     throw new ConfigError('CC_WORKSPACE_ROOT and CC_DATA_DIR must not contain each other');
@@ -280,6 +289,10 @@ export function loadConfig(env: Env = process.env): AppConfig {
       cookieFile: path.join(dataDir, 'dsh', 'session.json'),
       logFile: str(env, 'CC_DSH_LOG_FILE') ? path.resolve(expandHome(str(env, 'CC_DSH_LOG_FILE')!)) : null,
       journalUnit: str(env, 'CC_DSH_JOURNAL_UNIT') ?? 'dsh*.service',
+    },
+    agy: {
+      url: agyUrl.origin,
+      gatewayFile: path.resolve(expandHome(str(env, 'CC_AGY_GATEWAY_FILE') ?? path.join(dataDir, 'agy', 'gateway.key'))),
     },
     codex: {
       bin: expandHome(codexBin),

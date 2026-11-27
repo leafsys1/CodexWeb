@@ -173,6 +173,33 @@ export type WebSearchMode = (typeof WEB_SEARCH_MODES)[number];
 export type ApprovalsReviewer = 'user' | 'auto_review';
 export type CollaborationModeKind = 'default' | 'plan';
 
+export interface ConsoleProject {
+  id: string;
+  name: string;
+  path: string;
+  /** Nearest registered ancestor directory; omitted for a top-level project. */
+  parentId?: string;
+}
+
+export interface ProjectDirectory {
+  name: string;
+  path: string;
+}
+
+export interface ProjectDirectoryListing {
+  root: string;
+  path: string;
+  directories: ProjectDirectory[];
+  truncated: boolean;
+}
+
+export interface ProjectSettings {
+  agents: string;
+  revision: string;
+  skills: string[];
+  inherited?: { project: ConsoleProject; agents: string; skills: string[] }[];
+}
+
 export interface SessionInfo {
   id: string;
   title: string;
@@ -190,10 +217,17 @@ export interface SessionInfo {
   /** Per-session overrides; null means "use the default". */
   settings: SessionSettings;
   forkedFrom: string | null;
+  sideChatParentId?: string | null;
   apiKey: { id: string; label: string } | null;
 }
 
+export function supportsExtendedContext(model: string | null | undefined): boolean {
+  return model === 'gpt-6.2-astra' || model === 'gpt-6.2-sol';
+}
+
 export interface SessionSettings {
+  /** null follows the web console's default for the selected model. */
+  extendedContext: boolean | null;
   model: string | null;
   effort: string | null;
   summary: ReasoningSummary | null;
@@ -212,6 +246,7 @@ export interface SessionSettings {
 
 /** What a turn will actually run with once defaults and caps are applied. */
 export interface EffectiveSettings {
+  extendedContext: boolean;
   model: string | null;
   effort: string | null;
   summary: ReasoningSummary | null;
@@ -255,6 +290,37 @@ export interface TranscriptPage {
   latestId?: number;
 }
 
+/** Native agents spawned beneath a console session (read-only). */
+export type SubagentStatus = 'running' | 'completed' | 'interrupted' | 'failed' | 'idle' | 'unknown';
+
+export interface SubagentInfo {
+  id: string;
+  parentId: string;
+  name: string;
+  status: SubagentStatus;
+  createdAt: number;
+  updatedAt: number;
+  model: string | null;
+  effort: string | null;
+  depth: number;
+  cwd: string;
+  /** Child working directory relative to the requesting key's workspace. */
+  workspacePath: string;
+}
+
+export interface SubagentsResponse {
+  agents: SubagentInfo[];
+  count: number;
+  truncated: boolean;
+}
+
+export interface SubagentDetail {
+  agent: SubagentInfo;
+  entries: TranscriptEntry[];
+  /** Older turns or items exist before the bounded recent view. */
+  hasMore: boolean;
+}
+
 /** Bounded excerpts of one Q&A / automatic turn, independent of the loaded history window. */
 export interface ConversationOutlineItem {
   /** A stored turnEnd confirms completion, including interrupted/failed rounds. */
@@ -265,7 +331,7 @@ export interface ConversationOutlineItem {
   lastId: number;
   prompt: string;
   response: string;
-  kind: RequestKind | null;
+  kind: TurnKind | null;
   createdAt: number;
 }
 
@@ -326,7 +392,6 @@ export interface LiveItem {
 
 /** `auto`: a turn Codex started by itself, e.g. to keep working on a thread goal. */
 export type TurnKind = 'prompt' | 'review' | 'compact' | 'shell' | 'auto';
-export type RequestKind = TurnKind | 'sidechat';
 
 /** A prompt waiting to run after the current turn. */
 export interface QueuedPrompt {
@@ -395,8 +460,15 @@ export interface TurnEndData {
   diff?: string | null;
 }
 
+/** Latest context size reported by Codex for this thread. */
+export interface ContextWindowUsage {
+  usedTokens: number;
+  maxTokens: number | null;
+}
+
 export type ServerEvent =
-  | { type: 'snapshot'; turn: ActiveTurnSnapshot | null }
+  | { type: 'snapshot'; turn: ActiveTurnSnapshot | null; contextUsage?: ContextWindowUsage | null }
+  | { type: 'context_usage'; contextUsage: ContextWindowUsage | null }
   | { type: 'turn_started'; requestId: string; turnId: string | null; prompt: string; startedAt: number; kind: TurnKind }
   | { type: 'item_started'; turnId: string; item: ThreadItem; timing?: MessageTiming }
   | { type: 'item_delta'; turnId: string; itemId: string; field: 'text' | 'summary' | 'output' | 'content'; index?: number; delta: string }
@@ -417,30 +489,9 @@ export type ServerEvent =
   | { type: 'queue_updated'; queue: QueuedPrompt[]; paused: boolean }
   | { type: 'auto_review'; review: AutoReview };
 
-export type SubagentStatus = 'running' | 'completed' | 'interrupted' | 'failed' | 'idle' | 'unknown';
-
-export interface SubagentInfo {
-  id: string;
-  name: string;
-  status: SubagentStatus;
-  model: string | null;
-  effort: string | null;
-  updatedAt: number;
-  depth: number;
-  workspacePath: string;
-}
-
-export interface SubagentsResponse {
-  agents: SubagentInfo[];
-  count: number;
-  truncated: boolean;
-}
-
-export interface SubagentDetail {
-  agent: SubagentInfo;
-  entries: TranscriptEntry[];
-  hasMore: boolean;
-}
+export type GoalUpdate =
+  | { status: 'paused' | 'active' }
+  | { objective: string; tokenBudget?: number | null; expectedStatus?: 'paused' | 'active' };
 
 export interface ThreadGoal {
   objective: string;
@@ -780,5 +831,10 @@ export interface ConsoleDefaults {
 /** State of the optional same-machine DSH integration; never includes credentials. */
 export interface DshIntegrationStatus {
   state: 'ready' | 'not_installed' | 'not_running' | 'auth_required';
+  frameUrl: string | null;
+}
+/** Connection status only; Google session state remains inside the AGY service. */
+export interface AgyIntegrationStatus {
+  state: 'ready' | 'not_configured' | 'not_running';
   frameUrl: string | null;
 }

@@ -256,4 +256,27 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE requests ADD COLUMN model_source TEXT NOT NULL DEFAULT 'legacy';
   `,
+  // v7: a side chat belongs to its opener and keeps the native fork's inherited turns out of its transcript.
+  `
+  ALTER TABLE sessions ADD COLUMN side_chat_parent_id TEXT REFERENCES sessions(id) ON DELETE SET NULL;
+  ALTER TABLE sessions ADD COLUMN side_chat_history_through TEXT;
+  ALTER TABLE sessions ADD COLUMN side_chat_request_id TEXT;
+  CREATE UNIQUE INDEX sessions_side_chat_request ON sessions(side_chat_parent_id, api_key_id, side_chat_request_id)
+    WHERE side_chat_parent_id IS NOT NULL;
+  CREATE INDEX sessions_side_chats ON sessions(side_chat_parent_id, api_key_id, created_at DESC)
+    WHERE side_chat_parent_id IS NOT NULL;
+  `,
+  // v8: latest thread context measurement, kept separately from cumulative/billed usage.
+  `ALTER TABLE sessions ADD COLUMN context_usage TEXT;`,
+  // v9: named project directories in a console workspace.
+  `
+  CREATE TABLE console_projects (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    path TEXT NOT NULL,
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(scope, path)
+  );
+  `,
 ];

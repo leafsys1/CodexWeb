@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import type { AuthState } from '../../../../shared/api.js';
 import { post } from '../../api';
 import { useI18n } from '../../i18n';
@@ -16,12 +16,11 @@ import { SettingsTab } from './SettingsTab';
 const TABS = ['overview', 'codex', 'mcp', 'keys', 'files', 'requests', 'security', 'settings'] as const;
 type Tab = (typeof TABS)[number];
 
-/** Keys never open the admin area: it needs the owner password and an authenticator code. */
+/** Keys never open the admin area: it needs the owner password (plus an authenticator code, when one is enrolled). */
 function Unlock({ onAuth, supported }: { onAuth: (s: AuthState) => void; supported?: boolean }) {
   const { t } = useI18n();
-  const [password, setPassword] = useState('');
+  const pwRef = useRef<HTMLInputElement>(null);
   const [trustBrowser, setTrustBrowser] = useState(false);
-  const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const submit = async (e: FormEvent) => {
@@ -29,10 +28,12 @@ function Unlock({ onAuth, supported }: { onAuth: (s: AuthState) => void; support
     setBusy(true);
     setError(null);
     try {
-      onAuth(await post<AuthState>('/api/auth/admin', { password, code: code.replace(/\s/g, ''), ...(supported ? { trustBrowser } : {}) }));
+      // Local modification: no authenticator code, and the password is read from the DOM so a
+      // browser password manager filling it cannot leave the form in a stale state.
+      const password = pwRef.current?.value ?? '';
+      onAuth(await post<AuthState>('/api/auth/admin', { password, ...(supported ? { trustBrowser } : {}) }));
     } catch (err) {
       setError(err);
-      setCode('');
     } finally {
       setBusy(false);
     }
@@ -46,21 +47,7 @@ function Unlock({ onAuth, supported }: { onAuth: (s: AuthState) => void; support
         <p>{t('admin.unlock.body')}</p>
         <div className="field">
           <label htmlFor="admin-password">{t('login.password')}</label>
-          <input id="admin-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required autoFocus />
-        </div>
-        <div className="field">
-          <label htmlFor="admin-code">{t('login.code')}</label>
-          <input
-            id="admin-code"
-            className="otp-input"
-            value={code}
-            onChange={(e) => setCode(e.target.value.replace(/[^\d\s]/g, '').slice(0, 7))}
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            pattern="\d{3}\s?\d{3}"
-            required
-          />
-          <span className="hint">{t('login.codeHint')}</span>
+          <input id="admin-password" ref={pwRef} type="password" autoComplete="current-password" required autoFocus />
         </div>
         {supported ? (
           <div className="field">
@@ -71,7 +58,7 @@ function Unlock({ onAuth, supported }: { onAuth: (s: AuthState) => void; support
         ) : null}
         <LockedOrError error={error} />
         <p />
-        <button type="submit" className="btn primary" disabled={busy || !password || code.replace(/\s/g, '').length !== 6}>
+        <button type="submit" className="btn primary" disabled={busy}>
           {t('admin.unlock.submit')}
         </button>
       </form>

@@ -1,12 +1,14 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { readTurnModel } from './turnModel.js';
+import { contextSample, readRolloutContextUsage, storedContextUsage } from './contextUsage.js';
 import type {
   AutoReview,
   ActiveTurnSnapshot,
   ApprovalDecision,
   ApprovalInfo,
   ApprovalKind,
+  ContextWindowUsage,
   EffectiveSettings,
   KeyApprovals,
   LiveItem,
@@ -213,15 +215,16 @@ export class TurnManager extends EventEmitter<TurnEvents> {
   private readonly questions = new Map<string, PendingQuestionState>();
   /** Rollout paths reported by native thread metadata, never derived from the UI. */
   private readonly threadPaths = new Map<string, string>();
-  private readonly threadUpdates = new Map<string, Promise<void>>();
+  private readonly contextReads = new Map<string, Promise<ContextWindowUsage | null>>();
+  private readonly threadLoads = new Map<string, Promise<string>>();
+  private readonly configuringSessions = new Set<string>();
   private readonly finalizing = new Set<Promise<void>>();
-  /** Latest cumulative token totals and context window per thread. */
+  /** Latest cumulative token totals per thread. */
   readonly threadTotals = new Map<string, TokenUsageBreakdown>();
   /** Last collaboration mode sent per thread (Plan mode sticks until switched back). */
   private readonly threadModes = new Map<string, 'default' | 'plan'>();
   /** Denied automatic reviews that can still be approved once, by review id. */
   private readonly deniedReviews = new Map<string, { sessionId: string; threadId: string; event: unknown }>();
-  readonly contextWindows = new Map<string, number>();
 
   constructor(
     private readonly deps: {
@@ -251,6 +254,14 @@ export class TurnManager extends EventEmitter<TurnEvents> {
 
   isRunning(sessionId: string): boolean {
     return this.bySession.has(sessionId);
+  }
+
+  /** Reserve the idle session through the native reload and the settings commit. */
+  async withIdleConfiguration<T>(sessionId: string, apply: () => Promise<T>): Promise<T> {
+    if (this.isRunning(sessionId) || this.configuringSessions.has(sessionId)) throw new ApiError(409, 'turn_in_progress');
+    this.configuringSessions.add(sessionId);
+    try { return await apply(); }
+    finally { this.configuringSessions.delete(sessionId); }
   }
 
   setApprovalTimeout(ms: number): void {
@@ -289,9 +300,14 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     this.emitEvent(sessionId, event);
   }
 
-  private threadConfig(s: EffectiveSettings): Record<string, unknown> {
-    return { sandbox_workspace_write: { network_access: s.networkAccess }, ...(s.webSearch ? { web_search: s.webSearch } : {}),
-      ...(s.effort ? { model_reasoning_effort: s.effort } : {}), ...(s.summary ? { model_reasoning_summary: s.summary } : {}) };
+  threadConfig(s: EffectiveSettings): Record<string, unknown> {
+    return {
+      sandbox_workspace_write: { network_access: s.networkAccess },
+      ...(s.extendedContext ? { model_context_window: 1_000_000 } : {}),
+      ...(s.webSearch ? { web_search: s.webSearch } : {}),
+      ...(s.effort ? { model_reasoning_effort: s.effort } : {}),
+      ...(s.summary ? { model_reasoning_summary: s.summary } : {}),
+    };
   }
 
   /** Collaboration mode only needs sending to enter Plan mode, or to leave it again. */
@@ -320,9 +336,37 @@ export class TurnManager extends EventEmitter<TurnEvents> {
   }
 
   /** Make sure the session has a loaded Codex thread (starting or resuming one). */
-  async ensureThread(session: SessionRow, s: EffectiveSettings, syncSettings = true): Promise<string> {
+  ensureThread(session: SessionRow, s: EffectiveSettings, syncSettings = true): Promise<string> {
+    const previous = this.threadLoads.get(session.id);
+    const next = (previous ?? Promise.resolve()).catch(() => undefined).then(() => this.loadThread(session, s, syncSettings));
+    this.threadLoads.set(session.id, next);
+    void next.finally(() => { if (this.threadLoads.get(session.id) === next) this.threadLoads.delete(session.id); }).catch(() => undefined);
+    return next;
+  }
+
+  private async loadThread(session: SessionRow, s: EffectiveSettings, syncSettings: boolean): Promise<string> {
     const { bridge, sessions } = this.deps;
-    let threadId = session.thread_id;
+    let threadId = session.thread_id ?? sessions.get(session.id)?.thread_id;
+    const loaded = threadId ? bridge.loadedThreadConfig(threadId) : undefined;
+    if (threadId && syncSettings && loaded && (loaded.extendedContext !== s.extendedContext || loaded.webSearch !== s.webSearch)) {
+      // Native resume ignores config for an already-subscribed thread. An active
+      // Goal can autonomously start another turn between two prompt requests.
+      const [{ goal }, { thread }] = await Promise.all([
+        bridge.request<{ goal: { status: string } | null }>('thread/goal/get', { threadId }),
+        bridge.request<{ thread: Thread }>('thread/read', { threadId, includeTurns: false }),
+      ]);
+      if (goal?.status === 'active') throw new ApiError(409, 'active_goal_settings_change');
+      if (thread.status.type === 'active') throw new ApiError(409, 'turn_in_progress');
+      // Releasing an unmaterialized thread would lose the native handle.
+      await bridge.request('thread/turns/list', { threadId, limit: 1, itemsView: 'notLoaded' }).catch((err) => {
+        if (err instanceof RpcError && err.message.includes('is not materialized yet')) {
+          throw new ApiError(409, 'turn_in_progress', 'The thread must finish its first turn before its context window can be changed.');
+        }
+        throw err;
+      });
+      await bridge.request('thread/unsubscribe', { threadId });
+      bridge.markThreadUnloaded(threadId);
+    }
     if (!threadId) {
       const res = await bridge.request<{ thread: Thread; model?: string }>('thread/start', {
         cwd: session.cwd,
@@ -339,32 +383,23 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       }
       sessions.setThread(session.id, threadId);
       session.thread_id = threadId;
-      bridge.markThreadLoaded(threadId);
+      bridge.markThreadLoaded(threadId, s);
     } else if (!bridge.isThreadLoaded(threadId)) {
       const resumed = await bridge.request<{ thread: Thread; model?: string }>('thread/resume', {
         threadId,
         ...(syncSettings ? { model: s.model ?? this.deps.policy.defaultModel ?? null } : {}),
         approvalPolicy: s.approvalPolicy,
         sandbox: s.sandbox,
-        config: syncSettings ? this.threadConfig(s) : { sandbox_workspace_write: { network_access: s.networkAccess } },
+        config: this.threadConfig(syncSettings ? s : { ...s, effort: null, summary: null }),
         excludeTurns: true,
       });
       if (resumed.thread.path) this.threadPaths.set(threadId, resumed.thread.path);
-      bridge.markThreadLoaded(threadId);
+      bridge.markThreadLoaded(threadId, s);
     }
-    if (syncSettings) await this.confirmThreadSettings(threadId, s).catch((err) => {
+    if (syncSettings) await this.applyThreadSettings(threadId, s).catch((err) => {
       throw new ApiError(502, 'codex_error', `Native thread settings were not confirmed: ${(err as Error).message}`);
     });
     return threadId;
-  }
-
-  /** Serialize updates; the RPC acknowledgement also covers unchanged settings. */
-  private confirmThreadSettings(threadId: string, s: EffectiveSettings): Promise<void> {
-    const previous = this.threadUpdates.get(threadId) ?? Promise.resolve();
-    const next = previous.catch(() => undefined).then(() => this.applyThreadSettings(threadId, s));
-    this.threadUpdates.set(threadId, next);
-    void next.finally(() => { if (this.threadUpdates.get(threadId) === next) this.threadUpdates.delete(threadId); }).catch(() => undefined);
-    return next;
   }
 
   private async applyThreadSettings(threadId: string, s: EffectiveSettings): Promise<void> {
@@ -445,7 +480,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
   }
 
   private precheck(session: SessionRow, needsSignIn: boolean): void {
-    if (this.bySession.has(session.id)) throw new ApiError(409, 'turn_in_progress');
+    if (!this.deps.sessions.get(session.id)) throw new ApiError(404, 'session_not_found');
+    if (this.bySession.has(session.id) || this.configuringSessions.has(session.id)) throw new ApiError(409, 'turn_in_progress');
     if (!this.deps.bridge.ready) throw new ApiError(503, 'codex_unavailable');
     if (needsSignIn && !this.deps.bridge.signedIn) throw new ApiError(409, 'codex_not_signed_in');
   }
@@ -607,13 +643,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
   private async captureTurnModel(t: ActiveTurn): Promise<void> {
     if (!t.threadId || !t.turnId) return;
     try {
-      let file = this.threadPaths.get(t.threadId);
-      if (!file) {
-        if (!this.deps.bridge.ready) return;
-        const res = await this.deps.bridge.request<{ thread: Thread }>('thread/read', { threadId: t.threadId, includeTurns: false });
-        file = res.thread.path ?? undefined;
-        if (file) this.threadPaths.set(t.threadId, file);
-      }
+      const file = await this.rolloutPath(t.threadId);
       const actual = file ? await readTurnModel(file, t.turnId) : null;
       if (actual && t.modelSource !== 'rerouted') {
         t.model = actual.model;
@@ -648,6 +678,29 @@ export class TurnManager extends EventEmitter<TurnEvents> {
         clearTimeout(timer);
         resolve(id);
       });
+    });
+  }
+
+  /** Codex can assign a turn ID before its user message is available to a native fork. */
+  async waitForForkablePrompt(sessionId: string): Promise<void> {
+    const pending = this.bySession.get(sessionId);
+    if (!pending || pending.kind !== 'prompt' || [...pending.items.values()].some((i) => i.done && i.item.type === 'userMessage')) return;
+    await new Promise<void>((resolve, reject) => {
+      const onEvent = (id: string, event: ServerEvent) => {
+        if (id !== sessionId) return;
+        const submitted = event.type === 'item_completed' && event.turnId === pending.turnId && event.item.type === 'userMessage';
+        const ended = event.type === 'turn_completed' && event.requestId === pending.requestId;
+        if (submitted || ended) {
+          clearTimeout(timer);
+          this.off('event', onEvent);
+          resolve();
+        }
+      };
+      const timer = setTimeout(() => {
+        this.off('event', onEvent);
+        reject(new ApiError(409, 'turn_in_progress', 'the source turn is still starting'));
+      }, 5000);
+      this.on('event', onEvent);
     });
   }
 
@@ -692,6 +745,51 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     return this.byThread.get(threadId)?.session ?? this.deps.sessions.getByThread(threadId);
   }
 
+  private recordContextUsage(sessionId: string, threadId: string, contextUsage: ContextWindowUsage | null, backfill = false): void {
+    if (this.deps.sessions.setContextUsage(sessionId, threadId, contextUsage, backfill)) {
+      this.emitEvent(sessionId, { type: 'context_usage', contextUsage });
+    }
+  }
+
+  invalidateContextUsage(session: SessionRow): void {
+    if (session.thread_id) this.recordContextUsage(session.id, session.thread_id, null);
+  }
+
+  private async rolloutPath(threadId: string): Promise<string | undefined> {
+    const known = this.threadPaths.get(threadId);
+    if (known || !this.deps.bridge.ready) return known;
+    const { thread } = await this.deps.bridge.request<{ thread: Thread }>('thread/read', { threadId, includeTurns: false });
+    if (thread.path) this.threadPaths.set(threadId, thread.path);
+    return thread.path ?? undefined;
+  }
+
+  async contextUsage(s: SessionRow): Promise<ContextWindowUsage | null> {
+    if (s.context_usage !== null || !s.thread_id) return storedContextUsage(s.context_usage);
+    const threadId = s.thread_id;
+    const pending = this.contextReads.get(threadId);
+    if (pending) return pending;
+    const restore = async () => {
+      try {
+        const file = await this.rolloutPath(threadId);
+        if (file) {
+          const sample = await readRolloutContextUsage(file);
+          if (sample) this.recordContextUsage(s.id, threadId, sample, true);
+        }
+      } catch { /* A remote or unavailable rollout has no local measurement. */ }
+      return storedContextUsage(this.deps.sessions.get(s.id)?.context_usage ?? null);
+    };
+    const read = restore();
+    this.contextReads.set(threadId, read);
+    try { return await read; }
+    finally { this.contextReads.delete(threadId); }
+  }
+
+  snapshotEvent(session: SessionRow): ServerEvent {
+    // Subscribe without awaiting disk. A successful legacy backfill arrives as a context_usage event.
+    void this.contextUsage(session).catch(() => undefined);
+    return { type: 'snapshot', turn: this.snapshot(session.id), contextUsage: storedContextUsage(session.context_usage) };
+  }
+
   private onNotification(method: string, p: any): void {
     switch (method) {
       case 'turn/started': {
@@ -705,6 +803,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       case 'model/rerouted': {
         const t = this.turnFor(p?.threadId, p?.turnId);
         if (t && typeof p?.toModel === 'string' && p.toModel) {
+          this.recordContextUsage(t.session.id, p.threadId, null);
           t.model = p.toModel;
           t.runtimeEffort = null; // Reroute notifications do not report effort.
           t.modelSource = 'rerouted';
@@ -715,6 +814,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       case 'item/started': {
         const t = this.turnFor(p?.threadId, p?.turnId);
         if (!t || !p?.item?.id) return;
+        if (p.item.type === 'contextCompaction') this.recordContextUsage(t.session.id, p.threadId, null);
         const previous = t.items.get(p.item.id);
         const timing: MessageTiming = {
           startedAt: previous?.timing?.startedAt ?? timestampMs(p.startedAtMs),
@@ -806,8 +906,9 @@ export class TurnManager extends EventEmitter<TurnEvents> {
         if (typeof p?.threadId !== 'string' || !total) return;
         const before = this.threadTotals.get(p.threadId);
         this.threadTotals.set(p.threadId, total);
-        if (typeof p.tokenUsage.modelContextWindow === 'number') this.contextWindows.set(p.threadId, p.tokenUsage.modelContextWindow);
         const t = this.turnFor(p.threadId, p.turnId);
+        const owner = t?.session ?? (!this.byThread.has(p.threadId) ? this.deps.sessions.getByThread(p.threadId) : undefined);
+        if (owner && last) this.recordContextUsage(owner.id, p.threadId, contextSample(last.totalTokens, p.tokenUsage.modelContextWindow));
         if (!t) return;
         // Codex reports cumulative thread totals; a turn's usage is the growth since it began.
         if (!t.usageStart) t.usageStart = before ?? usageDiff(total, last ?? ZERO_USAGE);
@@ -925,7 +1026,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
 
   /** Shutdown must keep the DB open until asynchronous turn evidence is saved. */
   async drain(): Promise<void> {
-    await Promise.allSettled([...this.finalizing]);
+    await Promise.allSettled([...this.finalizing, ...this.contextReads.values()]);
   }
 
   private finish(t: ActiveTurn, turn: Turn | null, override?: { status: RequestStatus; error: string }): Promise<void> {
@@ -1052,8 +1153,19 @@ export class TurnManager extends EventEmitter<TurnEvents> {
 
   async interrupt(sessionId: string): Promise<void> {
     const t = this.bySession.get(sessionId);
-    if (!t) throw new ApiError(404, 'no_active_turn');
-    await this.stopTurn(t);
+    if (t) { await this.stopTurn(t); return; }
+    // A reconnect may miss the automatic Goal turn notification. Confirm the
+    // native thread and its in-progress turn instead of assuming the web map is authoritative.
+    const threadId = this.deps.sessions.get(sessionId)?.thread_id;
+    if (!threadId) throw new ApiError(404, 'no_active_turn');
+    const { thread } = await this.deps.bridge.request<{ thread: Thread }>('thread/read', { threadId, includeTurns: false });
+    if (thread.status.type !== 'active') throw new ApiError(404, 'no_active_turn');
+    const { data } = await this.deps.bridge.request<{ data: Turn[] }>('thread/turns/list', { threadId, limit: 1, itemsView: 'notLoaded' });
+    const adopted = this.bySession.get(sessionId);
+    if (adopted) { await this.stopTurn(adopted); return; }
+    const active = data.find(turn => turn.status === 'inProgress');
+    if (!active) throw new ApiError(404, 'no_active_turn');
+    await this.deps.bridge.request('turn/interrupt', { threadId, turnId: active.id });
   }
 
   /** Stop every turn started with this API key (used when the key is revoked). */
@@ -1109,6 +1221,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     const ctx = this.adoption?.(session) ?? null;
     const settings: EffectiveSettings = ctx?.settings ?? {
       model: session.model,
+      extendedContext: false,
       effort: session.effort,
       summary: null,
       serviceTier: null,
@@ -1445,6 +1558,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     let cursor: string | null = null;
     let imported = 0;
     let pages = 0;
+    let inheritedThrough = session.side_chat_history_through;
     do {
       const res: { data: Turn[]; nextCursor: string | null } = await bridge.request('thread/turns/list', {
         threadId: session.thread_id,
@@ -1454,6 +1568,10 @@ export class TurnManager extends EventEmitter<TurnEvents> {
         itemsView: 'full',
       });
       for (const turn of res.data) {
+        if (inheritedThrough) {
+          if (turn.id === inheritedThrough) inheritedThrough = null;
+          continue;
+        }
         if (turn.status === 'inProgress' || sessions.hasTurn(session.id, turn.id)) continue;
         for (const item of turn.items ?? []) {
           sessions.addTranscript(session.id, { requestId: null, turnId: turn.id, itemId: item.id, kind: item.type, data: { item: forStorage(item), media: [], imported: true } });

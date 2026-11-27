@@ -18,7 +18,7 @@ import { handleError } from './errorHandler.js';
 import { contentDisposition, FILE_CSP } from './headers.js';
 import { mcpActions, mcpInputSchema, mcpNameParam } from './routes/mcp.js';
 import { parseRange } from './routes/files.js';
-import { answerBody, buildPromptInput, decisionBody, defaultFolderName, makeSessionFolder, reviewBody, settingsBody, turnSettingsBody } from './routes/sessions.js';
+import { answerBody, buildPromptInput, decisionBody, defaultFolderName, goalBody, goalUpdateBody, makeSessionFolder, reviewBody, settingsBody, turnSettingsBody } from './routes/sessions.js';
 
 type Scope = ApiKeyScope | 'public' | 'key';
 
@@ -296,7 +296,8 @@ export async function buildPublicApi(deps: AppDeps, opts: { logger?: FastifyServ
 
   app.get('/v1/sessions/:id', { config: { scope: 'prompt' } }, async (req) => {
     const s = ownSession(req, idParam.parse(req.params).id);
-    return { session: ops.info(s), effective: ops.effective(s, caps(key(req))), turn: turns.snapshot(s.id) };
+    const contextUsage = await turns.contextUsage(s);
+    return { session: ops.info(s), effective: ops.effective(s, caps(key(req))), turn: turns.snapshot(s.id), contextUsage };
   });
 
   app.delete('/v1/sessions/:id', { config: { scope: 'sessions' } }, async (req) => {
@@ -518,8 +519,12 @@ export async function buildPublicApi(deps: AppDeps, opts: { logger?: FastifyServ
   app.get('/v1/sessions/:id/goal', { config: { scope: 'sessions' } }, async (req) => ({ goal: await ops.goal(ownSession(req, idParam.parse(req.params).id)) }));
   app.post('/v1/sessions/:id/goal', { config: { scope: 'sessions' } }, async (req) => {
     const s = ownSession(req, idParam.parse(req.params).id);
-    const body = z.object({ objective: z.string().min(1).max(4000), tokenBudget: z.number().int().positive().nullable().optional() }).strict().parse(req.body);
+    const body = goalBody.parse(req.body);
     return { goal: await ops.setGoal(s, body.objective, body.tokenBudget ?? null, caps(key(req))) };
+  });
+  app.patch('/v1/sessions/:id/goal', { config: { scope: 'sessions' } }, async (req) => {
+    const session = ownSession(req, idParam.parse(req.params).id);
+    return { goal: await ops.updateGoal(session, goalUpdateBody.parse(req.body), caps(key(req))) };
   });
   app.delete('/v1/sessions/:id/goal', { config: { scope: 'sessions' } }, async (req) => {
     await ops.clearGoal(ownSession(req, idParam.parse(req.params).id));
@@ -566,7 +571,7 @@ export async function buildPublicApi(deps: AppDeps, opts: { logger?: FastifyServ
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', 'X-Content-Type-Options': 'nosniff' });
     const send = (ev: ServerEvent) => res.write(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
     res.write('retry: 3000\n\n');
-    send({ type: 'snapshot', turn: turns.snapshot(s.id) });
+    send(turns.snapshotEvent(s));
     const queued = queue.list(s.id);
     if (queued.queue.length) send({ type: 'queue_updated', ...queued });
     const listener = (sid: string, ev: ServerEvent) => {

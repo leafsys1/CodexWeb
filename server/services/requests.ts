@@ -1,4 +1,4 @@
-import type { RequestKind, RequestStatus } from '../../shared/api.js';
+import type { RequestStatus, TurnKind } from '../../shared/api.js';
 import type { TokenUsageBreakdown } from '../../shared/codex.js';
 import type { Db } from '../db/db.js';
 import { randomId } from '../lib/crypto.js';
@@ -8,7 +8,7 @@ export interface RequestStart {
   sessionTitle: string;
   deviceId: string | null;
   apiKeyId?: string | null;
-  kind?: RequestKind;
+  kind?: TurnKind;
   threadId: string | null;
   prompt: string;
   attachmentCount: number;

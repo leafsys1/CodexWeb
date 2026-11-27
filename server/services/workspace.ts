@@ -333,6 +333,103 @@ export class Workspace {
     throw new ApiError(409, 'file_exists');
   }
 
+  /** UTF-8 text with a content revision for optimistic, non-clobbering edits. */
+  async readText(rel: string): Promise<{ text: string; revision: string; path: string }> {
+    const file = await this.openForRead(rel);
+    try {
+      if (file.size > 1024 * 1024) throw new ApiError(413, 'file_too_large');
+      const bytes = Buffer.alloc(1024 * 1024 + 1);
+      let length = 0;
+      while (length < bytes.length) {
+        const { bytesRead } = await file.handle.read(bytes, length, bytes.length - length, length);
+        if (!bytesRead) break;
+        length += bytesRead;
+      }
+      if (length > 1024 * 1024) throw new ApiError(413, 'file_too_large');
+      const data = bytes.subarray(0, length);
+      let text: string;
+      try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data); }
+      catch { throw new ApiError(400, 'not_text_file'); }
+      if (text.includes('\0')) throw new ApiError(400, 'not_text_file');
+      return { text, revision: crypto.createHash('sha256').update(data).digest('hex'), path: file.rel };
+    } finally { await file.handle.close(); }
+  }
+
+  private async textTarget(rel: string) {
+    const resolved = await this.resolve(rel);
+    if (!resolved.rel) throw pathInvalid();
+    const parent = await fsp.realpath(path.dirname(resolved.abs));
+    if (!this.contains(parent)) throw outside();
+    const absolute = path.join(parent, path.basename(resolved.abs));
+    return { ...resolved, absolute, parent };
+  }
+
+  async createText(rel: string, text = ''): Promise<{ path: string }> {
+    const target = await this.textTarget(rel);
+    if (target.exists) throw new ApiError(409, 'file_exists');
+    if (Buffer.byteLength(text, 'utf8') > 1024 * 1024) throw new ApiError(413, 'file_too_large');
+    if (text.includes('\0')) throw new ApiError(400, 'not_text_file');
+    let handle: fsp.FileHandle;
+    try {
+      handle = await fsp.open(target.absolute, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), this.opts.shared ? 0o660 : 0o600);
+    } catch (err) {
+      if (errCode(err) === 'EEXIST') throw new ApiError(409, 'file_exists');
+      throw err;
+    }
+    try {
+      if (process.platform === 'linux') {
+        const opened = await fsp.readlink(`/proc/self/fd/${handle.fd}`).catch(() => null);
+        if (opened !== null && !this.contains(opened)) throw outside();
+      }
+      await handle.writeFile(text, 'utf8');
+    } finally { await handle.close(); }
+    return { path: target.rel };
+  }
+
+  async writeText(rel: string, text: string, revision: string): Promise<{ revision: string; path: string }> {
+    if (Buffer.byteLength(text, 'utf8') > 1024 * 1024) throw new ApiError(413, 'file_too_large');
+    if (text.includes('\0')) throw new ApiError(400, 'not_text_file');
+    const target = await this.textTarget(rel);
+    if (!target.exists) throw new ApiError(404, 'file_not_found');
+    const stat = await fsp.lstat(target.absolute);
+    if (!stat.isFile()) throw new ApiError(400, 'not_a_file');
+    const current = await this.readText(rel);
+    if (current.revision !== revision) throw new ApiError(409, 'file_changed');
+    const tmp = path.join(target.parent, '.codexweb-edit-' + crypto.randomBytes(16).toString('hex'));
+    try {
+      await fsp.writeFile(tmp, text, { encoding: 'utf8', flag: 'wx', mode: stat.mode & 0o777 });
+      await fsp.chmod(tmp, stat.mode & 0o777);
+      const latest = await this.readText(rel);
+      if (latest.revision !== revision || !(await fsp.lstat(target.absolute)).isFile()) throw new ApiError(409, 'file_changed');
+      if ((await fsp.realpath(target.parent)) !== target.parent || !this.contains(target.parent)) throw outside();
+      await fsp.rename(tmp, target.absolute);
+      return { path: target.rel, revision: crypto.createHash('sha256').update(text, 'utf8').digest('hex') };
+    } finally { await fsp.rm(tmp, { force: true }).catch(() => undefined); }
+  }
+
+  async rename(rel: string, name: string): Promise<string> {
+    if (!name || name !== name.trim() || name === '.' || name === '..' || /[\/\\\u0000-\u001f\u007f]/.test(name)) throw pathInvalid();
+    const target = await this.textTarget(rel);
+    if (!target.exists) throw new ApiError(404, 'file_not_found');
+    if (path.basename(target.absolute) === name) return target.rel;
+    const destination = path.join(target.parent, name);
+    if (await fsp.lstat(destination).catch(() => null)) throw new ApiError(409, 'file_exists');
+    const source = await fsp.lstat(target.absolute);
+    if (source.isSymbolicLink()) throw pathInvalid();
+    if ((await fsp.realpath(target.parent)) !== target.parent || !this.contains(target.parent)) throw outside();
+    // For regular files, a hard link makes the no-overwrite guarantee atomic.
+    if (source.isFile()) {
+      try { await fsp.link(target.absolute, destination); }
+      catch (error) { if (errCode(error) === 'EEXIST') throw new ApiError(409, 'file_exists'); throw error; }
+      try { await fsp.unlink(target.absolute); }
+      catch (error) { await fsp.unlink(destination).catch(() => undefined); throw error; }
+    } else if (source.isDirectory()) {
+      // Directory moves remain within the existing canonical parent.
+      await fsp.rename(target.absolute, destination);
+    } else throw new ApiError(400, 'not_a_file');
+    return this.relOf(destination)!;
+  }
+
   async mkdir(rel: string): Promise<string> {
     const r = await this.resolve(rel);
     if (r.rel === '') throw pathInvalid();

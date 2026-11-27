@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { AdminOverview } from '../../../../shared/api.js';
 import { post } from '../../api';
 import { useCodexStatus } from '../../codexStatus';
+import { TESTED_CODEX_VERSION, codexVersionMismatch } from '../../../../shared/codex.js';
 import { ErrorAlert } from '../../components/ui';
 import { fmtBytes, fmtCompact, fmtRelative } from '../../format';
 import { useI18n } from '../../i18n';
@@ -79,7 +80,7 @@ export function OverviewTab({ onAdminLost }: { onAdminLost: () => void }) {
             <dt>{t('overview.version')}</dt>
             <dd>
               {codex.version ?? '—'}{' '}
-              {codex.versionMismatch ? <span className="badge warn">{t('codex.versionMismatch', { version: codex.version ?? '?', tested: codex.testedVersion })}</span> : null}
+              {codexVersionMismatch(codex.version) ? <span className="badge warn">{t('codex.versionMismatch', { version: codex.version ?? '?', tested: TESTED_CODEX_VERSION })}</span> : null}
             </dd>
             <dt>{t('overview.account')}</dt>
             <dd>{codex.signedIn ? accountText : <span className="badge warn">{t('overview.accountNone')}</span>}</dd>

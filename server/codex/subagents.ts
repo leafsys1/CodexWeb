@@ -8,222 +8,292 @@ import type { Workspace } from '../services/workspace.js';
 import type { CodexBridge } from './bridge.js';
 import { headTail, type TurnManager } from './turns.js';
 
-const LIST_LIMIT = 100;
-const LIST_PAGES = 2;
-const TURN_LIMIT = 8;
-const ENTRY_LIMIT = 240;
-const TEXT_LIMIT = 512 * 1024;
-const ANCESTOR_LIMIT = 32;
-const STATUS_CACHE_LIMIT = 2000;
+const THREAD_PAGE = 100;
+const THREAD_PAGES = 2;
+const DETAIL_TURNS = 8;
+const DETAIL_ITEMS = 400;
+const STATUS_CACHE_MS = 60_000;
+const UNKNOWN_STATUS_CACHE_MS = 3_000;
+const MAX_STATUS_CACHE = 2_000;
+const MAX_ANCESTOR_DEPTH = 32;
+const STATUS_CONCURRENCY = 6;
 
-type Spawn = { parent_thread_id: string; agent_nickname?: string; agent_path?: string; agent_role?: string };
+type Spawn = { parent_thread_id: string; depth?: number; agent_nickname?: string | null; agent_path?: string | null; agent_role?: string | null };
+type NativePage<T> = { data: T[]; nextCursor: string | null };
 type Activity = { threadId: string; kind: string; at: number };
 type Viewer = { workspace: Workspace; canRead: (row: SessionRow) => boolean };
-type AuthorizedThread = { thread: Thread; spawn: Spawn; workspacePath: string; depth: number };
-type NativePage<T> = { data: T[]; nextCursor: string | null };
+type AuthorizedThread = { thread: Thread; spawn: Spawn; depth: number; workspacePath: string };
 
 function spawnOf(thread: Thread): Spawn | null {
   const source = thread.source as { subAgent?: { thread_spawn?: Spawn } } | null;
   const spawn = source?.subAgent?.thread_spawn;
   if (!spawn || typeof spawn.parent_thread_id !== 'string' || !spawn.parent_thread_id) return null;
+  // Older records may lack parentThreadId, but independently reported ancestry must agree.
   if (thread.parentThreadId != null && thread.parentThreadId !== spawn.parent_thread_id) return null;
   return spawn;
 }
 
-function time(seconds: number | null): number | null {
-  return typeof seconds === 'number' && Number.isFinite(seconds) ? seconds * 1000 : null;
+function millis(seconds: number | undefined | null): number | null {
+  return typeof seconds === 'number' && Number.isFinite(seconds) ? seconds * 1_000 : null;
 }
 
-function info({ thread, spawn, workspacePath, depth }: AuthorizedThread, status: SubagentStatus): SubagentInfo {
+function infoOf(allowed: AuthorizedThread, status: SubagentStatus): SubagentInfo {
+  const { thread, spawn, depth, workspacePath } = allowed;
   return {
     id: thread.id,
-    name: thread.name || (typeof spawn.agent_path === 'string' ? spawn.agent_path.split('/').filter(Boolean).at(-1) : null)
-      || thread.agentNickname || spawn.agent_nickname || thread.agentRole || spawn.agent_role || thread.id,
-    model: thread.model ?? null, effort: thread.reasoningEffort ?? null,
-    status, updatedAt: time(thread.updatedAt) ?? time(thread.createdAt) ?? 0, workspacePath, depth,
+    parentId: spawn.parent_thread_id,
+    name: thread.name || spawn.agent_path?.split('/').filter(Boolean).at(-1) || thread.agentNickname || spawn.agent_nickname || thread.agentRole || spawn.agent_role || thread.id,
+    status,
+    createdAt: millis(thread.createdAt) ?? 0,
+    updatedAt: millis(thread.updatedAt) ?? 0,
+    model: thread.model ?? null,
+    effort: thread.reasoningEffort ?? null,
+    depth,
+    cwd: thread.cwd,
+    workspacePath,
   };
 }
 
-function compactItem(item: ThreadItem): ThreadItem | null {
-  const clip = (value: unknown, max = 16 * 1024) => typeof value === 'string' ? headTail(value, max) : '';
-  const common = { id: item.id };
-  switch (item.type) {
-    case 'agentMessage':
-      return { ...common, type: item.type, text: clip(item.text, 64 * 1024), phase: item.phase, delivery: null, questions: null } as ThreadItem;
-    case 'userMessage':
-      return { ...common, type: item.type, content: (Array.isArray(item.content) ? item.content : [])
-        .filter(entry => entry?.type === 'text').slice(0, 12)
-        .map(entry => ({ type: 'text', text: clip(entry.text), text_elements: [] })) };
-    case 'reasoning':
-      return Array.isArray(item.summary) && item.summary.length
-        ? { ...common, type: item.type, summary: item.summary.slice(0, 8).map(summary => clip(summary)), content: [] }
-        : null;
-    case 'commandExecution':
-      return { ...common, type: item.type, command: clip(item.command, 4096), status: item.status, cwd: clip(item.cwd, 2048),
-        aggregatedOutput: clip(item.aggregatedOutput), exitCode: item.exitCode, durationMs: item.durationMs } as ThreadItem;
-    case 'fileChange':
-      return { ...common, type: item.type, status: item.status, changes: Array.isArray(item.changes)
-        ? item.changes.slice(0, 16).map(change => ({ path: clip(change.path, 2048), kind: change.kind, diff: clip(change.diff, 8192) })) : [] } as ThreadItem;
-    case 'plan':
-      return { ...common, type: item.type, text: clip(item.text) } as ThreadItem;
-    case 'subAgentActivity':
-      return { ...common, type: item.type, kind: item.kind, agentPath: clip(item.agentPath, 1024) };
-    default:
-      return null;
-  }
+function entryId(turnId: string, itemId: string, index: number): number {
+  // Independent of the recent-view page and repeat polling.
+  return createHash('sha256').update(JSON.stringify([turnId, itemId, index])).digest().readUIntBE(0, 6);
 }
 
+/** Display native items without creating a console thread or enabling actions on it. */
+function readonlyItem(item: ThreadItem): ThreadItem {
+  if (item.type === 'agentMessage') {
+    const message = item as ThreadItem & { delivery?: unknown; text?: string; questions?: unknown };
+    // Existing transcript rendering shows async questions as forms. Here they are read-only.
+    return { ...message, delivery: null } as ThreadItem;
+  }
+  if (item.type === 'commandExecution' && typeof item.aggregatedOutput === 'string') {
+    return { ...item, aggregatedOutput: headTail(item.aggregatedOutput, 64 * 1024) };
+  }
+  if (item.type === 'fileChange' && Array.isArray(item.changes)) {
+    return { ...item, changes: item.changes.map((change: any) => ({ ...change, diff: typeof change.diff === 'string' ? headTail(change.diff, 64 * 1024) : change.diff })) };
+  }
+  if (item.type === 'imageGeneration' && typeof item.result === 'string' && item.result.length > 1024) {
+    return { ...item, result: '[stored separately]' };
+  }
+  return item;
+}
+
+/** Native spawned children of a Web session, including its unloaded historical children. */
 export class SubagentBrowser {
-  private readonly statusCache = new Map<string, { status: SubagentStatus; updatedAt: number; expires: number }>();
+  private readonly latest = new Map<string, { updatedAt: number; at: number; status: SubagentStatus }>();
 
-  constructor(private readonly bridge: CodexBridge, private readonly sessions: SessionStore, private readonly turns: TurnManager) {}
+  constructor(
+    private readonly bridge: CodexBridge,
+    private readonly sessions: SessionStore,
+    private readonly turns: TurnManager,
+  ) {}
 
-  // The authorized Web session and the spawned chain also cover older recordings with no account tag.
-  private async enumerate(root: string, archived: boolean) {
+  private async nativePage(root: string, archived: boolean, cursor: string | null, includedThreadIds?: string[]): Promise<NativePage<Thread>> {
+    return this.bridge.request<NativePage<Thread>>('thread/list', {
+      ancestorThreadId: root,
+      sourceKinds: ['subAgentThreadSpawn'],
+      // Console scope and each spawned ancestor authorize the child. Older native records lack account tags.
+      currentAccountOnly: false,
+      useStateDbOnly: true,
+      limit: includedThreadIds ? includedThreadIds.length : THREAD_PAGE,
+      archived,
+      cursor,
+      sortKey: 'updated_at',
+      sortDirection: 'desc',
+      ...(includedThreadIds ? { includedThreadIds } : {}),
+    });
+  }
+
+  private async enumerate(root: string, archived: boolean): Promise<{ threads: Thread[]; truncated: boolean }> {
     const threads: Thread[] = [];
     let cursor: string | null = null;
-    for (let page = 0; page < LIST_PAGES; page++) {
-      const result: NativePage<Thread> = await this.bridge.request('thread/list', {
-        ancestorThreadId: root, sourceKinds: ['subAgentThreadSpawn'], useStateDbOnly: true,
-        archived, cursor, limit: LIST_LIMIT, sortKey: 'updated_at', sortDirection: 'desc',
-      });
+    for (let page = 0; page < THREAD_PAGES; page++) {
+      const result = await this.nativePage(root, archived, cursor);
       threads.push(...result.data);
+      if (!result.nextCursor) return { threads, truncated: false };
       cursor = result.nextCursor;
-      if (!cursor) break;
     }
-    return { threads, truncated: !!cursor };
+    return { threads, truncated: true };
   }
 
-  private async visibleThreads(root: string, viewer: Viewer) {
-    const lists = await Promise.all([this.enumerate(root, false), this.enumerate(root, true)]);
-    const known = new Map<string, Omit<AuthorizedThread, 'depth'>>();
-    for (const thread of lists.flatMap(list => list.threads)) {
-      if (thread.id === root || known.has(thread.id)) continue;
-      const spawn = spawnOf(thread);
-      if (!spawn || typeof thread.cwd !== 'string' || !path.isAbsolute(thread.cwd)) continue;
-      const consoleSession = this.sessions.getByThread(thread.id);
-      if (consoleSession && !viewer.canRead(consoleSession)) continue;
-      const rel = viewer.workspace.relOf(thread.cwd);
-      if (rel === null) continue;
-      const resolved = await viewer.workspace.resolve(rel).catch(() => null);
-      if (resolved) known.set(thread.id, { thread, spawn, workspacePath: resolved.rel });
+  /** Even when native filters are present, require a verified spawned lineage. */
+  private depth(root: string, thread: Thread, known: Map<string, Thread>): number | null {
+    const visited = new Set<string>();
+    let current: Thread | undefined = thread;
+    let depth = 0;
+    while (current && depth < MAX_ANCESTOR_DEPTH && !visited.has(current.id)) {
+      if (current.id === root) return null;
+      visited.add(current.id);
+      const spawn = spawnOf(current);
+      if (!spawn) return null;
+      depth++;
+      if (spawn.parent_thread_id === root) return depth;
+      current = known.get(spawn.parent_thread_id);
     }
+    return null;
+  }
 
-    const allowed = new Map<string, AuthorizedThread>();
-    for (const child of known.values()) {
-      let ancestor = child.spawn.parent_thread_id;
-      const seen = new Set([child.thread.id]);
-      for (let depth = 1; depth <= ANCESTOR_LIMIT && !seen.has(ancestor); depth++) {
-        if (ancestor === root) {
-          allowed.set(child.thread.id, { ...child, depth });
-          break;
-        }
-        seen.add(ancestor);
-        const parent = known.get(ancestor);
-        if (!parent) break;
-        ancestor = parent.spawn.parent_thread_id;
+  private async allowed(thread: Thread, depth: number, viewer: Viewer): Promise<AuthorizedThread | null> {
+    const spawn = spawnOf(thread);
+    if (!spawn || typeof thread.cwd !== 'string' || !path.isAbsolute(thread.cwd)) return null;
+    const consoleSession = this.sessions.getByThread(thread.id);
+    if (consoleSession && !viewer.canRead(consoleSession)) return null;
+    const rel = viewer.workspace.relOf(thread.cwd);
+    if (rel === null) return null;
+    // Check existing symlinks and the deepest existing ancestor, just like the file routes.
+    const resolved = await viewer.workspace.resolve(rel).catch(() => null);
+    if (!resolved) return null;
+    return { thread, spawn, depth, workspacePath: resolved.rel };
+  }
+
+  private async directLookup(root: string, id: string): Promise<Thread | null> {
+    for (const archived of [false, true]) {
+      const page = await this.nativePage(root, archived, null, [id]);
+      const found = page.data.find(thread => thread.id === id && !!spawnOf(thread));
+      if (found) return found;
+    }
+    return null;
+  }
+
+  private async verify(root: string, id: string, viewer: Viewer): Promise<AuthorizedThread> {
+    if (id === root) throw new ApiError(404, 'session_not_found');
+    const thread = await this.directLookup(root, id);
+    if (!thread) throw new ApiError(404, 'session_not_found');
+    let current = thread;
+    const ancestors = new Set<string>();
+    for (let depth = 1; depth <= MAX_ANCESTOR_DEPTH; depth++) {
+      if (ancestors.has(current.id)) break;
+      ancestors.add(current.id);
+      const spawn = spawnOf(current);
+      if (!spawn) break;
+      const permission = await this.allowed(current, depth, viewer);
+      if (!permission) break;
+      if (spawn.parent_thread_id === root) {
+        const result = await this.allowed(thread, depth, viewer);
+        if (result) return result;
+        break;
       }
+      const parent = await this.directLookup(root, spawn.parent_thread_id);
+      if (!parent) break;
+      current = parent;
     }
-    return { allowed, truncated: lists.some(list => list.truncated) };
+    throw new ApiError(404, 'session_not_found');
   }
 
-  private activity(session: SessionRow): Map<string, Activity> {
-    const recorded = new Map(this.sessions.subagentActivities(session.id).map(event => [event.threadId, event]));
-    const live = this.turns.snapshot(session.id);
-    for (const entry of live?.items ?? []) {
+  private activities(session: SessionRow): Map<string, Activity> {
+    const activities = new Map(this.sessions.subagentActivities(session.id).map(activity => [activity.threadId, activity]));
+    const snapshot = this.turns.snapshot(session.id);
+    for (const entry of snapshot?.items ?? []) {
       if (entry.item.type !== 'subAgentActivity') continue;
       const { agentThreadId, kind } = entry.item;
       if (typeof agentThreadId !== 'string' || typeof kind !== 'string') continue;
-      const at = entry.timing?.completedAt ?? entry.timing?.recordedAt ?? live?.startedAt ?? 0;
-      if ((recorded.get(agentThreadId)?.at ?? 0) <= at) recorded.set(agentThreadId, { threadId: agentThreadId, kind, at });
+      const at = entry.timing?.completedAt ?? entry.timing?.startedAt ?? entry.timing?.recordedAt ?? snapshot?.startedAt ?? 0;
+      const old = activities.get(agentThreadId);
+      if (!old || old.at <= at) activities.set(agentThreadId, { threadId: agentThreadId, kind, at });
     }
-    return recorded;
+    return activities;
   }
 
-  private async nativeTurns(threadId: string, limit: number, itemsView: 'full' | 'notLoaded'): Promise<NativePage<Turn>> {
-    return this.bridge.request('thread/turns/list', { threadId, limit, itemsView, sortDirection: 'desc' });
-  }
-
-  private async status(thread: Thread, activity?: Activity, latest?: Turn): Promise<SubagentStatus> {
+  private async statusOf(thread: Thread, activity?: Activity, latestTurn?: Turn): Promise<SubagentStatus> {
     if (thread.status?.type === 'active') {
-      this.statusCache.delete(thread.id);
+      this.latest.delete(thread.id);
       return 'running';
     }
     if (thread.status?.type === 'systemError') return 'failed';
-    if (activity && activity.at >= (time(thread.updatedAt) ?? 0)) {
-      if (activity.kind === 'completed' || activity.kind === 'interrupted') return activity.kind;
+    if (activity && activity.at >= (millis(thread.updatedAt) ?? 0)) {
+      if (activity.kind === 'completed') return 'completed';
+      if (activity.kind === 'interrupted') return 'interrupted';
     }
-    const cached = this.statusCache.get(thread.id);
-    const now = Date.now();
-    if (!latest && cached?.updatedAt === thread.updatedAt && now < cached.expires) return cached.status;
+    const cached = this.latest.get(thread.id);
+    if (latestTurn === undefined && cached?.updatedAt === thread.updatedAt &&
+        Date.now() - cached.at < (cached.status === 'unknown' || cached.status === 'idle' ? UNKNOWN_STATUS_CACHE_MS : STATUS_CACHE_MS)) return cached.status;
     let status: SubagentStatus = thread.status?.type === 'idle' ? 'idle' : 'unknown';
     try {
-      const turn = latest ?? (await this.nativeTurns(thread.id, 1, 'notLoaded')).data[0];
-      if (turn && (turn.startedAt == null || turn.startedAt >= thread.createdAt) &&
-          (turn.status === 'completed' || turn.status === 'failed' || turn.status === 'interrupted')) status = turn.status;
-    } catch { /* Keep the status unknown when native evidence is unavailable. */ }
-    if (this.statusCache.size >= STATUS_CACHE_LIMIT) this.statusCache.delete(this.statusCache.keys().next().value!);
-    this.statusCache.set(thread.id, { status, updatedAt: thread.updatedAt, expires: now + (status === 'idle' || status === 'unknown' ? 3000 : 60000) });
+      const turn = latestTurn ?? (await this.bridge.request<NativePage<Turn>>('thread/turns/list', {
+        threadId: thread.id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
+      })).data[0];
+      if (turn && (turn.startedAt == null || turn.startedAt >= thread.createdAt)) {
+        if (turn.status === 'completed' || turn.status === 'failed' || turn.status === 'interrupted') status = turn.status;
+        // Historical inProgress may be stranded after an app-server restart.
+        else if (turn.status === 'inProgress') status = thread.status?.type === 'idle' ? 'idle' : 'unknown';
+      }
+    } catch { /* Metadata remains visible when a native turn is temporarily unavailable. */ }
+    if (this.latest.size >= MAX_STATUS_CACHE) this.latest.delete(this.latest.keys().next().value!);
+    this.latest.set(thread.id, { at: Date.now(), updatedAt: thread.updatedAt, status });
     return status;
   }
 
-  async list(session: SessionRow, viewer: Viewer, summaryOnly: boolean): Promise<SubagentsResponse> {
+  async list(session: SessionRow, viewer: Viewer, summaryOnly = false): Promise<SubagentsResponse> {
     const root = session.thread_id;
     if (!root) return { agents: [], count: 0, truncated: false };
-    const { allowed, truncated } = await this.visibleThreads(root, viewer);
-    if (summaryOnly) return { agents: [], count: allowed.size, truncated };
-    const activity = this.activity(session);
-    const agents: SubagentInfo[] = [];
-    const visible = [...allowed.values()];
-    for (let offset = 0; offset < visible.length; offset += 6) {
-      agents.push(...await Promise.all(visible.slice(offset, offset + 6).map(async child => info(child, await this.status(child.thread, activity.get(child.thread.id))))));
+    const [open, archived] = await Promise.all([this.enumerate(root, false), this.enumerate(root, true)]);
+    const known = new Map([...archived.threads, ...open.threads].map(thread => [thread.id, thread]));
+    const allowed = new Map<string, AuthorizedThread>();
+    for (const thread of known.values()) {
+      const depth = this.depth(root, thread, known);
+      if (depth === null) continue;
+      const checked = await this.allowed(thread, depth, viewer);
+      if (checked) allowed.set(thread.id, checked);
     }
-    agents.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    // A nested child cannot bypass an unauthorized or missing intermediate ancestor.
+    const visible = [...allowed.values()].filter(child => {
+      let next = child.spawn.parent_thread_id;
+      for (let depth = 1; depth <= MAX_ANCESTOR_DEPTH; depth++) {
+        if (next === root) return true;
+        const parent = allowed.get(next);
+        if (!parent) return false;
+        next = parent.spawn.parent_thread_id;
+      }
+      return false;
+    });
+    const truncated = open.truncated || archived.truncated;
+    if (summaryOnly) return { agents: [], count: visible.length, truncated };
+    const activities = this.activities(session);
+    const agents: SubagentInfo[] = [];
+    for (let offset = 0; offset < visible.length; offset += STATUS_CONCURRENCY) {
+      const batch = visible.slice(offset, offset + STATUS_CONCURRENCY);
+      agents.push(...await Promise.all(batch.map(async allowed => infoOf(allowed, await this.statusOf(allowed.thread, activities.get(allowed.thread.id))))));
+    }
+    agents.sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id));
     return { agents, count: agents.length, truncated };
   }
 
   async detail(session: SessionRow, id: string, viewer: Viewer): Promise<SubagentDetail> {
-    if (!session.thread_id) throw new ApiError(404, 'session_not_found');
-    const { allowed } = await this.visibleThreads(session.thread_id, viewer);
-    const child = allowed.get(id);
-    if (!child) throw new ApiError(404, 'session_not_found');
-    const [page, parent] = await Promise.all([
-      this.nativeTurns(id, TURN_LIMIT, 'full'),
-      this.nativeTurns(child.spawn.parent_thread_id, TURN_LIMIT, 'notLoaded').catch(() => null),
-    ]);
-    const inherited = new Set([...this.sessions.turnIds(session.id), ...(parent?.data.map(turn => turn.id) ?? [])]);
-    const liveRoot = this.turns.snapshot(session.id)?.turnId;
-    if (liveRoot) inherited.add(liveRoot);
-    const own = page.data.filter(turn => !inherited.has(turn.id) && (turn.startedAt == null || turn.startedAt >= child.thread.createdAt));
+    const root = session.thread_id;
+    if (!root) throw new ApiError(404, 'session_not_found');
+    const allowed = await this.verify(root, id, viewer);
+    const { thread } = allowed;
+    const page = await this.bridge.request<NativePage<Turn>>('thread/turns/list', {
+      threadId: thread.id, limit: DETAIL_TURNS, sortDirection: 'desc', itemsView: 'full',
+    });
+    const originalParentTurns = new Set(this.sessions.turnIds(session.id));
+    const currentRootTurn = this.turns.snapshot(session.id)?.turnId;
+    if (currentRootTurn) originalParentTurns.add(currentRootTurn);
+    // Newer app-server versions return only a child's own turns, even after a
+    // context fork. For older histories, exclude the immediate parent's recent
+    // native turn IDs too (same-second start timestamps alone are ambiguous).
+    const beforeSpawn = await this.bridge.request<NativePage<Turn>>('thread/turns/list', {
+      threadId: allowed.spawn.parent_thread_id, limit: DETAIL_TURNS, sortDirection: 'desc', itemsView: 'notLoaded',
+    }).catch(() => null);
+    for (const inherited of beforeSpawn?.data ?? []) originalParentTurns.add(inherited.id);
+    const own = page.data.filter(turn => !originalParentTurns.has(turn.id) && (turn.startedAt == null || turn.startedAt >= thread.createdAt));
     const entries: TranscriptEntry[] = [];
-    let remaining = TEXT_LIMIT;
-    let hasMore = !!page.nextCursor;
-    const append = (turn: Turn, kind: string, itemKey: string, data: TranscriptEntry['data'], at: number) => {
-      const size = Buffer.byteLength(JSON.stringify(data));
-      if (entries.length >= ENTRY_LIMIT || size > remaining) {
-        hasMore = true;
-        return false;
+    for (const turn of own.slice().reverse()) {
+      const createdAt = millis(turn.startedAt) ?? millis(thread.createdAt) ?? 0;
+      for (const [index, item] of (turn.items ?? []).entries()) {
+        entries.push({ id: entryId(turn.id, item.id, index), requestId: null, turnId: turn.id, kind: item.type, data: { item: readonlyItem(item), media: [], imported: true }, createdAt });
       }
-      remaining -= size;
-      const id = createHash('sha256').update(JSON.stringify([turn.id, kind, itemKey])).digest().readUIntBE(0, 6);
-      entries.push({ id, requestId: null, turnId: turn.id, kind, data, createdAt: at });
-      return true;
-    };
-    for (const turn of own) {
-      const startedAt = time(turn.startedAt) ?? time(child.thread.createdAt) ?? 0;
-      if (turn.status !== 'inProgress') {
-        const end: TurnEndData = { status: turn.status, error: turn.error?.message ? headTail(turn.error.message, 2500) : null,
-          startedAt, completedAt: time(turn.completedAt), durationMs: turn.durationMs ?? null, model: null, usage: null };
-        if (!append(turn, 'turnEnd', '', end, end.completedAt ?? startedAt)) break;
+      if (turn.status === 'completed' || turn.status === 'interrupted' || turn.status === 'failed') {
+        const end: TurnEndData = { startedAt: millis(turn.startedAt), completedAt: millis(turn.completedAt), status: turn.status,
+          error: turn.error?.message ?? null, durationMs: turn.durationMs ?? null, usage: null, model: null };
+        entries.push({ id: entryId(turn.id, 'turnEnd', 0), requestId: null, turnId: turn.id, kind: 'turnEnd', data: end, createdAt: end.completedAt ?? createdAt });
       }
-      const items = turn.items ?? [];
-      for (let index = items.length - 1; index >= 0; index--) {
-        const item = compactItem(items[index]!);
-        if (item && !append(turn, item.type, item.id, { item, media: [] }, startedAt)) break;
-      }
-      if (remaining <= 0 || entries.length >= ENTRY_LIMIT) break;
     }
-    const status = await this.status(child.thread, this.activity(session).get(id), own[0]);
-    return { agent: info(child, status), entries: entries.reverse(), hasMore };
+    const activity = this.activities(session).get(thread.id);
+    return {
+      agent: infoOf(allowed, await this.statusOf(thread, activity, own[0])),
+      entries: entries.slice(-DETAIL_ITEMS),
+      hasMore: Boolean(page.nextCursor) || entries.length > DETAIL_ITEMS,
+    };
   }
 }

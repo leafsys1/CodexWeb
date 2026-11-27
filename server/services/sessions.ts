@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { ConversationOutlinePage, MediaRef, MessageSearchResult, SessionInfo, SessionSettings, TranscriptEntry, TranscriptPage } from '../../shared/api.js';
+import type { ContextWindowUsage, ConversationOutlinePage, MediaRef, MessageSearchResult, SessionInfo, SessionSettings, TranscriptEntry, TranscriptPage } from '../../shared/api.js';
 import type { AskForApproval, SandboxMode } from '../../shared/codex.js';
 import type { Db } from '../db/db.js';
 import { randomId } from '../lib/crypto.js';
@@ -7,6 +7,8 @@ import { randomId } from '../lib/crypto.js';
 export interface SessionRow {
   id: string;
   thread_id: string | null;
+  /** SQL NULL before measurement/backfill; JSON null after invalidation. */
+  context_usage: string | null;
   title: string;
   title_auto: number;
   cwd: string;
@@ -22,17 +24,19 @@ export interface SessionRow {
   imported: number;
   synced_turns: number;
   forked_from: string | null;
+  side_chat_parent_id: string | null;
+  side_chat_history_through: string | null;
   api_key_id: string | null;
   api_key_label: string | null;
   /** JSON: the SessionSettings fields without their own column. */
   extra_settings: string | null;
 }
 
-type ExtraSettings = Pick<SessionSettings, 'summary' | 'serviceTier' | 'mode' | 'approvalsReviewer' | 'webSearch' | 'writableRoots' | 'memory'>;
+type ExtraSettings = Pick<SessionSettings, 'summary' | 'serviceTier' | 'mode' | 'approvalsReviewer' | 'webSearch' | 'writableRoots' | 'memory' | 'extendedContext'>;
 
 function extrasOf(s: Partial<SessionSettings>): string | null {
   const e: Partial<ExtraSettings> = {};
-  for (const k of ['summary', 'serviceTier', 'mode', 'approvalsReviewer', 'webSearch', 'writableRoots', 'memory'] as const) {
+  for (const k of ['summary', 'serviceTier', 'mode', 'approvalsReviewer', 'webSearch', 'writableRoots', 'memory', 'extendedContext'] as const) {
     if (s[k] !== undefined && s[k] !== null) (e as Record<string, unknown>)[k] = s[k];
   }
   return Object.keys(e).length ? JSON.stringify(e) : null;
@@ -83,6 +87,9 @@ export class SessionStore {
     effort?: string | null;
     imported?: boolean;
     forkedFrom?: string | null;
+    sideChatParentId?: string;
+    sideChatHistoryThrough?: string | null;
+    sideChatRequestId?: string;
     settings?: Partial<SessionSettings>;
     now?: number;
   }): SessionRow {
@@ -91,8 +98,9 @@ export class SessionStore {
     const st = opts.settings ?? {};
     this.db.run(
       `INSERT INTO sessions (id, thread_id, title, title_auto, cwd, model, effort, sandbox, approval_policy, network,
-         created_at, updated_at, created_by_device, api_key_id, imported, forked_from, extra_settings)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         created_at, updated_at, created_by_device, api_key_id, imported, forked_from, extra_settings,
+         side_chat_parent_id, side_chat_history_through, side_chat_request_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       opts.threadId ?? null,
       opts.title.slice(0, MAX_TITLE_LENGTH),
@@ -110,6 +118,9 @@ export class SessionStore {
       opts.imported ?? false,
       opts.forkedFrom ?? null,
       extrasOf(st),
+      opts.sideChatParentId ?? null,
+      opts.sideChatHistoryThrough ?? null,
+      opts.sideChatRequestId ?? null,
     );
     return this.get(id)!;
   }
@@ -122,13 +133,29 @@ export class SessionStore {
     return this.db.get<SessionRow>(`${SELECT} WHERE s.thread_id = ?`, threadId);
   }
 
-  list(opts: { archived: boolean; q?: string; limit?: number; apiKeyId?: string }): SessionRow[] {
+  sideChats(parentId: string, keyId: string): SessionRow[] {
+    return this.db.all<SessionRow>(
+      `${SELECT} WHERE s.side_chat_parent_id = ? AND s.api_key_id = ? ORDER BY s.created_at DESC, s.rowid DESC`, parentId, keyId);
+  }
+
+  sideChat(parentId: string, keyId: string, requestId?: string): SessionRow | undefined {
+    return this.db.get<SessionRow>(
+      `${SELECT} WHERE s.side_chat_parent_id = ? AND s.api_key_id = ?
+       ${requestId ? 'AND s.side_chat_request_id = ?' : ''} ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1`,
+      parentId, keyId, ...(requestId ? [requestId] : []));
+  }
+
+  list(opts: { archived: boolean; q?: string; limit?: number; apiKeyId?: string; cwd?: string }): SessionRow[] {
     const limit = Math.min(opts.limit ?? 200, 500);
-    const clauses = [opts.archived ? 's.archived_at IS NOT NULL' : 's.archived_at IS NULL'];
+    const clauses = [opts.archived ? 's.archived_at IS NOT NULL' : 's.archived_at IS NULL', 's.side_chat_parent_id IS NULL'];
     const params: Array<string | number> = [];
     if (opts.apiKeyId) {
       clauses.push('s.api_key_id = ?');
       params.push(opts.apiKeyId);
+    }
+    if (opts.cwd) {
+      clauses.push("(s.cwd = ? OR instr(s.cwd, ? || '/') = 1)");
+      params.push(opts.cwd, opts.cwd);
     }
     if (opts.q) {
       const like = `%${opts.q.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
@@ -145,7 +172,7 @@ export class SessionStore {
   }
 
   /** Search visible message text and return bounded snippets, never whole transcripts. */
-  searchMessages(opts: { q: string; archived: boolean; before?: number; limit?: number; apiKeyId?: string }): MessageSearchResult {
+  searchMessages(opts: { q: string; archived: boolean; before?: number; limit?: number; apiKeyId?: string; cwd?: string }): MessageSearchResult {
     const limit = Math.max(1, Math.min(opts.limit ?? 30, 50));
     const rows = this.db.all<{ id: number; session_id: string; title: string; kind: string; snippet: string; created_at: number }>(
       `WITH messages AS (
@@ -155,8 +182,10 @@ export class SessionStore {
              FROM json_each(t.data, '$.item.content') c WHERE json_extract(c.value, '$.type') = 'text'), '') END AS body
          FROM transcript t JOIN sessions s ON s.id = t.session_id
          WHERE t.kind IN ('userMessage', 'agentMessage') AND t.id < ?
+           AND s.side_chat_parent_id IS NULL
            AND s.archived_at IS ${opts.archived ? 'NOT NULL' : 'NULL'}
            ${opts.apiKeyId ? 'AND s.api_key_id = ?' : ''}
+           ${opts.cwd ? "AND (s.cwd = ? OR instr(s.cwd, ? || '/') = 1)" : ''}
        ), hits AS (SELECT *, instr(lower(body), lower(?)) AS hit FROM messages)
        SELECT id, session_id, title, kind, created_at,
          (CASE WHEN hit > 61 THEN '…' ELSE '' END) || substr(body, MAX(1, hit - 60), length(?) + 160) ||
@@ -164,6 +193,7 @@ export class SessionStore {
        FROM hits WHERE hit > 0 ORDER BY id DESC LIMIT ?`,
       opts.before ?? Number.MAX_SAFE_INTEGER,
       ...(opts.apiKeyId ? [opts.apiKeyId] : []),
+      ...(opts.cwd ? [opts.cwd, opts.cwd] : []),
       opts.q, opts.q, opts.q, limit + 1,
     );
     return {
@@ -174,7 +204,15 @@ export class SessionStore {
   }
 
   setThread(id: string, threadId: string): void {
-    this.db.run('UPDATE sessions SET thread_id = ? WHERE id = ?', threadId, id);
+    this.db.run('UPDATE sessions SET thread_id = ?, context_usage = NULL WHERE id = ? AND thread_id IS NOT ?', threadId, id, threadId);
+  }
+
+  setContextUsage(id: string, threadId: string, usage: ContextWindowUsage | null, backfill = false): boolean {
+    const encoded = JSON.stringify(usage);
+    const written = this.db.run(
+      `UPDATE sessions SET context_usage = ? WHERE id = ? AND thread_id = ? AND context_usage IS NOT ?
+       ${backfill ? 'AND context_usage IS NULL' : ''}`, encoded, id, threadId, encoded);
+    return written.changes > 0;
   }
 
   rename(id: string, title: string, auto: boolean): void {
@@ -206,6 +244,7 @@ export class SessionStore {
   settingsOf(row: SessionRow): SessionSettings {
     const e = parseExtras(row.extra_settings);
     return {
+      extendedContext: typeof e.extendedContext === 'boolean' ? e.extendedContext : null,
       model: row.model,
       effort: row.effort,
       summary: e.summary ?? null,
@@ -267,15 +306,15 @@ export class SessionStore {
     return Boolean(this.db.get("SELECT 1 AS x FROM transcript WHERE session_id = ? AND turn_id = ? AND kind = 'turnEnd'", sessionId, turnId));
   }
 
+  /** Last native lifecycle activity of each subagent recorded in this session. */
   subagentActivities(sessionId: string): Array<{ threadId: string; kind: string; at: number }> {
     return this.db.all<{ threadId: string; kind: string; at: number }>(
-      `SELECT threadId, activityKind AS kind, at FROM (
+      `SELECT threadId, kind, at FROM (
         SELECT json_extract(data, '$.item.agentThreadId') AS threadId,
-               json_extract(data, '$.item.kind') AS activityKind,
-               created_at AS at,
-               row_number() OVER (PARTITION BY json_extract(data, '$.item.agentThreadId') ORDER BY id DESC) AS latest
+               json_extract(data, '$.item.kind') AS kind, created_at AS at,
+               row_number() OVER (PARTITION BY json_extract(data, '$.item.agentThreadId') ORDER BY id DESC) AS n
         FROM transcript WHERE session_id = ? AND kind = 'subAgentActivity'
-      ) WHERE latest = 1 AND threadId IS NOT NULL AND activityKind IS NOT NULL`,
+      ) WHERE n = 1 AND threadId IS NOT NULL AND kind IS NOT NULL`,
       sessionId,
     );
   }
@@ -406,6 +445,7 @@ export class SessionStore {
       running,
       settings: this.settingsOf(row),
       forkedFrom: row.forked_from,
+      sideChatParentId: row.side_chat_parent_id,
       apiKey: row.api_key_id ? { id: row.api_key_id, label: row.api_key_label ?? row.api_key_id } : null,
     };
   }
