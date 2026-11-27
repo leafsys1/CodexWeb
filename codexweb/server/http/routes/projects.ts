@@ -62,6 +62,34 @@ function findProject(deps: AppDeps, space: string, id: string) {
   return value;
 }
 
+/** Project hierarchy is derived from canonical registered directory paths, not a second index. */
+function projectsInScope(deps: AppDeps, space: string): ConsoleProject[] {
+  const rows = deps.db.all<ConsoleProject>('SELECT id, name, path FROM console_projects WHERE scope = ? ORDER BY created_at, id', space);
+  const byPath = new Map(rows.map(project => [project.path, project]));
+  return rows.map(project => {
+    let folder = project.path;
+    while (folder.includes('/')) {
+      folder = folder.slice(0, folder.lastIndexOf('/'));
+      const parent = byPath.get(folder);
+      if (parent) return { ...project, parentId: parent.id };
+    }
+    return project;
+  });
+}
+
+function projectAncestors(projects: ConsoleProject[], project: ConsoleProject): ConsoleProject[] {
+  const result: ConsoleProject[] = [];
+  const byId = new Map(projects.map(item => [item.id, item]));
+  let parentId = project.parentId;
+  while (parentId) {
+    const parent = byId.get(parentId);
+    if (!parent) break;
+    result.unshift(parent);
+    parentId = parent.parentId;
+  }
+  return result;
+}
+
 export async function projectFolder(deps: AppDeps, scope: ConsoleScope, id: string): Promise<string> {
   const ws = await scope.workspace();
   const project = findProject(deps, namespace(scope, ws), id);
@@ -113,13 +141,13 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
     const ws = await scope.workspace();
     const project = findProject(deps, namespace(scope, ws), id);
     const dir = await realDirectory(ws.realRoot, segments(project.path), false);
-    return { project, dir, ws };
+    return { project, dir, ws, space: namespace(scope, ws) };
   }
 
   app.get('/api/projects', async req => {
     const scope = scopeOf(req);
     const ws = await scope.workspace();
-    return { projects: deps.db.all<ConsoleProject>('SELECT id, name, path FROM console_projects WHERE scope = ? ORDER BY created_at, id', namespace(scope, ws)) };
+    return { projects: projectsInScope(deps, namespace(scope, ws)) };
   });
 
   app.get('/api/projects/directories', async (req): Promise<ProjectDirectoryListing> => {
@@ -140,11 +168,31 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
       name: z.string().trim().min(1).max(120),
       path: z.string().min(1).max(1000),
       mode: z.enum(['new', 'existing']).optional(),
+      parentId: z.string().uuid().optional(),
     }).strict().parse(req.body);
     const scope = scopeOf(req);
     const ws = await scope.workspace();
     const parts = segments(body.path);
     const projectPath = parts.join('/');
+    const space = namespace(scope, ws);
+    const validateHierarchy = (registered: ConsoleProject[]) => {
+      if (body.parentId) {
+        const parent = registered.find(project => project.id === body.parentId);
+        if (!parent) throw new ApiError(404, 'not_found');
+        if (parent.parentId || parts.slice(0, -1).join('/') !== parent.path)
+          throw new ApiError(400, 'bad_request', 'Choose a direct folder inside a top-level project.');
+      }
+      // New registrations support two levels. Old nested registrations remain
+      // readable and can be reselected without changing identity.
+      if (registered.some(project => project.path === projectPath)) return;
+      const ancestors = registered.filter(project => projectPath.startsWith(project.path + '/'));
+      const descendants = registered.filter(project => project.path.startsWith(projectPath + '/'));
+      if (ancestors.length > 1 || (ancestors.length && descendants.length) ||
+          descendants.some(child => descendants.some(other => child.path.startsWith(other.path + '/'))))
+        throw new ApiError(400, 'bad_request', 'Projects support a main project and one subproject level.');
+    };
+    validateHierarchy(projectsInScope(deps, space));
+    if (body.parentId) await realDirectory(ws.realRoot, parts.slice(0, -1), false);
     if (body.mode === 'new') {
       const parent = await realDirectory(ws.realRoot, parts.slice(0, -1), true);
       try {
@@ -155,13 +203,13 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
       }
     }
     await realDirectory(ws.realRoot, parts, body.mode === undefined);
-    const space = namespace(scope, ws);
     return deps.db.tx(() => {
+      validateHierarchy(projectsInScope(deps, space));
       const existing = deps.db.get<ConsoleProject>('SELECT id, name, path FROM console_projects WHERE scope = ? AND path = ?', space, projectPath);
-      if (existing) return { project: existing };
+      if (existing) return { project: projectsInScope(deps, space).find(item => item.id === existing.id)! };
       const project = { id: crypto.randomUUID(), name: body.name, path: projectPath };
       deps.db.run('INSERT INTO console_projects(id, scope, path, name, created_at) VALUES (?, ?, ?, ?, ?)', project.id, space, project.path, project.name, Date.now());
-      return { project };
+      return { project: projectsInScope(deps, space).find(item => item.id === project.id)! };
     });
   });
 
@@ -177,9 +225,16 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
   });
 
   app.get('/api/projects/:id/settings', async req => {
-    const { dir } = await locate(req);
+    const { dir, project, ws, space } = await locate(req);
     const [rules, skills] = await Promise.all([readRules(dir), listSkills(dir)]);
-    return { ...rules, skills };
+    const projects = projectsInScope(deps, space);
+    const current = projects.find(item => item.id === project.id)!;
+    const inherited = await Promise.all(projectAncestors(projects, current).map(async parent => {
+      const folder = await realDirectory(ws.realRoot, segments(parent.path), false);
+      const [parentRules, parentSkills] = await Promise.all([readRules(folder), listSkills(folder)]);
+      return { project: parent, agents: parentRules.agents, skills: parentSkills };
+    }));
+    return { ...rules, skills, ...(inherited.length ? { inherited } : {}) };
   });
 
   const updating = new Set<string>();

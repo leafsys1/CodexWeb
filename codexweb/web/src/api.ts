@@ -80,7 +80,7 @@ export function qs(params: Record<string, string | number | undefined | null>): 
   return s ? `?${s}` : '';
 }
 
-export function fileUrl(path: string, mode: 'view' | 'download' = 'view', session?: string): string {
+export function fileUrl(path: string, mode: 'view' | 'download' | 'html-preview' = 'view', session?: string): string {
   return `/api/files/${mode}${qs({ path, session })}`;
 }
 

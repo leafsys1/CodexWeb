@@ -32,6 +32,13 @@ describe('workspace links in conversation Markdown', () => {
     expect(resolved('100%%20complete.txt').searchParams.get('path')).toBe('GLM 调优/100% complete.txt');
   });
 
+  it('opens local HTML as a sandboxed document preview', () => {
+    const link = resolved('./output/chart.html#section');
+    expect(link.pathname).toBe('/api/files/html-preview');
+    expect(link.searchParams.get('path')).toBe('GLM 调优/output/chart.html');
+    expect(link.hash).toBe('#section');
+  });
+
   it('leaves external links, console URLs, empty references and out-of-scope paths alone', () => {
     for (const ref of [
       'https://example.org/report.pdf', '//example.org/report.pdf', 'mailto:user@example.org',

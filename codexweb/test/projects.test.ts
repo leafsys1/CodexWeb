@@ -67,6 +67,62 @@ describe('project folders', () => {
     expect((await client.get('/api/projects')).json().projects).toHaveLength(1);
   });
 
+  it('creates and indexes a two-level project with shared and isolated settings', async () => {
+    const main = await project('projects/算子调优');
+    const root = path.join(h.workspace, main.path);
+    const megaPath = `${main.path}/Mega Kernel 调优`;
+    await fs.mkdir(path.join(h.workspace, megaPath));
+    // Adopt an existing directory; its registration and files are retained.
+    const registered = await project(megaPath);
+    const mega = (await client.post('/api/projects', { name: 'Mega Kernel 调优', path: megaPath, mode: 'existing', parentId: main.id })).json().project as ConsoleProject;
+    expect(mega.id).toBe(registered.id);
+    expect(mega.parentId).toBe(main.id);
+    const flagPath = `${main.path}/Flag Greams 算子开发`;
+    const made = await client.post('/api/projects', { name: 'Flag Greams 算子开发', path: flagPath, mode: 'new', parentId: main.id });
+    expect(made.statusCode, made.body).toBe(200);
+    const flag = made.json().project as ConsoleProject;
+    expect(flag.parentId).toBe(main.id);
+    const siblings = (await client.get('/api/projects')).json().projects as ConsoleProject[];
+    expect(siblings).toEqual([main, mega, flag]);
+    const rule = '# Shared instructions\n';
+    await fs.writeFile(path.join(root, 'AGENTS.md'), rule);
+    await fs.writeFile(path.join(root, 'knowedge.md'), '# Shared evidence\n');
+    await fs.writeFile(path.join(h.workspace, megaPath, 'AGENTS.md'), '# Mega only\n');
+    await fs.writeFile(path.join(h.workspace, flagPath, 'AGENTS.md'), '# Flag only\n');
+    const sharedSkill = '---\nname: shared\ndescription: common\n---\n';
+    expect((await upload(main.id, 'shared', { 'SKILL.md': sharedSkill })).statusCode).toBe(200);
+    expect((await upload(mega.id, 'mega-special', { 'SKILL.md': 'Mega skill' })).statusCode).toBe(200);
+    expect((await upload(flag.id, 'flag-special', { 'SKILL.md': 'Flag skill' })).statusCode).toBe(200);
+    const megaSettings = (await client.get(`/api/projects/${mega.id}/settings`)).json() as ProjectSettings;
+    const flagSettings = (await client.get(`/api/projects/${flag.id}/settings`)).json() as ProjectSettings;
+    const inherited = [{ project: main, agents: rule, skills: ['shared'] }];
+    expect(megaSettings).toMatchObject({ agents: '# Mega only\n', skills: ['mega-special'], inherited });
+    expect(flagSettings).toMatchObject({ agents: '# Flag only\n', skills: ['flag-special'], inherited });
+    for (const child of [mega, flag]) {
+      const session = (await client.post('/api/sessions', { projectId: child.id })).json().session as SessionInfo;
+      expect(session.cwd).toBe(path.join(h.workspace, child.path));
+      expect(await fs.readFile(path.join(session.cwd, '..', 'knowedge.md'), 'utf8')).toBe('# Shared evidence\n');
+      await fs.mkdir(path.join(session.cwd, 'tasks/task001'), { recursive: true });
+    }
+    expect(await fs.readdir(path.join(root, 'Mega Kernel 调优/tasks'))).toEqual(['task001']);
+    expect(await fs.readdir(path.join(root, 'Flag Greams 算子开发/tasks'))).toEqual(['task001']);
+    expect(await fs.readFile(path.join(root, 'AGENTS.md'), 'utf8')).toBe(rule);
+    expect((await client.post('/api/projects', { name: 'Third level', path: `${mega.path}/third`, mode: 'new', parentId: mega.id })).statusCode).toBe(400);
+    expect((await client.post('/api/projects', { name: 'Third level', path: `${mega.path}/third`, mode: 'new' })).statusCode).toBe(400);
+    expect((await client.post('/api/projects', { name: 'Outside', path: 'outside', mode: 'new', parentId: main.id })).statusCode).toBe(400);
+    expect((await client.post('/api/projects', { name: 'Prefix', path: `${main.path}-other`, mode: 'new', parentId: main.id })).statusCode).toBe(400);
+    const key = issueConsoleKey(h, 'Nested scope fixture', { consoleAccess: 'folder' });
+    const restricted = await signIn(h, new Client(h.app), { key: key.secret });
+    expect((await restricted.post('/api/projects', { name: 'Foreign parent', path: `${main.path}/foreign`, mode: 'new', parentId: main.id })).statusCode).toBe(404);
+    expect((await restricted.get(`/api/projects/${flag.id}/settings`)).statusCode).toBe(404);
+    // Removing a sidebar parent neither deletes nor unregisters its children.
+    expect((await client.req('DELETE', `/api/projects/${main.id}`)).statusCode).toBe(200);
+    const remaining = (await client.get('/api/projects')).json().projects as ConsoleProject[];
+    expect(remaining.map(item => item.id)).toEqual([mega.id, flag.id]);
+    expect(remaining.every(item => !item.parentId)).toBe(true);
+    expect(await fs.readFile(path.join(root, 'knowedge.md'), 'utf8')).toBe('# Shared evidence\n');
+  });
+
   it('preserves separate project rules and prevents stale overwrites', async () => {
     const a = await project('alpha');
     const b = await project('beta');

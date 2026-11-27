@@ -13,9 +13,29 @@ export function isProcessEntry(entry: TranscriptEntry): boolean {
 
 export type ProcessBlock<T = TranscriptEntry> = { kind: 'message'; entry: T } | { kind: 'process'; entries: T[] };
 
+/** Full native summary text, available when the execution details are opened. */
+export function reasoningSummaryText(item: Record<string, unknown>): string {
+  return Array.isArray(item.summary) ? item.summary.filter(part => typeof part === 'string' && part.trim()).join('\n\n') : '';
+}
+
+/** The latest nonempty summary section replaces the status line as it streams. */
+export function latestReasoningSummary(items: LiveItem[]): string {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!.item;
+    if (item.type !== 'reasoning' || !Array.isArray(item.summary)) continue;
+    for (let j = item.summary.length - 1; j >= 0; j--) {
+      const part = item.summary[j];
+      if (typeof part !== 'string') continue;
+      const text = part.replace(/\*\*/g, '').replace(/^\s*#{1,6}\s+/, '').replace(/\s+/g, ' ').trim();
+      if (text) return text;
+    }
+  }
+  return '';
+}
+
 /** Use the same visibility rule for completed reasoning and execution counts. */
 export function reasoningText(item: Record<string, unknown>): string {
-  const summary = Array.isArray(item.summary) ? item.summary.filter(Boolean).join('\n\n') : '';
+  const summary = reasoningSummaryText(item);
   const content = Array.isArray(item.content) ? item.content.filter(Boolean).join('\n\n') : '';
   return summary || content;
 }
@@ -32,10 +52,11 @@ function groupAdjacent<T>(entries: T[], isProcess: (entry: T) => boolean): Proce
   return blocks;
 }
 
-/** Only fold confirmed completed history; an incomplete history page may contain active controls. */
+/** Keep controls on incomplete history pages visible, but never scatter summary text. */
 export function groupProcessEntries(entries: TranscriptEntry[], ended: boolean): ProcessBlock[] {
   const visible = ended ? entries.filter(entry => entry.data?.item?.type !== 'reasoning' || reasoningText(entry.data.item)) : entries;
-  return groupAdjacent(visible, entry => ended && isProcessEntry(entry));
+  return groupAdjacent(visible, entry => ended ? isProcessEntry(entry) :
+    entry.data?.item?.type === 'reasoning' && !!reasoningSummaryText(entry.data.item));
 }
 
 /** Live tools get their own detail groups; visible outputs and messages remain outside. */

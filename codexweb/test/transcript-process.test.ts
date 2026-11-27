@@ -1,19 +1,20 @@
 import { expect, it } from 'vitest';
 import type { LiveItem, TranscriptEntry } from '../shared/api.js';
-import { entryTurnKey, groupLiveProcessItems, groupProcessEntries, isProcessEntry, liveProcessSummary, omitLiveDuplicates, processFailureCount, reasoningText } from '../web/src/pages/console/transcriptProcess.js';
+import { entryTurnKey, groupLiveProcessItems, groupProcessEntries, isProcessEntry, latestReasoningSummary, liveProcessSummary, omitLiveDuplicates, processFailureCount, reasoningSummaryText, reasoningText } from '../web/src/pages/console/transcriptProcess.js';
 const e = (id: number, kind: string, item: object = {}): TranscriptEntry => ({ id, kind, requestId: 'r', turnId: 't', createdAt: id, data: { item: { type: kind, ...(kind === 'reasoning' ? { summary: ['Thinking summary'] } : {}), ...item } } });
-it('folds adjacent execution entries while retaining user, commentary and final messages in order', () => {
+it('folds adjacent execution entries and reasoning summaries while retaining messages in order', () => {
   const entries = [e(1,'userMessage'),e(2,'reasoning'),e(3,'commandExecution'),e(4,'agentMessage',{phase:'commentary'}),e(5,'mcpToolCall'),e(6,'agentMessage',{phase:'final_answer'}),e(7,'turnEnd')];
   expect(groupProcessEntries(entries,true).map(block => block.kind === 'message' ? block.entry.id : block.entries.map(entry=>entry.id)))
     .toEqual([1,[2,3],4,[5],6,7]);
 });
-it('does not fold any entries without a confirmed turn end, even when individual tools are done', () => {
+it('keeps tools on an incomplete history page visible and retains summaries under execution details', () => {
   const entries = [e(1,'commandExecution',{status:'completed'}),e(2,'reasoning')];
-  expect(groupProcessEntries(entries,false)).toEqual(entries.map(entry=>({kind:'message',entry})));
+  expect(groupProcessEntries(entries,false)).toEqual([{kind:'message',entry:entries[0]},{kind:'process',entries:[entries[1]]}]);
 });
 it('keeps questions, generated output and unknown message types available outside execution groups', () => {
   for (const kind of ['agentMessage','userMessage','steer','question','media','imageGeneration','futureMessage']) expect(isProcessEntry(e(1,kind))).toBe(false);
   for (const kind of ['reasoning','plan','commandExecution','fileChange','webSearch','mcpToolCall','subAgentActivity','imageView','contextCompaction','approval','autoReview']) expect(isProcessEntry(e(1,kind))).toBe(true);
+  expect(isProcessEntry(e(1,'reasoning',{summary:[]}))).toBe(true);
 });
 it('surfaces execution errors on the collapsed summary without double counting one item', () => {
   expect(processFailureCount([e(1,'commandExecution',{exitCode:0}),e(2,'commandExecution',{exitCode:2,status:'failed'}),e(3,'mcpToolCall',{error:{message:'failed'}}),e(4,'fileChange',{status:'declined'})])).toBe(3);
@@ -31,11 +32,12 @@ it('counts three visible commands rather than five records with two empty reason
   expect(groupProcessEntries(entries,false)).toHaveLength(5);
   expect(groupProcessEntries([entries[2]!,entries[4]!],true)).toEqual([]);
 });
-it('keeps nonempty reasoning summaries and raw content visible and counted', () => {
+it('keeps complete native reasoning text inside execution groups', () => {
   expect(reasoningText({summary:['Summary'],content:['Raw']})).toBe('Summary');
   expect(reasoningText({summary:[],content:['Raw']})).toBe('Raw');
   const entries = [e(1,'reasoning'),e(2,'reasoning',{summary:[],content:['Raw']})];
   expect(groupProcessEntries(entries,true)).toEqual([{kind:'process',entries}]);
+  expect(reasoningSummaryText({summary:['','   ','**summary**'],content:['Other']})).toBe('**summary**');
 });
 
 it('groups native wait events with neighboring execution items in live and historical views', () => {
@@ -49,6 +51,21 @@ it('groups native wait events with neighboring execution items in live and histo
 
 
 const l = (id: string, type: string, done = true, fields: object = {}): LiveItem => ({ item: { id, type, ...fields }, media: [], done });
+
+it('updates a single status summary while leaving all live reasoning in its execution group', () => {
+  const first = l('first','commandExecution');
+  const waiting = l('reason','reasoning',false,{summary:[]});
+  const last = l('last','fileChange');
+  expect(groupLiveProcessItems([first,waiting,last])).toEqual([{kind:'process',entries:[first,waiting,last]}]);
+  const described = l('reason','reasoning',false,{summary:['Checking results']});
+  expect(groupLiveProcessItems([first,described,last])).toEqual([{kind:'process',entries:[first,described,last]}]);
+  expect(latestReasoningSummary([first,waiting,last])).toBe('');
+  expect(latestReasoningSummary([first,described,last])).toBe('Checking results');
+  const updated = l('reason','reasoning',false,{summary:['Checking results','**Comparing\n thresholds**','   ']});
+  expect(latestReasoningSummary([first,updated,last])).toBe('Comparing thresholds');
+  expect(latestReasoningSummary([first,updated,l('next','reasoning',false,{summary:[]})])).toBe('Comparing thresholds');
+  expect(latestReasoningSummary([updated,l('next','reasoning',true,{summary:['Newest']})])).toBe('Newest');
+});
 
 it('groups consecutive live tools while preserving commentary, questions, and generated media', () => {
   const items = [

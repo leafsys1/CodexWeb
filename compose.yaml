@@ -1,9 +1,9 @@
 services:
   codexweb:
-    image: leafsys1/codexweb:latest
+    image: "${CODEXWEB_IMAGE:-leafsys1/codexweb:latest}"
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8787:8787"
+      - "${CODEXWEB_BIND:-127.0.0.1}:${CODEXWEB_PORT:-8787}:8787"
     volumes:
       - ./workspace:/workspace
       - ./state:/state

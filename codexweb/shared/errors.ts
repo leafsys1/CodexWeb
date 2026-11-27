@@ -40,6 +40,8 @@ export const ERROR_CODES = [
   'workspace_unavailable',
   'file_not_found',
   'file_exists',
+  'file_changed',
+  'not_text_file',
   'file_too_large',
   'not_a_directory',
   'not_a_file',

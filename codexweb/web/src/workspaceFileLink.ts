@@ -11,7 +11,7 @@ const DRIVE = /^[a-z]:\//i;
 
 /** Resolve a Markdown file reference in the signed-in workspace's path namespace. */
 export function workspaceFileLink(ref: string, workspace: MarkdownWorkspace, image = false): string | null {
-  if (!ref || /^[?#]/.test(ref) || /^\/\/|^\\\\/.test(ref) || /^\/api\/files\/(?:view|download)(?:[?#]|$)/.test(ref)) return null;
+  if (!ref || /^[?#]/.test(ref) || /^\/\/|^\\\\/.test(ref) || /^\/api\/files\/(?:view|download|html-preview)(?:[?#]|$)/.test(ref)) return null;
   const hash = ref.indexOf('#');
   const fragment = hash < 0 ? '' : ref.slice(hash);
   let path = ref.split(/[?#]/, 1)[0]!;
@@ -53,5 +53,5 @@ export function workspaceFileLink(ref: string, workspace: MarkdownWorkspace, ima
   }
   const rel = segments.join('/');
   if (!rel || rel.includes('\\')) return null;
-  return fileUrl(rel, image || PREVIEWABLE.test(rel) ? 'view' : 'download', workspace.sessionId) + fragment;
+  return fileUrl(rel, !image && /\.html?$/i.test(rel) ? 'html-preview' : image || PREVIEWABLE.test(rel) ? 'view' : 'download', workspace.sessionId) + fragment;
 }

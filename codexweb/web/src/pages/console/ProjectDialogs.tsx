@@ -26,11 +26,11 @@ type ProjectLocation =
   | { kind: 'recommended' }
   | { kind: 'existing' | 'parent'; path: string };
 
-export function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; onAdded: (value: ConsoleProject) => void }) {
+export function AddProjectDialog({ parentProject, onClose, onAdded }: { parentProject?: ConsoleProject; onClose: () => void; onAdded: (value: ConsoleProject) => void }) {
   const { t } = useI18n();
   const [name, setName] = useState('');
-  const [location, setLocation] = useState<ProjectLocation>({ kind: 'recommended' });
-  const [directory, setDirectory] = useState('');
+  const [location, setLocation] = useState<ProjectLocation>(parentProject ? { kind: 'parent', path: parentProject.path } : { kind: 'recommended' });
+  const [directory, setDirectory] = useState(parentProject?.path ?? '');
   const [root, setRoot] = useState('');
   const [listing, setListing] = useState<ProjectDirectoryListing | null>(null);
   const [directoryError, setDirectoryError] = useState<unknown>(null);
@@ -60,7 +60,7 @@ export function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; on
   }, [directory, reload]);
 
   const browse = (next: string) => {
-    if (next === directory) return;
+    if (next === directory || (parentProject && next !== parentProject.path)) return;
     setListing(null);
     setDirectoryError(null);
     setDirectory(next);
@@ -79,7 +79,7 @@ export function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; on
     setError(null);
     setConflict(false);
     try {
-      const { project } = await post<{ project: ConsoleProject }>('/api/projects', { name: label, path, mode: existing ? 'existing' : 'new' });
+      const { project } = await post<{ project: ConsoleProject }>('/api/projects', { name: label, path, mode: existing ? 'existing' : 'new', ...(parentProject ? { parentId: parentProject.id } : {}) });
       onAdded(project);
     } catch (err) {
       if (!existing && err instanceof ApiFailure && err.code === 'file_exists') setConflict(true);
@@ -87,7 +87,7 @@ export function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; on
       setBusy(false);
     }
   };
-  return <Modal title={t('projects.add')} onClose={busy ? () => undefined : onClose}>
+  return <Modal title={t(parentProject ? 'projects.addSubproject' : 'projects.add')} onClose={busy ? () => undefined : onClose}>
     <form onSubmit={add}>
       <div className="field">
         <label htmlFor="project-name">{t('projects.name')}</label>
@@ -95,11 +95,11 @@ export function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; on
           maxLength={120} value={name} onChange={event => { setName(event.target.value); setConflict(false); }} autoFocus disabled={busy} />
       </div>
       <div className="field">
-        <button type="button" className="btn project-recommended" aria-pressed={recommended} disabled={busy}
+        {!parentProject ? <button type="button" className="btn project-recommended" aria-pressed={recommended} disabled={busy}
           onClick={() => choose({ kind: 'recommended' })}>
           <Icon name={recommended ? 'check' : 'folder'} size={16} />
           <span>{t('projects.suggested')} <small className="mono muted">{recommendedDirectory}/</small></span>
-        </button>
+        </button> : <p className="hint">{t('projects.underParent', { name: parentProject.name })}</p>}
         <div className="project-destination">
           <label htmlFor="project-destination">{t(existing ? 'projects.selectedDirectory' : 'projects.destination')}</label>
           <output id="project-destination" className="mono" aria-live="polite">{root && path ? fullPath(path) : t('projects.nameForPath')}</output>
@@ -107,9 +107,9 @@ export function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; on
         <div className="project-directory-browser">
           <p className="hint">{t('projects.clickLocation')}</p>
           <nav className="project-directory-nav" aria-label={t('projects.list')}>
-            <button type="button" className="btn small ghost" disabled={busy || !directory} onClick={() => browse('')}>{t('projects.workspaceRoot')}</button>
+            <button type="button" className="btn small ghost" disabled={busy || !directory || !!parentProject} onClick={() => browse('')}>{t('projects.workspaceRoot')}</button>
             {segments.map((segment, index) => <button type="button" className="btn small ghost" key={index}
-              disabled={busy || index === segments.length - 1} onClick={() => browse(segments.slice(0, index + 1).join('/'))}>
+              disabled={busy || !!parentProject || index === segments.length - 1} onClick={() => browse(segments.slice(0, index + 1).join('/'))}>
               <Icon name="chevronRight" size={12} />{segment}
             </button>)}
           </nav>
@@ -122,17 +122,17 @@ export function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; on
                     onClick={() => choose({ kind: 'existing', path: entry.path })}>
                     <Icon name={selected ? 'check' : 'folder'} size={16} /><span>{entry.name}</span>
                   </button>
-                  <button type="button" className="btn ghost icon project-dir-open" aria-label={t('projects.openSubdirectories', { name: entry.name })}
+                  {!parentProject ? <button type="button" className="btn ghost icon project-dir-open" aria-label={t('projects.openSubdirectories', { name: entry.name })}
                     title={t('projects.openSubdirectories', { name: entry.name })} disabled={busy} onClick={() => browse(entry.path)}>
                     <Icon name="chevronRight" size={16} />
-                  </button>
+                  </button> : null}
                 </li>;
               })}
               {!currentListing.directories.length ? <li className="hint">{t('projects.noDirectories')}</li> : null}
               {currentListing.truncated ? <li className="hint">{t('projects.directoryLimit')}</li> : null}
             </ul>
             <div className="project-directory-actions">
-              {directory ? <button type="button" className="btn small" disabled={busy} aria-pressed={existing && location.path === directory}
+              {directory && !parentProject ? <button type="button" className="btn small" disabled={busy} aria-pressed={existing && location.path === directory}
                 onClick={() => choose({ kind: 'existing', path: directory })}>{t('projects.useCurrent')}</button> : null}
               <button type="button" className="btn small" disabled={busy} aria-pressed={location.kind === 'parent' && location.path === directory}
                 onClick={() => choose({ kind: 'parent', path: directory })}>{t('projects.createHere')}</button>
@@ -151,16 +151,17 @@ export function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; on
       <ErrorAlert error={error} />
       <div className="row project-dialog-actions">
         <button type="button" className="btn" onClick={onClose} disabled={busy}>{t('common.cancel')}</button>
-        <button type="submit" className="btn primary" disabled={busy || !allowSubmit}>{t('projects.add')}</button>
+        <button type="submit" className="btn primary" disabled={busy || !allowSubmit}>{t(parentProject ? 'projects.addSubproject' : 'projects.add')}</button>
       </div>
     </form>
   </Modal>;
 }
 
-export function ProjectSettingsDialog({ project, onClose, onRemoved }: {
+export function ProjectSettingsDialog({ project, onClose, onRemoved, onAddSubproject }: {
   project: ConsoleProject;
   onClose: () => void;
   onRemoved: () => void;
+  onAddSubproject?: () => void;
 }) {
   const { t } = useI18n();
   const [settings, setSettings] = useState<ProjectSettings | null>(null);
@@ -220,6 +221,7 @@ export function ProjectSettingsDialog({ project, onClose, onRemoved }: {
           <div className="project-settings-emblem"><Icon name="folder" size={22} /></div>
           <div className="project-settings-name"><strong>{project.name}</strong><div className="mono">{project.path}</div></div>
         </div>
+        {onAddSubproject ? <div className="row"><button type="button" className="btn primary" disabled={busy} onClick={onAddSubproject}><Icon name="folderPlus" size={16} />{t('projects.addSubproject')}</button></div> : null}
         <div className="project-settings-nav" role="group" aria-label={t('projects.manage')}>
           <button type="button" className="btn ghost" aria-pressed={panel === 'skills'} onClick={() => setPanel('skills')}>
             <Icon name="sparkle" size={16} />{t('projects.skills')}
@@ -229,6 +231,7 @@ export function ProjectSettingsDialog({ project, onClose, onRemoved }: {
           </button>
         </div>
         <ErrorAlert error={error} />
+        {settings?.inherited?.length ? <p className="hint">{t('projects.inheritanceHint')}</p> : null}
         {!settings && !error ? <Spinner label={t('common.loading')} /> : null}
         {settings && panel === 'skills' ? <section className="project-skills" aria-label={t('projects.skills')}>
           <div className="project-skills-head">
@@ -239,6 +242,7 @@ export function ProjectSettingsDialog({ project, onClose, onRemoved }: {
             <input hidden type="file" ref={element => { uploadInput.current = element; element?.setAttribute('webkitdirectory', ''); }} multiple disabled={busy}
               onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; void upload(files); }} />
           </div>
+          {settings.inherited?.map(layer => <div className="project-inherited" key={layer.project.id}><h4>{t('projects.inheritedFrom', { name: layer.project.name })}</h4>{layer.skills.length ? <ul className="project-skill-list">{layer.skills.map(name => <li key={name}><Icon name="sparkle" size={15} /><span className="project-skill-name">{name}</span></li>)}</ul> : <p className="hint">{t('projects.noSkills')}</p>}</div>)}
           {settings.skills.length ? <ul className="project-skill-list">
             {settings.skills.map(name => <li key={name}>
               <span className="project-skill-icon"><Icon name="sparkle" size={16} /></span>
@@ -250,6 +254,7 @@ export function ProjectSettingsDialog({ project, onClose, onRemoved }: {
           </ul> : <p className="project-skills-empty">{t('projects.noSkills')}</p>}
         </section> : null}
         {settings && panel === 'rules' ? <form className="project-rules-form" onSubmit={save}>
+          {settings.inherited?.map(layer => <div className="field project-inherited" key={layer.project.id}><label>{t('projects.inheritedFrom', { name: layer.project.name })}</label><textarea className="mono" aria-label={t('projects.inheritedFrom', { name: layer.project.name })} value={layer.agents} readOnly rows={5} /></div>)}
           <div className="field">
             <label htmlFor="project-agents">{rulesFilename}</label>
             <textarea id="project-agents" className="mono" rows={9} value={draft} onChange={event => setDraft(event.target.value)} disabled={busy} spellCheck={false} />

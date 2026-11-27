@@ -1,6 +1,6 @@
 .subagents-toggle { flex-shrink: 0; white-space: nowrap; }
 .subagents-toggle-compact { padding-inline: 7px; }
-.subagents-count { background: var(--surface-3); color: var(--muted); font-size: 11px; border-radius: 999px; padding: 1px 6px; }
+.subagents-count { background: var(--surface-3); color: var(--muted); font-size: calc(11px * var(--font-scale)); border-radius: 999px; padding: 1px 6px; }
 .subagents-count.active { color: var(--accent-ink); background: var(--accent-wash); }
 dialog.subagents-panel {
   width: min(540px, calc(100vw - 24px));
@@ -11,12 +11,12 @@ dialog.subagents-panel .dialog-body {
   padding: 8px 18px 20px;
   max-height: calc(100% - 62px);
 }
-.subagents-toolbar { display: flex; gap: 8px; align-items: center; justify-content: space-between; color: var(--muted); font-size: 12px; margin-bottom: 14px; }
+.subagents-toolbar { display: flex; gap: 8px; align-items: center; justify-content: space-between; color: var(--muted); font-size: calc(12px * var(--font-scale)); margin-bottom: 14px; }
 .subagent-list-heading { font-weight: 500; }
 .subagents-groups { display: grid; gap: 20px; }
-.subagents-section-title { font-size: 12px; color: var(--muted); font-weight: 650; margin: 0 0 6px; }
+.subagents-section-title { font-size: calc(12px * var(--font-scale)); color: var(--muted); font-weight: 650; margin: 0 0 6px; }
 .subagents-list { padding: 0; margin: 0; list-style: none; }
-.subagents-empty { color: var(--muted); font-size: 13px; margin: 0; padding: 10px 2px; }
+.subagents-empty { color: var(--muted); font-size: calc(13px * var(--font-scale)); margin: 0; padding: 10px 2px; }
 .subagent-row {
   display: flex;
   align-items: center;
@@ -38,21 +38,21 @@ dialog.subagents-panel .dialog-body {
 .subagent-avatar.completed { color: var(--good-ink); background: color-mix(in srgb, var(--good) 14%, var(--surface)); }
 .subagent-avatar.failed { color: var(--critical-ink); background: var(--critical-wash); }
 .subagent-description { min-width: 0; flex: 1; display: grid; gap: 3px; }
-.subagent-name { font-size: 14px; font-weight: 550; overflow-wrap: anywhere; }
-.subagent-meta { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
-.subagent-time { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.subagent-name { font-size: calc(14px * var(--font-scale)); font-weight: 550; overflow-wrap: anywhere; }
+.subagent-meta { font-size: calc(11px * var(--font-scale)); color: var(--muted); overflow-wrap: anywhere; }
+.subagent-time { color: var(--muted); font-size: calc(11px * var(--font-scale)); white-space: nowrap; }
 .subagent-chevron { color: var(--muted); flex-shrink: 0; }
 .subagent-back-icon { transform: rotate(180deg); }
 .subagent-detail-head { border-bottom: 1px solid var(--border); margin-bottom: 14px; padding: 4px 0 12px; }
 .subagent-detail-title { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 5px; }
-.subagent-detail-title h3 { font-size: 16px; margin: 0; flex: 1; overflow-wrap: anywhere; min-width: 0; }
-.subagent-status { display: inline-flex; gap: 6px; align-items: center; flex-shrink: 0; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.subagent-detail-title h3 { font-size: calc(16px * var(--font-scale)); margin: 0; flex: 1; overflow-wrap: anywhere; min-width: 0; }
+.subagent-status { display: inline-flex; gap: 6px; align-items: center; flex-shrink: 0; color: var(--muted); font-size: calc(12px * var(--font-scale)); white-space: nowrap; }
 .subagent-status.running { color: var(--accent-ink); }
 .subagent-status.completed { color: var(--good-ink); }
 .subagent-status.failed { color: var(--critical-ink); }
 .subagent-status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .subagent-status .spinner { width: 12px; height: 12px; }
-.subagent-history-note { padding: 9px; margin-bottom: 10px; background: var(--surface-2); border-radius: 8px; font-size: 12px; }
+.subagent-history-note { padding: 9px; margin-bottom: 10px; background: var(--surface-2); border-radius: 8px; font-size: calc(12px * var(--font-scale)); }
 .subagent-transcript.transcript-inner { min-width: 0; padding: 0; gap: 16px; }
 .subagent-transcript .turn { min-width: 0; }
 @media (max-width: 860px) {

@@ -25,14 +25,14 @@ opener = request.build_opener(request.ProxyHandler({}), request.HTTPCookieProces
 def docker(*argv, timeout=60):
     return subprocess.check_output(['docker', *argv], text=True, stderr=subprocess.STDOUT, timeout=timeout)
 
-def call(path, body=None, timeout=35):
+def call(path, body=None, timeout=35, method=None):
     headers = {'Origin': origin, 'x-codex-console': '1', 'x-codexweb-agy': '1'}
     data = None
     if body is not None:
         data = json.dumps(body).encode()
         headers['Content-Type'] = 'application/json'
     try:
-        with opener.open(request.Request(origin + path, headers=headers, data=data), timeout=timeout) as response:
+        with opener.open(request.Request(origin + path, headers=headers, data=data, method=method), timeout=timeout) as response:
             raw = response.read()
             if response.headers.get('Content-Type', '').startswith('application/json'):
                 return response.status, json.loads(raw)
@@ -43,8 +43,8 @@ def call(path, body=None, timeout=35):
         except (ValueError, OSError):
             return e.code, None
 
-def expect(path, body=None, status=200):
-    got, value = call(path, body)
+def expect(path, body=None, status=200, method=None):
+    got, value = call(path, body, method=method)
     if got != status:
         code = value.get('error', {}).get('code') if isinstance(value, dict) and isinstance(value.get('error'), dict) else None
         raise RuntimeError(f'{path}: expected HTTP {status}, received {got}; error code {code}')
@@ -108,6 +108,31 @@ with tempfile.TemporaryDirectory(prefix='codexweb-fresh-image-') as directory:
             except error.HTTPError as exc:
                 assert exc.code == 401
         print('Fresh owner setup and integration access guards passed', flush=True)
+        # Exercise the actual compiled UI and the new persistent workspace APIs.
+        html = expect('/')
+        assert b'<html' in html and b'/assets/' in html
+        for asset in re.findall(rb'(?:src|href)="(/assets/[^" ]+)"', html):
+            assert expect(asset.decode())
+        listing = expect('/api/files')
+        assert listing['supportsTextEdit'] and listing['supportsHtmlPreview']
+        expect('/api/files/create', {'path':'editor-fixture.txt','text':'initial'})
+        doc=expect('/api/files/text?path=editor-fixture.txt')
+        expect('/api/files/text', {'path':'editor-fixture.txt','text':'updated','revision':doc['revision']}, method='PUT')
+        assert expect('/api/files/text?path=editor-fixture.txt')['text']=='updated'
+        expect('/api/files/rename', {'path':'editor-fixture.txt','name':'renamed-fixture.txt'})
+        assert expect('/api/files/text?path=renamed-fixture.txt')['text']=='updated'
+        expect('/api/files/create', {'path':'preview-fixture.html','text':'<div>PREVIEW_FIXTURE</div>'})
+        assert b'PREVIEW_FIXTURE' in expect('/api/files/html-preview?path=preview-fixture.html')
+        root_project=expect('/api/projects', {'name':'Test project','path':'test-project','mode':'new'})['project']
+        child_project=expect('/api/projects', {'name':'Subproject','path':'test-project/sub','mode':'new','parentId':root_project['id']})['project']
+        assert child_project['parentId']==root_project['id']
+        default_session=expect('/api/sessions', {'title':'Default fixture'})['session']
+        child_session=expect('/api/sessions', {'title':'Project fixture','projectId':child_project['id']})['session']
+        assert default_session['workspacePath'] != child_session['workspacePath']
+        assert child_session['workspacePath']=='test-project/sub'
+        assert expect('/api/sessions/'+child_session['id']+'/subagents')['agents']==[]
+        print('Built Web assets, text edit/rename, HTML preview, nested projects and session selection passed', flush=True)
+
         wait_until('Codex bridge ready', lambda: ready('/api/codex/status', 'ready'))
         account = expect('/api/admin/codex/account')
         assert account['signedIn'] is False

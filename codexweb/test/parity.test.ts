@@ -56,6 +56,18 @@ describe('Codex parity in the console', () => {
     expect((await history(s.id)).filter((e) => e.kind === 'turnEnd')).toHaveLength(2);
   });
 
+  it('rewinds an earlier message and resends in the same conversation', async () => {
+    const s = await session('Edit original');
+    await prompt(s.id,'first prompt');await prompt(s.id,'second prompt');await prompt(s.id,'third prompt');
+    const turns=(await history(s.id)).filter(e=>e.kind==='turnEnd').map(e=>e.turnId);
+    const originalThread=h.runtime.sessions.get(s.id)!.thread_id;
+    expect((await c.post(`/api/sessions/${s.id}/undo`,{turnId:turns[1]})).statusCode).toBe(200);
+    await prompt(s.id,'modified second prompt');
+    const result=await history(s.id);expect(result.filter(e=>e.kind==='turnEnd')).toHaveLength(2);
+    expect(JSON.stringify(result)).toContain('modified second prompt');expect(JSON.stringify(result)).not.toContain('third prompt');
+    expect(h.runtime.sessions.get(s.id)!.thread_id).toBe(originalThread);
+  });
+
   it('undoes the last turn (rewinding the Codex thread too)', async () => {
     const s = await session();
     await prompt(s.id, 'keep this');

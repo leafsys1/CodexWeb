@@ -1,5 +1,6 @@
-import { useRef, type ClipboardEvent } from 'react';
-import { uploadFiles } from '../../api';
+import { useRef, useState, type ClipboardEvent } from 'react';
+import { ImageViewer } from '../../components/ImageViewer';
+import { fileUrl, uploadFiles } from '../../api';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
 
@@ -30,10 +31,15 @@ export async function uploadAttachments(
 
 export function pasteAttachments(event: ClipboardEvent<HTMLTextAreaElement>, upload: (files: File[]) => void) {
   const files = Array.from(event.clipboardData.files);
+  // Some browsers expose clipboard images only through DataTransferItemList.
+  if (!files.length) for (const item of Array.from(event.clipboardData.items)) {
+    if(item.kind==='file'){const file=item.getAsFile();if(file)files.push(file);}
+  }
   if (!files.length) return;
   event.preventDefault();
+  const stamp=Date.now();
   const named = files.map((file, i) => file.name && file.name !== 'image.png' ? file :
-    new File([file], `pasted-${Date.now()}-${i}.${(file.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: file.type }));
+    new File([file], `pasted-${stamp}-${i}.${(file.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace('svg+xml','svg').replace(/[^a-z0-9]/gi,'')||'png'}`, { type: file.type }));
   upload(named);
 }
 
@@ -53,15 +59,17 @@ export function AttachButton({ available, disabled, onFiles }: { available: bool
   </>;
 }
 
-export function AttachmentChip({ file, onRemove, disabled }: { file: Attachment; onRemove: () => void; disabled?: boolean }) {
-  const { t } = useI18n();
-  return <span className="chip">
-    <Icon name={/\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name) ? 'image' : 'file'} size={14} />
+export function AttachmentChip({ file, onRemove, disabled, sessionId }: { file: Attachment; onRemove: () => void; disabled?: boolean; sessionId?:string }) {
+  const { t } = useI18n();const [preview,setPreview]=useState(false);
+  const image=/\.(png|jpe?g|gif|webp|bmp|avif|ico|svg)$/i.test(file.name);
+  const url=fileUrl(file.path,'view',sessionId);
+  return <><span className={'chip attachment-chip'+(image?' image-attachment-chip':'')}>
+    {image?<button type="button" className="attachment-thumbnail" aria-label={`${t('image.view')}: ${file.name}`} title={t('image.view')} onClick={()=>setPreview(true)}><img src={url} alt="" loading="lazy"/></button>:<Icon name="file" size={14}/>}
     <span title={file.path}>{file.name}</span>
     <button type="button" disabled={disabled} onClick={onRemove} aria-label={t('composer.removeAttachment', { name: file.name })}>
       <Icon name="x" size={14} />
     </button>
-  </span>;
+  </span>{preview?<ImageViewer source={{url,name:file.name,download:fileUrl(file.path,'download',sessionId)}} onClose={()=>setPreview(false)}/>:null}</>;
 }
 
 export function AttachmentProgress({ upload }: { upload: UploadProgress }) {

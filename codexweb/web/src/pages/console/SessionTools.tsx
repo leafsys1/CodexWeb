@@ -130,7 +130,7 @@ export function SettingsDialog({ session, onClose, onSaved }: { session: Session
             <label htmlFor="st-roots">
               {t('settings.writableRoots')} <InfoTip text={t('settings.writableRootsHint')} />
             </label>
-            <textarea id="st-roots" className="mono" rows={2} value={roots} onChange={(e) => setRoots(e.target.value)} spellCheck={false} placeholder={t('settings.writableRootsPlaceholder')} />
+            <textarea id="st-roots" className="mono" rows={4} value={roots} onChange={(e) => setRoots(e.target.value)} spellCheck={false} placeholder={t('settings.writableRootsPlaceholder')} />
           </div>
         ) : null}
         <ErrorAlert error={error} />
@@ -231,7 +231,7 @@ export function FeedbackDialog({ url, onClose }: { url: string; onClose: () => v
     );
   }
   return (
-    <Modal title={t('feedback.title')} onClose={onClose}>
+    <Modal title={t('feedback.title')} onClose={onClose} className="writing-dialog">
       <form
         onSubmit={async (e) => {
           e.preventDefault();
@@ -256,7 +256,7 @@ export function FeedbackDialog({ url, onClose }: { url: string; onClose: () => v
         </div>
         <div className="field">
           <label htmlFor="fb-reason">{t('feedback.details')}</label>
-          <textarea id="fb-reason" rows={4} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={4000} />
+          <textarea id="fb-reason" rows={7} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={4000} />
         </div>
         <label className="checkbox" style={{ marginBottom: 12 }}>
           <input type="checkbox" checked={includeLogs} onChange={(e) => setIncludeLogs(e.target.checked)} />
@@ -354,7 +354,7 @@ export function ReviewDialog({ sessionId, onClose, onStarted }: { sessionId: str
   };
   const needsValue = kind !== 'uncommittedChanges';
   return (
-    <Modal title={t('review.title')} onClose={onClose}>
+    <Modal title={t('review.title')} onClose={onClose} className={kind === 'custom' ? 'writing-dialog' : undefined}>
       <form onSubmit={submit}>
         {(['uncommittedChanges', 'baseBranch', 'commit', 'custom'] as const).map((k) => (
           <label key={k} className="checkbox" style={{ marginBottom: 8 }}>
@@ -366,7 +366,7 @@ export function ReviewDialog({ sessionId, onClose, onStarted }: { sessionId: str
           <div className="field" style={{ marginTop: 8 }}>
             <label htmlFor="review-value">{t(REVIEW_VALUE_KEYS[kind as keyof typeof REVIEW_VALUE_KEYS])}</label>
             {kind === 'custom' ? (
-              <textarea id="review-value" rows={4} value={value} onChange={(e) => setValue(e.target.value)} required autoFocus />
+              <textarea id="review-value" rows={8} value={value} onChange={(e) => setValue(e.target.value)} required autoFocus />
             ) : (
               <input id="review-value" className="mono" value={value} onChange={(e) => setValue(e.target.value)} required autoFocus />
             )}
@@ -555,7 +555,13 @@ export function GoalDialog({ sessionId, initialGoal, supportsGoalUpdate, readOnl
     }
   };
   return (
-    <Modal title={t(editing && !fieldsReadOnly ? 'goal.edit' : 'goal.title')} onClose={onClose} closeOnBackdropClick={false}>
+    <Modal title={t(editing && !fieldsReadOnly ? 'goal.edit' : 'goal.title')} onClose={busy ? () => undefined : onClose} closeOnBackdropClick={false} className="goal-editor-dialog"
+      footer={goal !== undefined && !readOnly ? <>
+        {goal ? <button type="button" className="btn danger" onClick={onDelete} disabled={busy}>{t('goal.delete')}</button> : null}
+        <span className="spacer" />
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>{t('common.cancel')}</button>
+        <button type="submit" form="goal-editor-form" className="btn primary" disabled={busy || fieldsReadOnly || !objective.trim()}>{t(editing ? 'common.save' : 'goal.set')}</button>
+      </> : undefined}>
       {goal === undefined ? (error ? <ErrorAlert error={error} /> : <Spinner label={t('common.loading')} />) : (
         <>
           <p className="muted" style={{ marginTop: 0 }}>{t('goal.body')}</p>
@@ -566,26 +572,21 @@ export function GoalDialog({ sessionId, initialGoal, supportsGoalUpdate, readOnl
             </p>
           ) : null}
           {editing && !readOnly && supportsGoalUpdate === false ? <p className="muted">{t('goal.editAfterUpdate')}</p> : null}
-          <form onSubmit={save}>
-            <div className="field">
+          <form id="goal-editor-form" onSubmit={save} onKeyDown={event => {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+              event.preventDefault(); if (!fieldsReadOnly && !busy) event.currentTarget.requestSubmit();
+            }
+          }}>
+            <div className="field goal-objective-field">
               <label htmlFor="goal-objective">{t('goal.objective')}</label>
-              <textarea id="goal-objective" rows={3} value={objective} onChange={(e) => setObjective(e.target.value)} required maxLength={4000} readOnly={fieldsReadOnly} autoFocus />
+              <textarea id="goal-objective" rows={12} value={objective} onChange={(e) => setObjective(e.target.value)} required maxLength={4000} readOnly={fieldsReadOnly || busy} autoFocus />
+              <div className="goal-objective-meta"><span className="muted">{t('goal.editorHint')}</span><span className="muted">{t('goal.characterCount', {count: objective.length, max: 4000})}</span></div>
             </div>
             <div className="field">
               <label htmlFor="goal-budget">{t('goal.budget')}</label>
               <input id="goal-budget" type="number" min={1} value={budget} onChange={(e) => setBudget(e.target.value)} readOnly={fieldsReadOnly} placeholder="200000" />
             </div>
             <ErrorAlert error={error} />
-            {!readOnly ? (
-              <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
-                {goal ? <button type="button" className="btn danger" onClick={onDelete} disabled={busy}>{t('goal.delete')}</button> : null}
-                <span className="spacer" />
-                <button type="button" className="btn" onClick={onClose}>{t('common.cancel')}</button>
-                <button type="submit" className="btn primary" disabled={busy || fieldsReadOnly || !objective.trim()}>
-                  {t(editing ? 'common.save' : 'goal.set')}
-                </button>
-              </div>
-            ) : null}
           </form>
         </>
       )}

@@ -86,6 +86,14 @@ export class PromptQueue {
     else this.publish(sessionId);
   }
 
+  /** Stop automatic queue advancement without discarding pending prompts. */
+  pause(sessionId: string): void {
+    if (!this.items.get(sessionId)?.length) return;
+    this.paused.add(sessionId);
+    this.waiting.delete(sessionId);
+    this.publish(sessionId);
+  }
+
   /** Continue a paused queue. */
   resume(sessionId: string): void {
     this.paused.delete(sessionId);

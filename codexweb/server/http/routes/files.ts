@@ -5,6 +5,7 @@ import { isTextLike, mediaKind } from '../../services/workspace.js';
 import { clientIp, type AppDeps } from '../context.js';
 import { contentDisposition, FILE_CSP } from '../headers.js';
 import { ConsoleScope } from '../scope.js';
+import { VISUALIZATION_CSP, htmlPreviewDocument } from '../visualizationFrame.js';
 
 const HOUR_MS = 3_600_000;
 const sessionIdSchema = z.string().regex(/^ses_[A-Za-z0-9_-]{1,40}$/).optional();
@@ -41,7 +42,7 @@ export function registerFileRoutes(app: FastifyInstance, deps: AppDeps): void {
 
   app.get('/api/files', async (req) => {
     const q = pathQuery.parse(req.query);
-    return (await scopeOf(req).workspace()).list(q.path);
+    return { ...(await (await scopeOf(req).workspace()).list(q.path)), supportsTextEdit: true, supportsHtmlPreview: true };
   });
 
   async function serve(req: FastifyRequest, reply: FastifyReply, mode: 'view' | 'download') {
@@ -86,6 +87,18 @@ export function registerFileRoutes(app: FastifyInstance, deps: AppDeps): void {
     return reply.send(f.handle.createReadStream({ start, end, autoClose: true }));
   }
 
+  // Explicit document preview only. Plain file viewing stays non-executable.
+  app.get('/api/files/html-preview', async (req, reply) => {
+    const q = pathQuery.parse(req.query);
+    if (!/\.html?$/i.test(q.path)) throw new ApiError(400, 'bad_request');
+    const scope = scopeOf(req);
+    if (q.session) scope.session(q.session);
+    const page = await (await scope.workspace()).readText(q.path);
+    audit.transfer({ deviceId:null, apiKeyId:scope.key.id, sessionId:q.session??null, direction:'view', path:logPath(scope,page.path), bytes:Buffer.byteLength(page.text,'utf8'), ok:true });
+    return reply.header('Content-Security-Policy', VISUALIZATION_CSP).header('Cache-Control','no-store')
+      .type('text/html; charset=utf-8').send(htmlPreviewDocument(page.text));
+  });
+
   app.get('/api/files/view', (req, reply) => serve(req, reply, 'view'));
   app.get('/api/files/download', (req, reply) => serve(req, reply, 'download'));
 
@@ -121,6 +134,23 @@ export function registerFileRoutes(app: FastifyInstance, deps: AppDeps): void {
       }
     }
     return { files };
+  });
+
+  app.get('/api/files/text', async (req) => {
+    const q = pathQuery.parse(req.query);
+    return (await scopeOf(req).workspace()).readText(q.path);
+  });
+  app.post('/api/files/create', async (req) => {
+    const body = z.object({ path: z.string().min(1).max(4096), text: z.string().max(1024 * 1024).default('') }).strict().parse(req.body);
+    return (await scopeOf(req).workspace()).createText(body.path, body.text);
+  });
+  app.put('/api/files/text', { bodyLimit: 6 * 1024 * 1024 }, async (req) => {
+    const body = z.object({ path: z.string().min(1).max(4096), text: z.string().max(1024 * 1024), revision: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(req.body);
+    return (await scopeOf(req).workspace()).writeText(body.path, body.text, body.revision);
+  });
+  app.post('/api/files/rename', async (req) => {
+    const body = z.object({ path: z.string().min(1).max(4096), name: z.string().min(1).max(200) }).strict().parse(req.body);
+    return { path: await (await scopeOf(req).workspace()).rename(body.path, body.name) };
   });
 
   app.post('/api/files/mkdir', async (req) => {

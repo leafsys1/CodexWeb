@@ -1152,8 +1152,19 @@ export class TurnManager extends EventEmitter<TurnEvents> {
 
   async interrupt(sessionId: string): Promise<void> {
     const t = this.bySession.get(sessionId);
-    if (!t) throw new ApiError(404, 'no_active_turn');
-    await this.stopTurn(t);
+    if (t) { await this.stopTurn(t); return; }
+    // A reconnect may miss the automatic Goal turn notification. Confirm the
+    // native thread and its in-progress turn instead of assuming the web map is authoritative.
+    const threadId = this.deps.sessions.get(sessionId)?.thread_id;
+    if (!threadId) throw new ApiError(404, 'no_active_turn');
+    const { thread } = await this.deps.bridge.request<{ thread: Thread }>('thread/read', { threadId, includeTurns: false });
+    if (thread.status.type !== 'active') throw new ApiError(404, 'no_active_turn');
+    const { data } = await this.deps.bridge.request<{ data: Turn[] }>('thread/turns/list', { threadId, limit: 1, itemsView: 'notLoaded' });
+    const adopted = this.bySession.get(sessionId);
+    if (adopted) { await this.stopTurn(adopted); return; }
+    const active = data.find(turn => turn.status === 'inProgress');
+    if (!active) throw new ApiError(404, 'no_active_turn');
+    await this.deps.bridge.request('turn/interrupt', { threadId, turnId: active.id });
   }
 
   /** Stop every turn started with this API key (used when the key is revoked). */

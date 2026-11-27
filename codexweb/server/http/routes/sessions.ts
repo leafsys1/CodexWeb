@@ -522,9 +522,20 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
   });
 
   app.post('/api/sessions/:id/interrupt', async (req) => {
-    const s = scopeOf(req).actSession(idParam.parse(req.params).id);
-    await turns.interrupt(s.id);
-    return { ok: true };
+    const scope = scopeOf(req);
+    const s = scope.actSession(idParam.parse(req.params).id);
+    scope.assertCanJoin(s.id);
+    queue.pause(s.id);
+    let goal: Awaited<ReturnType<typeof ops.goal>> = null;
+    let goalError: unknown;
+    try {
+      goal = await ops.goal(s);
+      if (goal?.status === 'active') goal = await ops.updateGoal(s, { status: 'paused' }, scope.caps);
+    } catch (error) { goalError = error; }
+    try { await turns.interrupt(s.id); }
+    catch (error) { if (!(error instanceof ApiError && error.code === 'no_active_turn' && goal?.status === 'paused')) throw error; }
+    if (goalError) throw goalError;
+    return { ok: true, goalPaused: goal?.status === 'paused' };
   });
 
   app.post('/api/sessions/:id/side-chat', async (req) => {
@@ -630,7 +641,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
     return { ...status, session: scope.info(sessions.get(status.session.id)!) };
   });
 
-  app.get('/api/sessions/:id/goal', async (req) => ({ goal: await ops.goal(scopeOf(req).session(idParam.parse(req.params).id)), supportsGoalUpdate: true }));
+  app.get('/api/sessions/:id/goal', async (req) => ({ goal: await ops.goal(scopeOf(req).session(idParam.parse(req.params).id)), supportsGoalUpdate: true, supportsStopExecution: true }));
   app.post('/api/sessions/:id/goal', async (req) => {
     const scope = scopeOf(req);
     const s = scope.actSession(idParam.parse(req.params).id);

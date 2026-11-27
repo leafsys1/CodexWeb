@@ -177,6 +177,8 @@ export interface ConsoleProject {
   id: string;
   name: string;
   path: string;
+  /** Nearest registered ancestor directory; omitted for a top-level project. */
+  parentId?: string;
 }
 
 export interface ProjectDirectory {
@@ -195,6 +197,7 @@ export interface ProjectSettings {
   agents: string;
   revision: string;
   skills: string[];
+  inherited?: { project: ConsoleProject; agents: string; skills: string[] }[];
 }
 
 export interface SessionInfo {

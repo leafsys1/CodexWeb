@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AuthState } from '../../../shared/api.js';
 import { limitSeverity, useCodexStatus } from '../codexStatus';
 import { getTheme, setTheme, type Theme } from '../theme';
+import { ReadingSettings } from './ReadingSettings';
 import { useI18n } from '../i18n';
 import { Icon } from '../icons';
 import { navigate, usePath } from '../router';
@@ -71,8 +72,8 @@ export function Topbar({ auth, onSignOut }: { auth: AuthState; onSignOut?: () =>
   return (
     <header className="topbar">
       <a className="brand" href="/" onClick={loggedIn ? go('/') : undefined}>
-        <img className="brand-logo brand-logo-light" src="/codex-logo.webp" width={30} height={30} alt="" aria-hidden="true" />
-        <img className="brand-logo brand-logo-dark" src="/codex-logo-dark.webp" width={30} height={30} alt="" aria-hidden="true" />
+        <img className="brand-logo brand-logo-light" src="/codex-logo.webp" width={24} height={24} alt="" aria-hidden="true" />
+        <img className="brand-logo brand-logo-dark" src="/codex-logo-dark.webp" width={24} height={24} alt="" aria-hidden="true" />
         <span className="name">{t('app.name')}</span>
       </a>
       {loggedIn ? (
@@ -93,6 +94,7 @@ export function Topbar({ auth, onSignOut }: { auth: AuthState; onSignOut?: () =>
       ) : null}
       <span className="spacer" />
       {loggedIn ? <CodexPill /> : null}
+      <ReadingSettings />
       <ThemeSwitch />
       <LangSwitch />
       {loggedIn && auth.key ? (
@@ -102,7 +104,7 @@ export function Topbar({ auth, onSignOut }: { auth: AuthState; onSignOut?: () =>
         </span>
       ) : null}
       {loggedIn ? (
-        <button type="button" className="btn ghost small" onClick={onSignOut} aria-label={t('nav.signOut')} title={t('nav.signOut')}>
+        <button type="button" className="btn ghost small topbar-signout" onClick={onSignOut} aria-label={t('nav.signOut')} title={t('nav.signOut')}>
           <Icon name="logout" size={16} />
           <span className="hide-mobile">{t('nav.signOut')}</span>
         </button>

@@ -1,6 +1,8 @@
+import { EditMessageDialog } from './EditMessageDialog';
+import { addMainAttachment, mainComposer, setMainDraftField, updateMainComposer, useMainDraftField, type MainDraft } from './mainChatDraft';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CommandResult, ConsoleProject, EffectiveSettings, FileEntry, ModelInfo, SavedPrompt, SessionInfo, SessionSettings, TurnKind } from '../../../../shared/api.js';
-import { del, get, patch, post } from '../../api';
+import type { CommandResult, ConsoleProject, EffectiveSettings, FileEntry, ModelInfo, SavedPrompt, SessionInfo, SessionSettings, ThreadGoal, TurnKind } from '../../../../shared/api.js';
+import { ApiFailure, del, get, patch, post } from '../../api';
 import { navigate } from '../../router';
 import { useCodexStatus } from '../../codexStatus';
 import { TESTED_CODEX_VERSION, codexVersionMismatch } from '../../../../shared/codex.js';
@@ -59,7 +61,10 @@ export function SessionView({
   const { t } = useI18n();
   const { status } = useCodexStatus();
   const stream = useSessionStream(session.id, onSessionUpdated, searchTarget?.entryId);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const attachments=useMainDraftField(session.id,'attachments');
+  const mentions=useMainDraftField(session.id,'mentions');
+  const setAttachments = (next: Attachment[] | ((prev: Attachment[])=>Attachment[])) => setMainDraftField(session.id,'attachments',next);
+  const setMentions = (next: Array<{path:string;name:string}> | ((prev:Array<{path:string;name:string}>)=>Array<{path:string;name:string}>)) => setMainDraftField(session.id,'mentions',next);
   const [sideRequest, setSideRequest] = useState<SideChatRequest | null>(null);
   const sideRequestId = useRef(0);
   const openSideChat = useCallback((prompt?: string, quote?: string) => {
@@ -90,6 +95,7 @@ export function SessionView({
   const [effective, setEffective] = useState<EffectiveSettings | null>(null);
   const [prompts, setPrompts] = useState<SavedPrompt[]>([]);
   const [rewinding, setRewinding] = useState<string | null>(null);
+  const [editingMessage,setEditingMessage]=useState<{turnId:string;draft:MainDraft;rewound?:boolean}|null>(null);
   const [commandResult, setCommandResult] = useState<CommandResult | null>(null);
   const [goalBusy, setGoalBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -103,7 +109,6 @@ export function SessionView({
   const { optimistic, reload, addSteer, goal, refreshGoal, supportsGoalUpdate } = stream;
 
   useEffect(() => {
-    setAttachments([]);
     setNotice(null);
     setActionError(null);
     atBottom.current = !searchTarget;
@@ -233,7 +238,7 @@ export function SessionView({
   const liveAsyncIdsKey = JSON.stringify(stream.hasNewer ? [] : (stream.live?.items ?? []).filter(l => asyncQuestions(l.item).length).map(l => l.item.id));
   const liveAsyncItemIds = useMemo(() => new Set<string>(JSON.parse(liveAsyncIdsKey)), [liveAsyncIdsKey]);
   const ctx: ViewContext = useMemo(
-    () => ({ session, workspaceRoot, actions: { fork: (turnId: string) => fork(turnId), rewind: setRewinding, busy: running },
+    () => ({ session, workspaceRoot, actions: { fork: (turnId: string) => fork(turnId), rewind: setRewinding, edit: viewOnly?undefined:(turnId,draft)=>setEditingMessage({turnId,draft}), busy: running },
       liveAsyncItemIds, endedTurnKeys,
       answerAsync: disabledReason ? undefined : async (text: string) => {
         if (running) {
@@ -247,18 +252,16 @@ export function SessionView({
         }
       },
     }),
-    [session, workspaceRoot, fork, running, disabledReason, addSteer, started, liveAsyncItemIds, endedTurnKeys],
+    [session, workspaceRoot, fork, running, viewOnly, disabledReason, addSteer, started, liveAsyncItemIds, endedTurnKeys],
   );
 
   const send = async (text: string, extras: PromptExtras) => {
     const res = await post<Started>(`/api/sessions/${session.id}/turns`, { text, attachments: attachments.map((a) => a.path), ...extras });
     started(res, text, 'prompt');
-    setAttachments([]);
   };
 
   const queuePrompt = async (text: string, extras: PromptExtras) => {
     await post(`/api/sessions/${session.id}/queue`, { text, attachments: attachments.map((a) => a.path), ...extras });
-    setAttachments([]);
   };
 
   const lastAnswer = () => {
@@ -348,7 +351,38 @@ export function SessionView({
   };
 
   const attach = (e: FileEntry) => {
-    setAttachments((prev) => (prev.some((a) => a.path === e.path) ? prev : [...prev, { path: e.path, name: e.name, size: e.size ?? 0 }]));
+    addMainAttachment(session.id,{path:e.path,name:e.name,size:e.size??0});
+  };
+
+  // Pause the persistent objective before interrupting the current native turn.
+  // This also works before the updated backend has been activated.
+  const stopExecution = async () => {
+    const base = '/api/sessions/' + session.id;
+    let current = goal;
+    let nativeStop = false;
+    if (session.threadId) {
+      try {
+        const state = await get<{ goal: ThreadGoal | null; supportsStopExecution?: boolean }>(base + '/goal');
+        current = state.goal;
+        nativeStop = state.supportsStopExecution === true;
+      } catch { /* The interrupt request can still stop work if the status read failed. */ }
+    }
+    if (nativeStop) {
+      await post(base + '/interrupt');
+      await refreshGoal().catch(() => undefined);
+      return;
+    }
+    let pauseError: unknown;
+    if (current?.status === 'active') {
+      try {
+        if (supportsGoalUpdate !== false) await patch(base + '/goal', { status: 'paused' });
+        else await post(base + '/command', { command: '/goal pause' });
+      } catch (error) { pauseError = error; }
+    }
+    try { await post(base + '/interrupt'); }
+    catch (error) { if (!(error instanceof ApiFailure && error.code === 'no_active_turn' && current)) throw error; }
+    await refreshGoal().catch(() => undefined);
+    if (pauseError) throw pauseError;
   };
 
   const showGoalBar = goal?.status === 'paused' || goal?.status === 'active';
@@ -424,18 +458,19 @@ export function SessionView({
           <div className="titles">
             <h2 title={session.title}>{session.title || t('sessions.untitled')}</h2>
             <div className={project ? "folder" : "folder mono"} title={session.cwd}>
-              {project ? <span className="session-project-name">
-                <Icon name="folder" size={13} /> {project.name}
-              </span> : session.workspacePath !== null ? session.workspacePath || '/' : `${session.cwd} (${t('session.outsideWorkspace')})`}
+              <span className="session-workdir">{project ? <span className="session-project-name">
+                <Icon name="folder" size={12} /> {project.name}
+              </span> : session.workspacePath !== null ? session.workspacePath || '/' : `${session.cwd} (${t('session.outsideWorkspace')})`}</span>
               {session.apiKey ? (
-                <span className="badge" title={t('session.viaKeyHint')}>
+                <span className="badge session-key-badge" title={t('session.viaKeyHint')+': '+session.apiKey.label}>
                   <Icon name="key" size={12} /> {session.apiKey.label}
                 </span>
               ) : null}
             </div>
           </div>
+          <div className="session-header-actions">
           {goal && !showGoalBar ? (
-            <button type="button" className="btn ghost small goal-pill hide-mobile" onClick={() => setDialog('goal')} title={goal.objective}>
+            <button type="button" className="btn ghost small goal-pill hide-mobile" aria-label={t('session.goal')} onClick={() => setDialog('goal')} title={goal.objective}>
               <Icon name="target" size={15} />
               <span>{goal.objective}</span>
             </button>
@@ -460,11 +495,12 @@ export function SessionView({
             onClick={() => { setFilesVisible(Boolean(sideRequest) || !filesOpen); closeSideChat(); }}
             aria-pressed={filesOpen && !sideRequest}
             disabled={session.workspacePath === null}
-            title={session.workspacePath === null ? t('files.unavailable') : t('session.files')}
+            aria-label={t('session.files')} title={session.workspacePath === null ? t('files.unavailable') : t('session.files')}
           >
             <Icon name="panel" size={16} />
             <span className="hide-mobile">{t('session.files')}</span>
           </button>
+          </div>
         </div>
 
         {status && (status.state !== 'ready' || !status.signedIn || codexVersionMismatch(status.version)) || actionError || notice ? (
@@ -551,18 +587,20 @@ export function SessionView({
           models={models}
           effective={effective}
           running={running}
+          canSteer={running && (!stream.live || stream.live.kind === 'prompt' || stream.live.kind === 'auto')}
+          canStopExecution={running || goal?.status === 'active'}
           disabledReason={disabledReason}
           attachments={attachments}
           setAttachments={setAttachments}
+          mentions={mentions}
+          setMentions={setMentions}
           queue={stream.queue}
           savedPrompts={prompts}
           onSend={send}
           onQueue={queuePrompt}
           onCommand={command}
           onSteer={steer}
-          onStop={async () => {
-            await post(`/api/sessions/${session.id}/interrupt`);
-          }}
+          onStop={stopExecution}
           onSettings={updateSettings}
           onTool={setDialog}
           onSideChat={canOpenSideChat ? openSideChat : undefined}
@@ -578,7 +616,7 @@ export function SessionView({
       {sideRequest ? (
         <SideChatPanel parent={{ ...session, running }} models={models} workspaceRoot={workspaceRoot} request={sideRequest} onClose={closeSideChat} disabledReason={disabledReason} />
       ) : filesOpen && session.workspacePath !== null ? (
-        <FilesPanel startPath={session.workspacePath} sessionId={session.id} onAttach={attach} onClose={() => setFilesVisible(false)} />
+        <FilesPanel startPath={session.workspacePath} sessionId={session.id} onAttach={attach} onReference={entry => setMentions(prev => prev.some(x => x.path === entry.path) ? prev : [...prev, {path:entry.path,name:entry.name}])} onClose={() => setFilesVisible(false)} />
       ) : null}
       {dialog === 'rename' ? (
         <RenameDialog
@@ -613,6 +651,21 @@ export function SessionView({
       {dialog === 'terminals' ? <TerminalsDialog sessionId={session.id} onClose={() => setDialog(null)} /> : null}
       {dialog === 'feedback' ? <FeedbackDialog url={`/api/sessions/${session.id}/feedback`} onClose={() => setDialog(null)} /> : null}
       {dialog === 'folder' ? <FolderDialog session={session} onClose={() => setDialog(null)} onSaved={onSessionUpdated} /> : null}
+      {editingMessage?<EditMessageDialog draft={editingMessage.draft} sessionId={session.id} rewound={editingMessage.rewound} onClose={draft=>{
+        // If sending failed after the native rewind, recover the edited prompt in an empty composer.
+        if(editingMessage.rewound){const existing=mainComposer(session.id).draft;if(!existing.text&&!existing.attachments.length&&!existing.mentions.length&&!existing.skills.length&&!existing.imageUrls.length)updateMainComposer(session.id,{draft});}
+        setEditingMessage(null);
+      }} onSubmit={async draft=>{
+        updateMainComposer(session.id,{sending:true,error:null});
+        try {
+          if(!editingMessage.rewound){
+            await post(`/api/sessions/${session.id}/undo`,{turnId:editingMessage.turnId});
+            setEditingMessage(prev=>prev?{...prev,rewound:true}:prev);void reload();
+          }
+          const result=await post<Started>(`/api/sessions/${session.id}/turns`,{text:draft.text,attachments:draft.attachments.map(a=>a.path),mentions:draft.mentions.map(m=>m.path),skills:draft.skills.map(s=>s.name),imageUrls:draft.imageUrls});
+          started(result,draft.text,'prompt');setEditingMessage(null);
+        }finally{updateMainComposer(session.id,{sending:false});}
+      }}/>:null}
       {rewinding !== null ? (
         <ConfirmDialog
           title={t('rewind.title')}

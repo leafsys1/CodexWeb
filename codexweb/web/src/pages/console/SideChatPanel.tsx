@@ -1,3 +1,7 @@
+import { useAutoGrowTextarea } from '../../components/useAutoGrowTextarea';
+import { PanelResizer } from '../../components/PanelResizer';
+import { usePanelWidth } from '../../components/panelSizing';
+import type { CSSProperties } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { EffectiveSettings, ModelInfo, SessionInfo, SessionSettings } from '../../../../shared/api.js';
 import { ApiFailure, del, get, patch, post } from '../../api';
@@ -63,6 +67,7 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
   request: SideChatRequest;
   disabledReason: string | null;
 }) {
+  const panel = usePanelWidth('sideChat');
   const { t, lang } = useI18n();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [history, setHistory] = useState<SessionInfo[]>([]);
@@ -230,13 +235,14 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
     }
   }
 
-  return <aside id="side-chat-panel" className="side-chat-panel" aria-labelledby="side-chat-heading"
+  return <aside id="side-chat-panel" className="side-chat-panel" style={{ '--side-chat-width': panel.width + 'px' } as CSSProperties} aria-labelledby="side-chat-heading"
     onKeyDown={event => {
       if (event.key === 'Escape' && !event.nativeEvent.isComposing && !event.currentTarget.querySelector('.popover-panel') && !(event.target as Element).closest('dialog, select')) {
         event.preventDefault();
         close();
       }
     }}>
+    <PanelResizer edge="left" controls="side-chat-panel" label={t('layout.resizeSideChat')} {...panel} onChange={panel.setWidth} onReset={panel.reset} />
     <header className="panel-head">
       <Icon name="message" size={17} />
       <h2 id="side-chat-heading">{t('sideChat.title')}</h2>
@@ -315,6 +321,7 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
   const [savingSettings, setSavingSettings] = useState(() => pendingSettings.has(session.id));
   const settingsRevision = useRef(0);
   const input = useRef<HTMLTextAreaElement>(null);
+  useAutoGrowTextarea(input, draft.text);
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const base = `/api/sessions/${session.id}`;
@@ -417,15 +424,14 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
     void attachSideFiles(session, files);
   }
 
-  async function submit(mode: 'send' | 'steer' = 'send') {
+  async function submit(mode: 'send' | 'steer' | 'queue' = 'send') {
     const current = sideComposer(session.id);
     if (sendDisabled || current.sending || current.upload || stopPending.current) return;
-    if (mode === 'steer' && (!canSteer || draft.attachments.length)) return;
     updateSideComposer(session.id, { sending: true, error: null });
     setError(null);
     try {
       const text = withQuote(draft.text.trim(), draft.quote);
-      if (mode === 'steer') await steerText(text);
+      if (running && canSteer && mode !== 'queue' && !draft.attachments.length) await steerText(text);
       else await sendText(text, draft.attachments);
       if (sideComposer(session.id).draft === draft) updateSideComposer(session.id, { draft: emptyDraft });
     } catch (error) { updateSideComposer(session.id, { error }); }
@@ -433,16 +439,17 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
   }
 
   async function stop() {
-    if (sideComposer(session.id).sending || stopPending.current || disabledReason) return;
+    if (sideComposer(session.id).sending || stopPending.current || disabledReason) return false;
     stopPending.current = true;
     setStopping(true);
     setError(null);
-    try { await post(`${base}/interrupt`); }
-    catch (ex) { setError(ex); }
+    try { await post(base + '/interrupt'); return true; }
+    catch (ex) { setError(ex); return false; }
     finally { stopPending.current = false; setStopping(false); }
   }
 
-  const sendLabel = t(running ? 'composer.queue' : 'sideChat.send');
+  const sendsSteer = running && canSteer && !draft.attachments.length;
+  const sendLabel = t(running && !sendsSteer ? 'composer.queue' : 'composer.send');
 
   return <AsyncQuestionsProvider sessionId={session.id} onAnswer={ctx.answerAsync}>
     <div className="side-chat-history transcript" ref={scroller}
@@ -484,7 +491,7 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
           chooseFiles(Array.from(event.dataTransfer.files));
         }}>
         {draft.attachments.length > 0 ? <div className="chips">
-          {draft.attachments.map(file => <AttachmentChip key={file.path} file={file} disabled={busy} onRemove={() => {
+          {draft.attachments.map(file => <AttachmentChip key={file.path} file={file} sessionId={session.id} disabled={busy} onRemove={() => {
             const latest = sideComposer(session.id).draft;
             updateSideComposer(session.id, { draft: { ...latest, attachments: latest.attachments.filter(f => f.path !== file.path) } });
           }} />)}
@@ -496,10 +503,10 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
         </div> : null}
         <textarea ref={input} value={draft.text} readOnly={busy} onChange={event => updateSideComposer(session.id, { draft: { ...sideComposer(session.id).draft, text: event.target.value } })}
           onPaste={event => { if (canAttach) pasteAttachments(event, chooseFiles); }}
-          rows={2} placeholder={t(canSteer ? 'composer.steerPlaceholder' : 'sideChat.placeholder')} aria-label={t('sideChat.placeholder')}
+          rows={2} enterKeyHint="send" placeholder={t(canSteer ? 'composer.steerPlaceholder' : 'sideChat.placeholder')} aria-label={t('sideChat.placeholder')}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.altKey) {
+            if (event.key === 'Enter' && !event.altKey && (!event.shiftKey || event.ctrlKey || event.metaKey)) {
               event.preventDefault();
               if (!event.repeat) void submit(running && event.shiftKey ? 'steer' : 'send');
             }
@@ -510,13 +517,13 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
           <fieldset className="side-chat-picker" disabled={busy || savingSettings || !!disabledReason}>
             <ModelPicker models={models} settings={session.settings} effective={effective} running={running} onChange={changeSettings} />
           </fieldset>
-          {canSteer && running ? <button type="button" className="btn ghost small" disabled={sendDisabled || steeringFiles} onClick={() => void submit('steer')}
-            aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter" title={t('composer.steerHint')}>
-            <Icon name="steer" size={14} />{t('composer.steer')}
+          {canSteer && running ? <button type="button" className="btn ghost small" disabled={sendDisabled} onClick={() => void submit('queue')}
+            title={t('composer.queueHint')}>
+            <Icon name="layers" size={14} />{t('composer.queue')}
           </button> : null}
           {running ? <button className="btn ghost small" type="button" disabled={busy || !!disabledReason} onClick={() => void stop()} aria-label={t('sideChat.stop')} title={t('sideChat.stop')}><Icon name="stop" size={15} /></button> : null}
-          <button type="submit" className={`send-btn${running ? ' queue' : ''}`} disabled={sendDisabled} aria-label={sendLabel} title={`${sendLabel} · ${t('composer.hint')}`}>
-            <Icon name={running ? 'layers' : 'arrowUp'} size={17} />
+          <button type="submit" className={`send-btn${running && !sendsSteer ? ' queue' : ''}`} disabled={sendDisabled} aria-label={sendLabel} title={`${sendLabel} · ${t('composer.hint')}`}>
+            <Icon name={running && !sendsSteer ? 'layers' : 'arrowUp'} size={17} />
           </button>
         </div>
       </div>
