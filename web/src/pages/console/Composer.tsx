@@ -380,9 +380,10 @@ export function Composer({
           </div>
           <div className="composer-bar">
             <button type="button" className={`btn ghost small${projectRoot ? ' project-skill-trigger' : ''}`} disabled={Boolean(disabledReason)}
+              aria-label={t(projectRoot ? 'projects.skills' : 'composer.useSkill')}
               onClick={() => setDialog('skills')}>
               <Icon name="sparkle" size={16} />
-              {t(projectRoot ? 'projects.skills' : 'composer.useSkill')}
+              <span className="phone-compact-label">{t(projectRoot ? 'projects.skills' : 'composer.useSkill')}</span>
             </button>
             <AttachButton available={canAttach} disabled={busy || !!disabledReason} onFiles={upload} />
             <Menu
@@ -399,19 +400,20 @@ export function Composer({
             <button
               type="button"
               className={`chip-btn plan-toggle ${planMode ? 'on' : ''}`}
+              aria-label={t('composer.plan')}
               aria-pressed={planMode}
               title={t('composer.planHint')}
               onClick={() => changeSettings({ mode: planMode ? 'default' : 'plan' })}
             >
               <Icon name="listCheck" size={14} />
-              {t('composer.plan')}
+              <span className="phone-compact-label">{t('composer.plan')}</span>
             </button>
             <span className="spacer" />
             {running ? (
               <>
-                <button type="button" className="btn ghost small" onClick={() => void submit('queue')} disabled={busy || !!uploading || (!trimmed && !hasExtras) || isCommand || !!disabledReason} title={t('composer.queueHint')}>
+                <button type="button" className="btn ghost small" onClick={() => void submit('queue')} disabled={busy || !!uploading || (!trimmed && !hasExtras) || isCommand || !!disabledReason} aria-label={t('composer.queue')} title={t('composer.queueHint')}>
                   <Icon name="layers" size={14} />
-                  {t('composer.queue')}
+                  <span className="phone-compact-label">{t('composer.queue')}</span>
                 </button>
               </>
             ) : null}

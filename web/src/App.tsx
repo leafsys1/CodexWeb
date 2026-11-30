@@ -11,11 +11,13 @@ import { ConsolePage } from './pages/console/ConsolePage';
 import { DshPage } from './pages/DshPage';
 import { AgyPage } from './pages/AgyPage';
 import { navigate, usePath } from './router';
+import { usePhoneViewport } from './usePhoneViewport';
 
 // The admin area is only needed after unlocking it: keep it out of the console bundle.
 const AdminPage = lazy(() => import('./pages/admin/AdminPage').then((m) => ({ default: m.AdminPage })));
 
 export function App() {
+  usePhoneViewport();
   const { t } = useI18n();
   const path = usePath();
   const [auth, setAuth] = useState<AuthState | null>(null);

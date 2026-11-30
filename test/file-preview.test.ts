@@ -6,6 +6,8 @@ describe('document preview', () => {
     expect(previewKind('metrics.tsv')).toBe('csv');
     expect(previewKind('report.pdf')).toBe('pdf');
     expect(previewKind('book.xlsx')).toBe('office');
+    expect(previewKind('deck.pptx')).toBe('presentation');
+    expect(previewKind('legacy.ppt')).toBe('presentation');
     expect(previewKind('Dockerfile')).toBe('text');
     expect(previewKind('archive.zip')).toBe('unknown');
     expect(filePreviewSource('https://other.example/x', 'https://console.example')).toBeNull();

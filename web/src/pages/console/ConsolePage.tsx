@@ -577,7 +577,7 @@ export function ConsolePage() {
         {!menuProject.parentId?<button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setDialog({kind:'add-project',project:menuProject});}}><Icon name="folderPlus" size={15}/>{t('projects.addSubproject')}</button>:null}
         <button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setDialog({kind:'project-settings',project:menuProject});}}><Icon name="sliders" size={15}/>{t('projects.manage')}</button>
       </ContextMenu>:null}
-      {sessionMenu && menuSession ? <ContextMenu key={menuSession.id} x={sessionMenu.x} y={sessionMenu.y} label={t('sessions.actionsNamed',{title: menuSession.title || t('sessions.untitled')})} onClose={()=>setSessionMenu(null)}>
+      {sessionMenu && menuSession ? <ContextMenu key={`session-menu:${menuSession.id}`} x={sessionMenu.x} y={sessionMenu.y} label={t('sessions.actionsNamed',{title: menuSession.title || t('sessions.untitled')})} onClose={()=>setSessionMenu(null)}>
         <button type="button" role="menuitem" onClick={()=>{setSessionMenu(null);open(menuSession.id);}}><Icon name="message" size={15}/>{t('common.open')}</button>
         {editable(menuSession) ? <>
           <button type="button" role="menuitem" onClick={()=>{setSessionMenu(null);setDialog({kind:'rename-session',session:menuSession});}}><Icon name="edit" size={15}/>{t('session.rename')}</button>
@@ -585,7 +585,7 @@ export function ConsolePage() {
           <button type="button" role="menuitem" className="danger" disabled={menuSession.running} onClick={()=>{setSessionMenu(null);setDialog({kind:'delete-session',session:menuSession});}}><Icon name="trash" size={15}/>{t('session.delete')}</button>
         </> : null}
       </ContextMenu> : null}
-      {dialog?.kind === 'rename-session' ? <RenameDialog key={dialog.session.id} session={dialog.session} onClose={()=>setDialog(null)} onDone={s=>{++requestVersion.current;onSessionUpdated(s);setDialog(null);if(query.trim())void load();}}/> : null}
+      {dialog?.kind === 'rename-session' ? <RenameDialog key={`session-rename:${dialog.session.id}`} session={dialog.session} onClose={()=>setDialog(null)} onDone={s=>{++requestVersion.current;onSessionUpdated(s);setDialog(null);if(query.trim())void load();}}/> : null}
       {dialog?.kind === 'delete-session' ? <DeleteSessionDialog session={dialog.session}
         onClose={() => setDialog(null)} onDeleted={() => {
           const removed = dialog.session;

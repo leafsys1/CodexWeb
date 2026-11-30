@@ -17,6 +17,7 @@ import { HtmlPreviewDialog } from './HtmlPreviewDialog';
 
 const PdfPreview = lazy(() => import('./PdfPreview'));
 const OfficePreview = lazy(() => import('./OfficePreview'));
+const PresentationPreview = lazy(() => import('./PresentationPreview'));
 type Props = {
   source: FilePreviewSource;
   onClose: () => void;
@@ -195,7 +196,7 @@ function DocumentPreview({ source, onClose, onEdit, onReference, onAttach }: Pro
   const { t } = useI18n();
   const kind = previewKind(source.name, source.mime);
   const textKind = ['markdown', 'csv', 'json', 'text'].includes(kind);
-  const binary = kind === 'pdf' || kind === 'office';
+  const binary = kind === 'pdf' || kind === 'office' || kind === 'presentation';
   const [text, setText] = useState<string | null>(null);
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -220,7 +221,7 @@ function DocumentPreview({ source, onClose, onEdit, onReference, onAttach }: Pro
           if (active) setError(e);
         });
     else
-      boundedFileBytes(source, kind === 'pdf' ? 40 * 1024 * 1024 : 20 * 1024 * 1024, controller.signal)
+      boundedFileBytes(source, (kind === 'office' ? 20 : 40) * 1024 * 1024, controller.signal)
         .then((d) => {
           if (active) setBytes(d);
         })
@@ -295,6 +296,10 @@ function DocumentPreview({ source, onClose, onEdit, onReference, onAttach }: Pro
           ) : kind === 'pdf' && bytes ? (
             <Suspense fallback={<Spinner />}>
               <PdfPreview key={revision} bytes={bytes} fragment={source.fragment} />
+            </Suspense>
+          ) : kind === 'presentation' && bytes ? (
+            <Suspense fallback={<Spinner />}>
+              <PresentationPreview key={revision} bytes={bytes} name={source.name} />
             </Suspense>
           ) : kind === 'office' && bytes ? (
             <Suspense fallback={<Spinner />}>

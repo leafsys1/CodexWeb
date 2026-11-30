@@ -7,6 +7,7 @@ import { useI18n } from '../i18n';
 import { Icon } from '../icons';
 import { navigate, usePath } from '../router';
 import { LangSwitch } from './ui';
+import { Popover } from './Popover';
 
 function CodexPill() {
   const { t } = useI18n();
@@ -16,9 +17,9 @@ function CodexPill() {
   const label = status.state !== 'ready' ? t(`codex.state.${status.state}`) : status.signedIn ? t('codex.state.ready') : t('overview.accountNone');
   const primary = status.rateLimits?.primary;
   return (
-    <span className="status-pill" title={status.version ? `codex ${status.version}` : undefined}>
+    <span className="status-pill codex-status-pill" title={status.version ? `codex ${status.version}` : undefined}>
       <span className={`dot ${tone}`} aria-hidden="true" />
-      {label}
+      <span className="codex-status-label">{label}</span>
       {primary ? (
         <span className={`mini-meter hide-mobile ${limitSeverity(primary.usedPercent)}`} title={t('codex.limits')}>
           <span className="m-track">
@@ -33,6 +34,12 @@ function CodexPill() {
 
 const NEXT_THEME: Record<Theme, Theme> = { system: 'light', light: 'dark', dark: 'system' };
 const THEME_ICON = { system: 'monitor', light: 'sun', dark: 'moon' } as const;
+const destinations = [
+  { href: '/', label: 'nav.console', icon: 'message' },
+  { href: '/admin', label: 'nav.admin', icon: 'sliders' },
+  { href: '/dsh', label: 'nav.dsh', icon: 'terminal' },
+  { href: '/agy', label: 'nav.agy', icon: 'bolt' },
+] as const;
 
 function ThemeSwitch() {
   const { t } = useI18n();
@@ -65,33 +72,35 @@ export function Topbar({ auth, onSignOut }: { auth: AuthState; onSignOut?: () =>
     if (container && current) container.scrollLeft = Math.max(0, current.offsetLeft - container.offsetLeft + current.offsetWidth - container.clientWidth);
   }, [path]);
   const loggedIn = auth.loggedIn && Boolean(onSignOut);
-  const go = (to: string) => (e: React.MouseEvent) => {
+  const current = destinations.find(item => item.href === path || item.href === '/admin' && path.startsWith('/admin')) ?? destinations[0];
+  const go = (to: string, close?: () => void) => (e: React.MouseEvent) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
+    close?.();
     navigate(to);
   };
   return (
-    <header className="topbar">
-      <a className="brand" href="/" onClick={loggedIn ? go('/') : undefined}>
+    <header className={`topbar${loggedIn ? ' signed-in' : ''}`}>
+      <a className="brand" href="/" aria-label={t('app.name')} onClick={loggedIn ? go('/') : undefined}>
         <img className="brand-logo brand-logo-light" src="/codex-logo.webp" width={24} height={24} alt="" aria-hidden="true" />
         <img className="brand-logo brand-logo-dark" src="/codex-logo-dark.webp" width={24} height={24} alt="" aria-hidden="true" />
         <span className="name">{t('app.name')}</span>
       </a>
-      {loggedIn ? (
+      {loggedIn ? <>
         <nav ref={nav} className="topnav" aria-label={t('nav.menu')}>
-          <a href="/" onClick={go('/')} aria-current={!path.startsWith('/admin') && path !== '/dsh' && path !== '/agy' ? 'page' : undefined}>
-            {t('nav.console')}
-          </a>
-          <a href="/admin" onClick={go('/admin')} aria-current={path.startsWith('/admin') ? 'page' : undefined}>
-            {t('nav.admin')}
-          </a>
-          <a href="/dsh" onClick={go('/dsh')} aria-current={path === '/dsh' ? 'page' : undefined}>
-            {t('nav.dsh')}
-          </a>
-          <a href="/agy" onClick={go('/agy')} aria-current={path === '/agy' ? 'page' : undefined}>
-            {t('nav.agy')}
-          </a>
+          {destinations.map(item => <a key={item.href} href={item.href} onClick={go(item.href)}
+            aria-current={item === current ? 'page' : undefined}>{t(item.label)}</a>)}
         </nav>
-      ) : null}
+        <Popover className="phone-navigation" label={t('nav.menu')}
+          trigger={<><span>{t(current.label)}</span><Icon name="chevronDown" size={14} /></>}>
+          {close => <nav className="phone-navigation-links" aria-label={t('nav.menu')}>
+            {destinations.map(item => <a key={item.href} href={item.href} onClick={go(item.href, close)}
+              aria-current={item === current ? 'page' : undefined}>
+              <Icon name={item.icon} size={16} />{t(item.label)}
+            </a>)}
+          </nav>}
+        </Popover>
+      </> : null}
       <span className="spacer" />
       {loggedIn ? <CodexPill /> : null}
       <ReadingSettings />

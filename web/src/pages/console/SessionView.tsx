@@ -80,6 +80,7 @@ export function SessionView({
     navigate(`/s/${session.id}${query ? '?' + query : ''}`, true);
   }, [session.id, session.sideChatParentId, sideChatTarget]);
   const [filesOpen, setFilesOpen] = useState(() => {
+    if (window.matchMedia('(max-width: 600px)').matches) return false;
     try {
       const saved = localStorage.getItem('codexweb.panel.files.open');
       if (saved === 'true' || saved === 'false') return saved === 'true';
@@ -88,6 +89,7 @@ export function SessionView({
   });
   const setFilesVisible = useCallback((open: boolean) => {
     setFilesOpen(open);
+    if (window.matchMedia('(max-width: 600px)').matches) return;
     try { localStorage.setItem('codexweb.panel.files.open', String(open)); } catch { /* The current view still works. */ }
   }, []);
   const [endedTurnKeys, setEndedTurnKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -475,7 +477,7 @@ export function SessionView({
               <span>{goal.objective}</span>
             </button>
           ) : null}
-          <button type="button" className="btn ghost small" onClick={() => setDialog('settings')} title={t('session.settings')} aria-label={t('session.settings')}>
+          <button type="button" className="btn ghost small session-settings-shortcut" onClick={() => setDialog('settings')} title={t('session.settings')} aria-label={t('session.settings')}>
             <Icon name="sliders" size={16} />
           </button>
           <Menu label={t('session.actions')} items={menu} />
@@ -491,9 +493,11 @@ export function SessionView({
           ) : null}
           <button
             type="button"
+            id="session-files-toggle"
             className="btn small"
             onClick={() => { setFilesVisible(Boolean(sideRequest) || !filesOpen); closeSideChat(); }}
             aria-pressed={filesOpen && !sideRequest}
+            aria-controls="workspace-files-panel"
             disabled={session.workspacePath === null}
             aria-label={t('session.files')} title={session.workspacePath === null ? t('files.unavailable') : t('session.files')}
           >
@@ -616,7 +620,10 @@ export function SessionView({
       {sideRequest ? (
         <SideChatPanel parent={{ ...session, running }} models={models} workspaceRoot={workspaceRoot} request={sideRequest} onClose={closeSideChat} disabledReason={disabledReason} />
       ) : filesOpen && session.workspacePath !== null ? (
-        <FilesPanel startPath={session.workspacePath} sessionId={session.id} workspaceRoot={workspaceRoot} onAttach={attach} onReference={entry => setMentions(prev => prev.some(x => x.path === entry.path) ? prev : [...prev, {path:entry.path,name:entry.name}])} onClose={() => setFilesVisible(false)} />
+        <FilesPanel startPath={session.workspacePath} sessionId={session.id} workspaceRoot={workspaceRoot} onAttach={attach} onReference={entry => setMentions(prev => prev.some(x => x.path === entry.path) ? prev : [...prev, {path:entry.path,name:entry.name}])} onClose={() => {
+          setFilesVisible(false);
+          requestAnimationFrame(() => document.getElementById('session-files-toggle')?.focus({ preventScroll: true }));
+        }} />
       ) : null}
       {dialog === 'rename' ? (
         <RenameDialog

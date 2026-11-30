@@ -183,7 +183,7 @@ export function SignInPage({ onSignedIn, trustedBrowserSupported }: { onSignedIn
   };
 
   return (
-    <form className="auth-card card" onSubmit={submit}>
+    <form className="auth-card card signin-card" onSubmit={submit}>
       <h1>{t('signin.title')}</h1>
       <div className="field">
         <label htmlFor="signin-key">{t('signin.key')}</label>
@@ -198,7 +198,7 @@ export function SignInPage({ onSignedIn, trustedBrowserSupported }: { onSignedIn
           autoCorrect="off"
           spellCheck={false}
           required
-          autoFocus
+          autoFocus={window.matchMedia('(min-width: 601px) and (pointer: fine)').matches}
         />
       </div>
       {trustedBrowserSupported ? (
