@@ -64,7 +64,7 @@ function Unavailable({ data }: { data: Any | null }) {
 
 // ---- account ----
 
-function AccountCard({ onAdminLost }: { onAdminLost: () => void }) {
+export function AccountCard({ onAdminLost }: { onAdminLost: () => void }) {
   const { t, lang } = useI18n();
   const status = useCodexStatus();
   const acct = useAdminData<Any>('/api/admin/codex/account', onAdminLost, 30_000);
@@ -688,40 +688,22 @@ function DiagnosticsCard({ onAdminLost }: { onAdminLost: () => void }) {
   );
 }
 
-export function CodexTab({ onAdminLost }: { onAdminLost: () => void }) {
+export function CodexTab({ onAdminLost, anchor }: { onAdminLost: () => void; anchor?: string }) {
   const { t } = useI18n();
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    const revealHash = () => {
-      clearTimeout(timer);
-      let id: string;
-      try {
-        id = decodeURIComponent(location.hash.slice(1));
-      } catch {
-        return;
-      }
-      const target = id ? document.getElementById(id) : null;
-      if (!target) return;
-      // Keep cards mounted inside native details so forms and action state survive folding.
-      const tools = target.closest<HTMLDetailsElement>('details.codex-more-tools');
-      if (tools) tools.open = true;
-      timer = setTimeout(() => target.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }), 150);
-    };
-    revealHash();
-    window.addEventListener('hashchange', revealHash);
-    window.addEventListener('popstate', revealHash);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('hashchange', revealHash);
-      window.removeEventListener('popstate', revealHash);
-    };
-  }, []);
+    if (!anchor) return;
+    let id: string;
+    try { id = decodeURIComponent(anchor); } catch { return; }
+    const target = document.getElementById(id);
+    if (!target) return;
+    const tools = target.closest<HTMLDetailsElement>('details.codex-more-tools');
+    if (tools) tools.open = true;
+    const timer = requestAnimationFrame(() => target.scrollIntoView({ block: 'start' }));
+    return () => cancelAnimationFrame(timer);
+  }, [anchor]);
   return (
     <div className="codex-admin">
-      <div className="grid-2 codex-primary">
-        <AccountCard onAdminLost={onAdminLost} />
-        <DefaultsCard onAdminLost={onAdminLost} />
-      </div>
+      <DefaultsCard onAdminLost={onAdminLost} />
       <div className="codex-catalogs codex-workbench">
         <SkillsCard onAdminLost={onAdminLost} />
         <HooksCard onAdminLost={onAdminLost} />

@@ -72,22 +72,72 @@ function newState(sessionId, cwd, title = '') {
   return {
     sessionId, cwd, title: title || '新对话', messages: [],
     configOptions: [], permissions: [], busy: false, loaded: false, loading: false, configuring: false,
-    error: null, stopReason: null, streams: new Set(), timer: null, lastMessage: null
+    error: null, stopReason: null, activeCommand: null, streams: new Set(), timer: null, lastMessage: null,
+    commands: [], usage: null, queue: [], queuePaused: false, cancelling: false, revision: 0, web: {},
+    images: new Map(), imageBytes: 0
   };
 }
-function message(state, role, text, id) {
-  if (!text) return;
+
+const IMAGE_TYPES = new Map([
+  ['image/png', bytes => bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))],
+  ['image/jpeg', bytes => bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))],
+  ['image/webp', bytes => bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP'],
+  ['image/gif', bytes => /^GIF8[79]a$/.test(bytes.toString('ascii', 0, 6))],
+]);
+
+function verifiedImageBytes(image) {
+  const signature = IMAGE_TYPES.get(image?.mimeType);
+  if (!signature || typeof image.data !== 'string' || image.data.length > 8 * 1024 * 1024 ||
+      image.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)) return null;
+  const bytes = Buffer.from(image.data, 'base64');
+  return signature(bytes) ? bytes : null;
+}
+
+function promptPayload(content, images, supportsImages) {
+  if (typeof content !== 'string' || content.length > 200_000 || !Array.isArray(images) || images.length > 4)
+    throw new HttpError(400, 'Invalid prompt');
+  if (images.length && !supportsImages) throw new HttpError(400, 'This agent does not accept image prompts');
+  const attachments = [];
+  let imageBytes = 0;
+  for (const image of images) {
+    const bytes = verifiedImageBytes(image);
+    if (!bytes) throw new HttpError(400, 'Invalid image attachment');
+    imageBytes += bytes.length;
+    if (imageBytes > 6 * 1024 * 1024) throw new HttpError(413, 'Image attachments exceed 6 MiB');
+    attachments.push({ type: 'image', mimeType: image.mimeType, data: image.data });
+  }
+  if (!content.trim() && !attachments.length) throw new HttpError(400, 'Invalid prompt');
+  return { content, attachments };
+}
+function message(state, role, text, id, attachment) {
+  if (!text && !attachment) return;
   const last = state.messages.at(-1);
+  let item = last;
   // Agent chunks with no message id still belong to the current same-role message.
   if (last?.role === role && state.lastMessage === last
       && (id ? last.id === id : !last.originalId)) {
     last.text = (last.text + text).slice(0, 1_000_000);
   } else {
-    const item = { role, text, id: id || randomUUID(), originalId: !!id };
+    item = { role, text, id: id || randomUUID(), originalId: !!id };
     state.messages.push(item);
     if (state.messages.length > 1500) state.messages.shift();
     state.lastMessage = item;
   }
+  if (attachment) item.images = [...(item.images || []), attachment];
+}
+
+function rememberImage(state, image) {
+  const bytes = verifiedImageBytes(image);
+  if (!bytes || state.imageBytes + bytes.length > 32 * 1024 * 1024 || state.images.size >= 100) return null;
+  const id = randomUUID();
+  state.images.set(id, { bytes, mimeType: image.mimeType });
+  state.imageBytes += bytes.length;
+  return { id, mimeType: image.mimeType };
+}
+
+function messageChunk(state, role, update) {
+  const attachment = update.content?.type === 'image' ? rememberImage(state, update.content) : null;
+  message(state, role, attachment ? '' : messageText(update.content), update.messageId, attachment);
 }
 
 export class SessionManager {
@@ -95,21 +145,28 @@ export class SessionManager {
   history = new Map();
   #permissions = new Map();
   #operations = 0;
-  constructor({ acp, root }) {
+  #creating = 0;
+  #initialUpdates = new Map();
+  constructor({ acp, root, metadata }) {
     this.acp = acp;
     this.root = root;
+    this.metadata = metadata;
     acp.on('notification', ({ method, params }) => {
       if (method === 'session/update') this.#update(params);
     });
     acp.on('request', message => this.#request(message));
     acp.on('disconnect', () => {
       this.#permissions.clear();
+      this.#initialUpdates.clear();
       for (const state of this.states.values()) {
         if (state.busy) state.error = 'Antigravity connection closed. Reopen the conversation to continue.';
         state.loaded = false;
         state.loading = false;
         state.configuring = false;
         state.busy = false;
+        state.cancelling = false;
+        state.activeCommand = null;
+        state.queuePaused = state.queue.length > 0;
         state.permissions = [];
         this.changed(state);
       }
@@ -140,10 +197,14 @@ export class SessionManager {
       sessionId: state.sessionId, cwd: state.cwd, title: state.title,
       messages: state.messages, configOptions: state.configOptions,
       permissions: state.permissions, busy: state.busy, loading: state.loading,
-      loaded: state.loaded, configuring: state.configuring, error: state.error, stopReason: state.stopReason
+      loaded: state.loaded, configuring: state.configuring, error: state.error, stopReason: state.stopReason, activeCommand: state.activeCommand,
+      commands: state.commands, usage: state.usage, web: state.web, revision: state.revision,
+      cancelling: state.cancelling, queuePaused: state.queuePaused,
+      queue: state.queue.map(({ id, content, attachments }) => ({ id, text: content, imageCount: attachments.length }))
     };
   }
   changed(state) {
+    state.revision++;
     if (state.timer || !state.streams.size) return;
     state.timer = setTimeout(() => {
       state.timer = null;
@@ -173,6 +234,7 @@ export class SessionManager {
   list() { return this.operation(() => this.#list()); }
   async #list() {
     await this.acp.start();
+    const metadata = await this.metadata.all();
     const history = new Map();
     let cursor;
     const seenCursors = new Set();
@@ -193,7 +255,8 @@ export class SessionManager {
         const state = this.states.get(item.sessionId);
         history.set(item.sessionId, {
           sessionId: item.sessionId, cwd, title: shortText(item.title || state?.title || '对话', 4000),
-          updatedAt: item.updatedAt || null
+          updatedAt: item.updatedAt || state?.updatedAt || null, web: metadata.get(item.sessionId) || {},
+          running: state?.busy === true, needsApproval: Boolean(state?.permissions.length)
         });
       }
       const next = result?.nextCursor;
@@ -203,7 +266,8 @@ export class SessionManager {
     } while (cursor);
     for (const state of this.states.values()) {
       if (state.loaded && !history.has(state.sessionId)) history.set(state.sessionId, {
-        sessionId: state.sessionId, cwd: state.cwd, title: state.title, updatedAt: null
+      sessionId: state.sessionId, cwd: state.cwd, title: state.title, updatedAt: state.updatedAt || null,
+      web: metadata.get(state.sessionId) || {}, running: state.busy, needsApproval: Boolean(state.permissions.length)
       });
     }
     this.history = history;
@@ -213,24 +277,35 @@ export class SessionManager {
   async #status() {
     try {
       await this.#list();
-      return { authenticated: true, version: this.acp.initialized?.agentInfo?.version || null };
+      return { authenticated: true, version: this.acp.initialized?.agentInfo?.version || null,
+        images: this.supportsImages() };
     } catch (err) {
       if (err instanceof RpcError && err.code === -32000)
         return { authenticated: false, version: this.acp.initialized?.agentInfo?.version || null };
       throw err;
     }
   }
+  supportsImages() {
+    return this.acp.initialized?.agentCapabilities?.promptCapabilities?.image === true;
+  }
   create(requested) { return this.operation(() => this.#create(requested)); }
   async #create(requested) {
     const cwd = await workspacePath(this.root, requested);
     await this.acp.start();
-    const result = await this.acp.request('session/new', { cwd, mcpServers: [] });
-    if (typeof result?.sessionId !== 'string') throw new Error('Invalid ACP session response');
-    const state = newState(result.sessionId, cwd);
-    state.configOptions = configOptions(result);
-    state.loaded = true;
-    this.states.set(state.sessionId, state);
-    return this.snapshot(state);
+    this.#creating++;
+    try {
+      const result = await this.acp.request('session/new', { cwd, mcpServers: [] });
+      if (typeof result?.sessionId !== 'string') throw new Error('Invalid ACP session response');
+      const state = newState(result.sessionId, cwd);
+      state.configOptions = configOptions(result);
+      state.loaded = true;
+      this.states.set(state.sessionId, state);
+      for (const update of this.#initialUpdates.get(state.sessionId) || []) this.#update(update);
+      this.#initialUpdates.delete(state.sessionId);
+      return this.snapshot(state);
+    } finally {
+      if (--this.#creating === 0) this.#initialUpdates.clear();
+    }
   }
   open(id) { return this.operation(() => this.#open(id)); }
   async #open(id) {
@@ -249,7 +324,12 @@ export class SessionManager {
       state.messages = [];
       state.lastMessage = null;
       state.permissions = [];
+      state.commands = [];
+      state.usage = null;
+      state.images.clear();
+      state.imageBytes = 0;
     }
+    state.web = item.web;
     state.loading = true;
     state.error = null;
     try {
@@ -297,34 +377,100 @@ export class SessionManager {
     }
     return this.snapshot(state);
   }
-  prompt(state, content) {
-    if (!state.loaded || state.loading || state.busy || state.configuring) throw new HttpError(409, 'Conversation already running or unavailable');
-    if (typeof content !== 'string' || !content.trim() || content.length > 200_000)
-      throw new HttpError(400, 'Invalid prompt');
+  async setMetadata(state, input) {
+    const patch = {};
+    if (Object.hasOwn(input, 'title')) {
+      if (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 200)
+        throw new HttpError(400, 'Invalid session title');
+      patch.title = input.title.trim();
+    }
+    for (const flag of ['pinned', 'archived']) {
+      if (!Object.hasOwn(input, flag)) continue;
+      if (typeof input[flag] !== 'boolean') throw new HttpError(400, 'Invalid session option');
+      patch[flag] = input[flag];
+    }
+    if (!Object.keys(patch).length) throw new HttpError(400, 'No session options supplied');
+    state.web = await this.metadata.update(state.sessionId, patch);
+    this.changed(state);
+    return this.snapshot(state);
+  }
+  prompt(state, content, images = [], enqueue = false) {
+    if (!state.loaded || state.loading || state.configuring) throw new HttpError(409, 'Conversation unavailable');
+    const payload = promptPayload(content, images, this.supportsImages());
+    if (state.busy || state.queue.length) {
+      if (enqueue !== true) throw new HttpError(409, 'Conversation already running or next turns queued');
+      if (state.queue.length >= 10 || (payload.attachments.length && state.queue.some(item => item.attachments.length)))
+        throw new HttpError(409, 'Message queue is full');
+      state.queue.push({ id: randomUUID(), ...payload });
+      this.changed(state);
+    } else {
+      this.#startPrompt(state, payload);
+    }
+    return this.snapshot(state);
+  }
+  #startPrompt(state, { content, attachments }) {
     state.lastMessage = null;
-    message(state, 'user', content, randomUUID());
+    const messageId = randomUUID();
+    message(state, 'user', content, messageId);
+    for (const image of attachments) {
+      const attachment = rememberImage(state, image);
+      message(state, 'user', attachment ? '' : '[Image]', messageId, attachment);
+    }
     state.lastMessage = null;
-    if (state.title === '新对话') state.title = content.trim().slice(0, 80);
+    if (state.title === '新对话' && content.trim()) state.title = content.trim().slice(0, 80);
+    state.updatedAt = new Date().toISOString();
     state.busy = true;
+    state.cancelling = false;
+    state.activeCommand = /^\/([\w:/.-]+)(?=\s|$)/.exec(content)?.[1] || null;
     state.stopReason = null;
     state.error = null;
     this.changed(state);
+    const prompt = content.trim() ? [{ type: 'text', text: content }, ...attachments] : attachments;
     this.acp.request('session/prompt', {
-      sessionId: state.sessionId, prompt: [{ type: 'text', text: content }]
+      sessionId: state.sessionId, prompt
     }, 0).then(result => { state.stopReason = result?.stopReason || 'complete'; }).catch(err => {
       state.error = publicRpcError(err);
     }).finally(() => {
       this.#cancelPermissions(state);
       state.busy = false;
+      state.activeCommand = null;
+      if (state.error || state.cancelling || state.stopReason !== 'end_turn') state.queuePaused = state.queue.length > 0;
+      state.cancelling = false;
       state.lastMessage = null;
       this.changed(state);
+      this.#advanceQueue(state);
     });
+  }
+  #advanceQueue(state) {
+    if (state.loaded && !state.busy && !state.configuring && !state.queuePaused && state.queue.length)
+      this.#startPrompt(state, state.queue.shift());
+  }
+  updateQueue(state, { action, id, text }) {
+    if (action === 'resume') {
+      if (!state.loaded || state.busy || state.configuring) throw new HttpError(409, 'Message queue cannot resume yet');
+      state.queuePaused = false;
+      this.#advanceQueue(state);
+    } else {
+      const index = state.queue.findIndex(item => item.id === id);
+      if (index < 0) throw new HttpError(404, 'Queued prompt is no longer pending');
+      if (action === 'remove') state.queue.splice(index, 1);
+      else if (action === 'edit') {
+        const item = state.queue[index];
+        if (typeof text !== 'string' || text.length > 200_000 || (!text.trim() && !item.attachments.length))
+          throw new HttpError(400, 'Invalid prompt');
+        item.content = text;
+      } else throw new HttpError(400, 'Unknown message queue action');
+      if (!state.queue.length) state.queuePaused = false;
+    }
+    this.changed(state);
     return this.snapshot(state);
   }
   cancel(state) {
-    if (state.busy) {
-      this.#cancelPermissions(state);
+    if (state.busy && !state.cancelling) {
       this.acp.notify('session/cancel', { sessionId: state.sessionId });
+      this.#cancelPermissions(state);
+      state.cancelling = true;
+      state.queuePaused = state.queue.length > 0;
       this.changed(state);
     }
     return this.snapshot(state);
@@ -381,13 +527,21 @@ export class SessionManager {
   #update(params) {
     const state = this.states.get(params?.sessionId);
     const update = params?.update;
-    if (!state || !update) return;
+    if (!update) return;
+    if (!state) {
+      if (!this.#creating || typeof params.sessionId !== 'string' || this.#initialUpdates.size >= 32 ||
+          !['available_commands_update', 'session_info_update'].includes(update.sessionUpdate)) return;
+      const updates = this.#initialUpdates.get(params.sessionId) || [];
+      if (updates.length < 8) updates.push(params);
+      this.#initialUpdates.set(params.sessionId, updates);
+      return;
+    }
     switch (update.sessionUpdate) {
       case 'user_message_chunk':
-        if (state.loading) message(state, 'user', messageText(update.content), update.messageId);
+        if (state.loading) messageChunk(state, 'user', update);
         break;
       case 'agent_message_chunk':
-        message(state, 'assistant', messageText(update.content), update.messageId);
+        messageChunk(state, 'assistant', update);
         break;
       case 'agent_thought_chunk':
         message(state, 'thinking', messageText(update.content), update.messageId);
@@ -418,6 +572,16 @@ export class SessionManager {
       }
       case 'session_info_update':
         if (update.title) state.title = shortText(update.title, 4000);
+        break;
+      case 'available_commands_update':
+        if (Array.isArray(update.availableCommands)) state.commands = update.availableCommands
+          .slice(0, 250).filter(command => typeof command?.name === 'string' && /^[a-zA-Z0-9_:/.-]{1,100}$/.test(command.name))
+          .map(command => ({ name: command.name, description: shortText(command.description, 500),
+            hint: shortText(command.input?.hint, 250) }));
+        break;
+      case 'usage_update':
+        if (Number.isFinite(update.used) && Number.isFinite(update.size) && update.size > 0)
+          state.usage = { used: update.used, size: update.size };
         break;
       case 'plan':
         if (Array.isArray(update.entries)) {

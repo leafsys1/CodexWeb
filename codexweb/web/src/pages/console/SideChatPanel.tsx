@@ -327,7 +327,9 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
   const base = `/api/sessions/${session.id}`;
 
   useEffect(() => {
-    if (!document.activeElement?.closest('.side-chat-tabs')) input.current?.focus({ preventScroll: true });
+    if (window.matchMedia('(min-width: 601px) and (pointer: fine)').matches && !document.activeElement?.closest('.side-chat-tabs')) {
+      input.current?.focus({ preventScroll: true });
+    }
   }, []);
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -518,8 +520,8 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
             <ModelPicker models={models} settings={session.settings} effective={effective} running={running} onChange={changeSettings} />
           </fieldset>
           {canSteer && running ? <button type="button" className="btn ghost small" disabled={sendDisabled} onClick={() => void submit('queue')}
-            title={t('composer.queueHint')}>
-            <Icon name="layers" size={14} />{t('composer.queue')}
+            aria-label={t('composer.queue')} title={t('composer.queueHint')}>
+            <Icon name="layers" size={14} /><span className="phone-compact-label">{t('composer.queue')}</span>
           </button> : null}
           {running ? <button className="btn ghost small" type="button" disabled={busy || !!disabledReason} onClick={() => void stop()} aria-label={t('sideChat.stop')} title={t('sideChat.stop')}><Icon name="stop" size={15} /></button> : null}
           <button type="submit" className={`send-btn${running && !sendsSteer ? ' queue' : ''}`} disabled={sendDisabled} aria-label={sendLabel} title={`${sendLabel} · ${t('composer.hint')}`}>

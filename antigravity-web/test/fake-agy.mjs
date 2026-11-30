@@ -22,6 +22,11 @@ if (process.argv.includes('--login')) {
   let counter = 100;
   const modes = ['default','accept-edits','plan'];
   const modelOptions = ['model-current-alpha','model-current-beta'];
+  const commands = [
+    {name:'fixture',description:'Fixture command'},
+    {name:'goal',description:'Run a goal'},
+    {name:'compact',description:'Compact context'},
+  ];
   const options = id => configs.get(id) || [
     { id:'model', name:'Model', category:'model', type:'select', currentValue:modelOptions[0], options:modelOptions.map(value=>({value,name:value})) },
     { id:'mode', name:'Mode', category:'mode', type:'select', currentValue:'default', options:modes.map(value=>({value,name:value})) },
@@ -50,19 +55,22 @@ if (process.argv.includes('--login')) {
       },30);
       return;
     }
-    if (method === 'initialize') return result(id,{protocolVersion:1,agentInfo:{version:'1.5.18-fixture'},agentCapabilities:{loadSession:true,sessionCapabilities:{list:{}}}});
+    if (method === 'initialize') return result(id,{protocolVersion:1,agentInfo:{version:'1.5.18-fixture'},
+      agentCapabilities:{loadSession:true,promptCapabilities:{image:true},sessionCapabilities:{list:{}}}});
     if (!fs.existsSync(authFile)) return error(id,-32000,'Authentication required');
     if (method === 'session/list') return result(id,{sessions:history.map(({history,...item})=>item)});
     if (method === 'session/new') {
       const sessionId = 'fixture-'+(history.length+1);
       history.push({sessionId,cwd:params.cwd,title:'Fixture conversation',updatedAt:new Date().toISOString(),history:[]}); save();
       const configOptions = options(sessionId); configs.set(sessionId,configOptions);
+      update(sessionId,{sessionUpdate:'available_commands_update',availableCommands:commands});
       return result(id,{sessionId,configOptions});
     }
     if (method === 'session/load') {
       const item = history.find(x=>x.sessionId===params.sessionId);
       if (!item) return error(id,-32602,'Unknown session');
       for (const [index,entry] of item.history.entries()) update(params.sessionId,{sessionUpdate:entry.role==='user'?'user_message_chunk':'agent_message_chunk',messageId:'h'+index,content:{type:'text',text:entry.text}});
+      update(params.sessionId,{sessionUpdate:'available_commands_update',availableCommands:commands});
       return result(id,{configOptions:options(params.sessionId)});
     }
     if (method === 'session/set_config_option') {
@@ -73,10 +81,18 @@ if (process.argv.includes('--login')) {
     }
     if (method === 'session/prompt') {
       const sessionId=params.sessionId;
+      if (params.prompt[0]?.text === '/compact') {
+        update(sessionId,{sessionUpdate:'usage_update',used:32,size:1024});
+        return result(id,{stopReason:'end_turn'});
+      }
       const toolCall={toolCallId:'tool-1',title:'Fixture operation',kind:'read',status:'pending',rawInput:{file:'test.txt'}};
       update(sessionId,{sessionUpdate:'tool_call',...toolCall});
       const permissionId=++counter;
-      permissions.set(permissionId,{id,sessionId,prompt:params.prompt[0]?.text});
+      const prompt = params.prompt.map(block => block.type === 'image'
+        ? 'Image received: ' + block.mimeType + ' (' + Buffer.from(block.data, 'base64').length + ')'
+        : block.text).join('\n');
+      permissions.set(permissionId,{id,sessionId,prompt});
+      update(sessionId,{sessionUpdate:'usage_update',used:128,size:1024});
       return send({method:'session/request_permission',id:permissionId,params:{sessionId,toolCall,options:[{optionId:'allow-once',name:'Allow once',kind:'allow_once'},{optionId:'reject-once',name:'Reject once',kind:'reject_once'}]}});
     }
     if (method === 'session/cancel') {

@@ -11,15 +11,16 @@ export class RpcError extends Error {
 
 /** NDJSON framing over a UTF-8 stream, with bounded pending data. */
 export class JsonLines {
+  static maxLineLength = 10 * 1024 * 1024;
   #decoder = new StringDecoder('utf8');
   #tail = '';
   push(chunk, emit) {
     const lines = (this.#tail + this.#decoder.write(chunk)).split('\n');
     this.#tail = lines.pop();
-    if (this.#tail.length > 8_000_000) throw new Error('ACP response exceeded line limit');
+    if (this.#tail.length > JsonLines.maxLineLength) throw new Error('ACP response exceeded line limit');
     for (const line of lines) {
       if (!line.trim()) continue;
-      if (line.length > 8_000_000) throw new Error('ACP response exceeded line limit');
+      if (line.length > JsonLines.maxLineLength) throw new Error('ACP response exceeded line limit');
       emit(JSON.parse(line));
     }
   }

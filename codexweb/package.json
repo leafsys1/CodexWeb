@@ -39,6 +39,7 @@
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.1.2",
+    "@web-ppt/core": "0.8.0",
     "dompurify": "3.4.17",
     "fflate": "0.8.3",
     "marked": "18.1.2",

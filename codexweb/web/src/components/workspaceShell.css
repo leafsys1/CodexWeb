@@ -1,0 +1,208 @@
+.workspace-shell {
+  --workspace-rail-width: 44px;
+  display: grid;
+  grid-template-columns: var(--workspace-rail-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100dvh;
+  min-width: 0;
+  background: var(--bg);
+}
+.workspace-rail {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  position: relative;
+  z-index: 2;
+  min-height: 0;
+  padding: max(5px, env(safe-area-inset-top)) 0 max(5px, env(safe-area-inset-bottom));
+  background: var(--bg);
+  border-inline-end: 1px solid var(--border);
+}
+.workspace-rail-apps, .workspace-rail-bottom {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+}
+.workspace-rail-action {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 37px;
+  block-size: 40px;
+  border-radius: 9px;
+  color: var(--muted);
+  text-decoration: none;
+  touch-action: manipulation;
+}
+.workspace-rail-action:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.workspace-rail-action[aria-current='page'] {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+.workspace-rail-action[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -3px;
+  height: 18px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent-ink);
+}
+.workspace-rail-action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.workspace-rail-action .brand-logo { width: 22px; height: 22px; }
+.workspace-app-mark {
+  width: 22px;
+  height: 22px;
+  background-color: var(--ink);
+  mask: var(--app-mark) center / contain no-repeat;
+}
+.workspace-app-mark-dsh { --app-mark: url('../assets/deepseek.svg'); }
+.workspace-app-mark-agy { --app-mark: url('../assets/antigravity.svg'); }
+@media (forced-colors: active) {
+  .workspace-app-mark { forced-color-adjust: none; background-color: CanvasText; }
+}
+.workspace-rail-tooltip {
+  position: absolute;
+  inset-inline-start: calc(100% + 8px);
+  z-index: 1;
+  visibility: hidden;
+  pointer-events: none;
+  width: max-content;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-sm);
+  font-size: 12px;
+}
+.workspace-rail-action:focus-visible .workspace-rail-tooltip { visibility: visible; }
+@media (hover: hover) {
+  .workspace-rail-action:hover .workspace-rail-tooltip { visibility: visible; }
+}
+.workspace-stage {
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.workspace-layer {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.workspace-layer[data-active='false'] {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+@media (max-width: 860px) {
+  .workspace-layer .sidebar, .workspace-layer .scrim {
+    inset-inline-start: var(--workspace-rail-width);
+  }
+  .workspace-layer .sidebar {
+    inline-size: min(320px, calc(100vw - var(--workspace-rail-width) - 20px));
+  }
+  .workspace-layer .files-panel {
+    max-inline-size: calc(100vw - var(--workspace-rail-width));
+  }
+}
+dialog.workspace-settings[open] {
+  position: fixed;
+  inset: 0 0 0 auto;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: min(var(--workspace-settings-width, 460px), 100%);
+  max-width: none;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  border: 0;
+  border-inline-start: 1px solid var(--border);
+  border-radius: 0;
+}
+dialog.workspace-settings::backdrop { background: rgb(8 9 12 / 36%); backdrop-filter: none; }
+dialog.workspace-settings[open]:has(> .dialog-navigation) {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+.workspace-settings > .panel-resizer {
+  left: 0;
+  width: 14px;
+}
+.workspace-settings > .panel-resizer::after {
+  inset-block: calc(50% - 16px) auto;
+  left: 5px;
+  width: 3px;
+  height: 32px;
+  background: var(--muted);
+}
+.workspace-settings > .panel-resizer:is(:hover, :focus-visible, [data-dragging='true'])::after { background: var(--accent-ink); }
+@media (max-width: 600px) {
+  dialog.workspace-settings[open] { width: 100%; }
+  .workspace-settings > .panel-resizer { display: none; }
+}
+.workspace-settings > .dialog-head {
+  border-bottom: 1px solid var(--border);
+  padding: max(12px, env(safe-area-inset-top)) 16px 12px;
+}
+.workspace-settings > .dialog-navigation {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.workspace-settings > .dialog-body {
+  padding: 16px;
+  max-height: unset;
+  overscroll-behavior: contain;
+  overflow: auto;
+}
+.workspace-settings-content, .workspace-settings-menu, .workspace-appearance, .workspace-reading-controls {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.workspace-settings-entry {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 45px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  text-align: start;
+  font: inherit;
+  cursor: pointer;
+}
+.workspace-settings-entry:hover, .workspace-settings-entry:focus-visible { background: var(--surface-2); }
+.workspace-identity { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.workspace-signout { color: var(--critical); }
+.workspace-admin-unlock .auth-card { width: 100%; max-width: none; }
+.workspace-admin-unlock h3 { display: flex; align-items: center; gap: 8px; margin-top: 0; }
+.workspace-settings :is(.grid-2, .codex-catalogs, .codex-workbench, .mcp-list) { grid-template-columns: minmax(0, 1fr); }
+.workspace-settings :is(.card, .kv, .list-rows) { min-width: 0; overflow-wrap: anywhere; }
+.workspace-settings .card { max-width: 100%; }
+.workspace-settings .table-wrap { overflow-x: auto; }
+.workspace-settings .reading-mode-grid { grid-template-columns: minmax(0, 1fr); }
+.workspace-settings .reading-settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+@media (max-width: 600px) {
+  .workspace-shell {
+    position: fixed;
+    inset-inline: 0;
+    inset-block-start: var(--phone-viewport-top, 0px);
+    height: var(--phone-viewport-height, 100dvh);
+  }
+  dialog.workspace-settings[open] {
+    inset-block-start: var(--phone-viewport-top, 0px);
+    height: var(--phone-viewport-height, 100dvh);
+    max-height: var(--phone-viewport-height, 100dvh);
+  }
+}

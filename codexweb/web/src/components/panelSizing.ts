@@ -1,22 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
 
-export type PanelSide = 'sessions' | 'files' | 'sideChat';
+const panelSizes = {
+  sessions: { fallback: 290, min: 220, absoluteMax: 480 },
+  files: { fallback: 380, min: 260, absoluteMax: 640 },
+  sideChat: { fallback: 460, min: 330, absoluteMax: 1100 },
+  settings: { fallback: 460, min: 360, absoluteMax: 1200 },
+} as const;
+
+export type PanelSide = keyof typeof panelSizes;
 export function clampPanelWidth(value: unknown, fallback: number, min: number, max: number): number {
   const parsed = value === null || value === undefined || value === '' ? fallback : Number(value);
   return Math.round(Math.min(Math.max(min, max), Math.max(min, Number.isFinite(parsed) ? parsed : fallback)));
 }
 export function panelWidthLimit(side: PanelSide, viewport: number): number {
+  const { min, absoluteMax } = panelSizes[side];
+  if (side === 'settings') return Math.max(min, Math.min(absoluteMax, viewport - 96));
   const free = Math.max(0, viewport - 360);
-  if (side === 'sideChat') return Math.max(330, Math.min(1100, free * .68));
-  return side === 'sessions' ? Math.max(220, Math.min(480, viewport > 1100 ? free * .43 : free)) : Math.max(260, Math.min(640, free * .57));
+  const available = side === 'sideChat' ? free * .68 : side === 'sessions' ? (viewport > 1100 ? free * .43 : free) : free * .57;
+  return Math.max(min, Math.min(absoluteMax, available));
 }
 export function panelWidthFromPointer(start: number, delta: number, edge: 'left' | 'right', min: number, max: number): number {
   return clampPanelWidth(start + (edge === 'right' ? delta : -delta), start, min, max);
 }
 export function usePanelWidth(side: PanelSide) {
-  const fallback = side === 'sessions' ? 290 : side === 'sideChat' ? 460 : 380;
-  const min = side === 'sessions' ? 220 : side === 'sideChat' ? 330 : 260;
-  const absoluteMax = side === 'sessions' ? 480 : side === 'sideChat' ? 1100 : 640;
+  const { fallback, min, absoluteMax } = panelSizes[side];
   const key = `codexweb.panel.${side}.width`;
   const [viewport, setViewport] = useState(() => window.innerWidth);
   const [preferred, setPreferred] = useState(() => {

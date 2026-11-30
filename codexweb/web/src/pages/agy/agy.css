@@ -1,0 +1,64 @@
+.agy-console .session-item { text-decoration: none; }
+.agy-sidebar-title, .agy-session-group h3, .agy-process summary, .agy-queue-item, .agy-command-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.agy-session-group h3 {
+  margin: 8px 8px 4px;
+  color: var(--muted);
+  font-size: .83rem;
+  overflow-wrap: anywhere;
+}
+.agy-console .sidebar-foot { font-size: .78rem; }
+.agy-empty { flex: 1; text-align: center; }
+.agy-session .transcript { min-height: 0; }
+.agy-session .transcript-entry { scroll-margin: 12px; }
+.agy-user > .btn { align-self: flex-end; }
+.agy-plain { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agy-process {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  color: var(--muted);
+}
+.agy-process summary { cursor: pointer; }
+.agy-process summary small { margin-inline-start: auto; }
+.agy-process .agy-plain { padding-top: 8px; }
+.agy-tool-data {
+  overflow: auto;
+  max-height: 14rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 7px;
+  background: var(--surface-2);
+  border-radius: 5px;
+}
+.agy-session .composer-inner > .agy-approval, .agy-queue {
+  margin: 0;
+  max-height: min(28vh, 14rem);
+  overflow: auto;
+}
+.agy-queue {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: .83rem;
+}
+.agy-queue-item { padding-block: 2px; }
+.agy-queue-item span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agy-commands, .agy-session-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.agy-commands { margin: 0 7px; }
+.agy-outline { border-bottom: 1px solid var(--border); padding: 6px 10px; }
+.agy-outline input { width: 100%; }
+.agy-outline > div { display: flex; flex-direction: column; align-items: flex-start; max-height: min(32vh, 12rem); overflow: auto; }
+.agy-outline button { flex-shrink: 0; max-width: 100%; overflow-wrap: anywhere; text-align: start; }
+.agy-login, .agy-login form, .agy-form { display: flex; flex-direction: column; gap: 10px; }
+.agy-form > label { display: flex; flex-direction: column; gap: 4px; }
+.agy-directory { display: flex; flex-direction: column; align-items: flex-start; overflow: auto; max-height: 32vh; }
+.agy-path { overflow-wrap: anywhere; }
+.agy-form textarea { min-height: 120px; }
+@media (max-width: 860px) {
+  .agy-console.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .agy-console.sidebar-collapsed > .sidebar.open { visibility: visible; }
+}

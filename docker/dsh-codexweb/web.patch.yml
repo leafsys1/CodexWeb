@@ -1,0 +1,8 @@
+- id: session-query-sqlite
+  config:
+    path: ':memory:'
+    openAt: first-search
+
+- insert:
+    - id: codexweb-session-navigation
+      name: ./host.mjs

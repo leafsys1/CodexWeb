@@ -1,10 +1,10 @@
 import { ApiFailure, fileUrl } from './api';
 export interface FilePreviewSource { path:string;name:string;sessionId?:string;workspaceRoot?:string|null;fragment?:string;mime?:string|null;size?:number|null }
-export type PreviewKind='html'|'markdown'|'csv'|'json'|'text'|'pdf'|'image'|'video'|'audio'|'office'|'unknown';
+export type PreviewKind='html'|'markdown'|'csv'|'json'|'text'|'pdf'|'image'|'video'|'audio'|'office'|'presentation'|'unknown';
 export function previewKind(name:string,mime?:string|null):PreviewKind {
   const ext=name.toLowerCase().split('.').pop()??'';
   if(/\.html?$/i.test(name))return 'html';if(/\.(md|markdown|mdx)$/i.test(name))return 'markdown';if(/\.(csv|tsv)$/i.test(name))return 'csv';if(/\.(json|jsonl|geojson)$/i.test(name))return 'json';
-  if(/\.pdf$/i.test(name))return 'pdf';if(/\.(docx|xlsx|pptx)$/i.test(name))return 'office';
+  if(/\.pdf$/i.test(name))return 'pdf';if(/\.pptx?$/i.test(name))return 'presentation';if(/\.(docx|xlsx)$/i.test(name))return 'office';
   if(mime?.startsWith('image/')||/^(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/.test(ext))return 'image';
   if(mime?.startsWith('video/')||/^(mp4|m4v|webm|mov|ogv|mkv)$/.test(ext))return 'video';
   if(mime?.startsWith('audio/')||/^(mp3|wav|ogg|oga|opus|m4a|aac|flac)$/.test(ext))return 'audio';

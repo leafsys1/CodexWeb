@@ -6,6 +6,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { AcpClient, RpcError } from './acp.mjs';
 import { GoogleLogin } from './login.mjs';
 import { HttpError, SessionManager, workspaceChildren, publicRpcError } from './sessions.mjs';
+import { SessionMetadata } from './session-metadata.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -35,7 +36,7 @@ async function readJson(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 1_000_000) throw new HttpError(413, 'Request too large');
+    if (size > 10 * 1024 * 1024) throw new HttpError(413, 'Request too large');
     chunks.push(chunk);
   }
   try {
@@ -45,9 +46,9 @@ async function readJson(req) {
   } catch { throw new HttpError(400, 'Invalid JSON body'); }
 }
 function sessionRoute(pathname) {
-  const match = pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(open|stream|prompt|config|cancel|permission))?$/);
+  const match = pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(?:(open|stream|prompt|config|cancel|permission|metadata|queue)|image\/([a-f0-9-]{36})))?$/);
   if (!match) return null;
-  try { return { id: decodeURIComponent(match[1]), action: match[2] || 'view' }; }
+  try { return { id: decodeURIComponent(match[1]), action: match[2] || (match[3] ? 'image' : 'view'), imageId: match[3] }; }
   catch { throw new HttpError(400, 'Invalid session id'); }
 }
 
@@ -58,7 +59,8 @@ export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpAr
   if (secret.length < 32) throw new Error('Gateway secret must be at least 32 bytes');
   expectedOrigin = new URL(expectedOrigin).origin;
   const acp = new AcpClient({ bin, args: acpArgs, root });
-  const sessions = new SessionManager({ acp, root });
+  const metadata = new SessionMetadata(path.join(path.dirname(gatewayFile), 'sessions-web.json'));
+  const sessions = new SessionManager({ acp, root, metadata });
   const login = new GoogleLogin({ bin, root, helperPath: loginHelper, python, onSuccess: () => acp.stop() });
 
   const server = http.createServer(async (req, res) => {
@@ -100,6 +102,12 @@ export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpAr
         }
         if (route?.action === 'view') return json(res, 200, sessions.snapshot(sessions.get(route.id)));
         if (route?.action === 'stream') return sessions.subscribe(sessions.get(route.id), res);
+        if (route?.action === 'image') {
+          const image = sessions.get(route.id).images.get(route.imageId);
+          if (!image) throw new HttpError(404, 'Image unavailable');
+          res.writeHead(200, { 'Content-Type': image.mimeType, 'Content-Length': image.bytes.length });
+          return res.end(image.bytes);
+        }
       }
       if (req.method === 'POST') {
         const body = await readJson(req);
@@ -117,9 +125,11 @@ export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpAr
         if (url.pathname === '/api/sessions') return json(res, 201, await sessions.create(body.cwd));
         if (route?.action === 'open') return json(res, 200, await sessions.open(route.id));
         if (route?.action === 'config') return json(res, 200, await sessions.setConfig(sessions.get(route.id), body.configId, body.value));
-        if (route?.action === 'prompt') return json(res, 202, sessions.prompt(sessions.get(route.id), body.prompt));
+        if (route?.action === 'prompt') return json(res, 202, sessions.prompt(sessions.get(route.id), body.prompt, body.images, body.enqueue));
         if (route?.action === 'cancel') return json(res, 200, sessions.cancel(sessions.get(route.id)));
         if (route?.action === 'permission') return json(res, 200, sessions.permission(sessions.get(route.id), body.requestId, body.optionId));
+        if (route?.action === 'metadata') return json(res, 200, await sessions.setMetadata(sessions.get(route.id), body));
+        if (route?.action === 'queue') return json(res, 200, sessions.updateQueue(sessions.get(route.id), body));
       }
       return json(res, 404, { error: 'Not found' });
     } catch (err) {

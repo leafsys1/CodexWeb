@@ -9,7 +9,7 @@ import { HighlightedText } from '../../components/HighlightedText';
 import { fmtRelative } from '../../format';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
-import { navigate, useLocation } from '../../router';
+import { useAppActive, useNavigate, useLocation } from '../../router';
 import { DeleteSessionDialog, ImportDialog, NewSessionDialog, RenameDialog } from './dialogs';
 import { ContextMenu } from '../../components/ContextMenu';
 import { SessionView } from './SessionView';
@@ -30,6 +30,8 @@ function projectForPath(projects: Map<string, ConsoleProject>, workspacePath?: s
 }
 
 export function ConsolePage() {
+  const navigate = useNavigate();
+  const active = useAppActive();
   const { t, lang } = useI18n();
   const panel = usePanelWidth('sessions');
   // Importing Codex sessions reaches folders anywhere on the host: full-console keys only.
@@ -81,11 +83,11 @@ export function ConsolePage() {
     requestAnimationFrame(() => document.getElementById('session-sidebar-toggle')?.focus({ preventScroll: true }));
   };
   useEffect(() => {
-    if (!isMobile || !sidebarOpen) return;
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') closeSidebar(); };
+    if (!active || !isMobile || !sidebarOpen) return;
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !document.querySelector('dialog[open]')) closeSidebar(); };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [isMobile, sidebarOpen]);
+  }, [active, isMobile, sidebarOpen]);
 
   const [dialog, setDialog] = useState<
     { kind: 'new' | 'import' | 'add-project'; project?: ConsoleProject }
@@ -577,7 +579,7 @@ export function ConsolePage() {
         {!menuProject.parentId?<button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setDialog({kind:'add-project',project:menuProject});}}><Icon name="folderPlus" size={15}/>{t('projects.addSubproject')}</button>:null}
         <button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setDialog({kind:'project-settings',project:menuProject});}}><Icon name="sliders" size={15}/>{t('projects.manage')}</button>
       </ContextMenu>:null}
-      {sessionMenu && menuSession ? <ContextMenu key={menuSession.id} x={sessionMenu.x} y={sessionMenu.y} label={t('sessions.actionsNamed',{title: menuSession.title || t('sessions.untitled')})} onClose={()=>setSessionMenu(null)}>
+      {sessionMenu && menuSession ? <ContextMenu key={`session-menu:${menuSession.id}`} x={sessionMenu.x} y={sessionMenu.y} label={t('sessions.actionsNamed',{title: menuSession.title || t('sessions.untitled')})} onClose={()=>setSessionMenu(null)}>
         <button type="button" role="menuitem" onClick={()=>{setSessionMenu(null);open(menuSession.id);}}><Icon name="message" size={15}/>{t('common.open')}</button>
         {editable(menuSession) ? <>
           <button type="button" role="menuitem" onClick={()=>{setSessionMenu(null);setDialog({kind:'rename-session',session:menuSession});}}><Icon name="edit" size={15}/>{t('session.rename')}</button>
@@ -585,7 +587,7 @@ export function ConsolePage() {
           <button type="button" role="menuitem" className="danger" disabled={menuSession.running} onClick={()=>{setSessionMenu(null);setDialog({kind:'delete-session',session:menuSession});}}><Icon name="trash" size={15}/>{t('session.delete')}</button>
         </> : null}
       </ContextMenu> : null}
-      {dialog?.kind === 'rename-session' ? <RenameDialog key={dialog.session.id} session={dialog.session} onClose={()=>setDialog(null)} onDone={s=>{++requestVersion.current;onSessionUpdated(s);setDialog(null);if(query.trim())void load();}}/> : null}
+      {dialog?.kind === 'rename-session' ? <RenameDialog key={`session-rename:${dialog.session.id}`} session={dialog.session} onClose={()=>setDialog(null)} onDone={s=>{++requestVersion.current;onSessionUpdated(s);setDialog(null);if(query.trim())void load();}}/> : null}
       {dialog?.kind === 'delete-session' ? <DeleteSessionDialog session={dialog.session}
         onClose={() => setDialog(null)} onDeleted={() => {
           const removed = dialog.session;

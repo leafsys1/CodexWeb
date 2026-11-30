@@ -29,7 +29,10 @@ export function Popover({
       const rightLimit = document.documentElement.clientWidth - 8 - panel.offsetWidth;
       panel.style.left = `${Math.max(8, Math.min(left, rightLimit)) - box.left}px`;
       panel.style.right = 'auto';
-      const space = placement === 'top' ? box.top : window.innerHeight - box.bottom;
+      const viewport = window.visualViewport;
+      const top = viewport?.offsetTop ?? 0;
+      const bottom = top + (viewport?.height ?? window.innerHeight);
+      const space = placement === 'top' ? box.top - top : bottom - box.bottom;
       panel.style.maxHeight = `${Math.max(0, space - 16)}px`;
     };
     place();
@@ -37,7 +40,14 @@ export function Popover({
     observer.observe(panel);
     observer.observe(anchor);
     window.addEventListener('resize', place);
-    return () => { observer.disconnect(); window.removeEventListener('resize', place); };
+    window.visualViewport?.addEventListener('resize', place);
+    window.visualViewport?.addEventListener('scroll', place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', place);
+      window.visualViewport?.removeEventListener('resize', place);
+      window.visualViewport?.removeEventListener('scroll', place);
+    };
   }, [open, align, placement]);
   useEffect(() => {
     if (!open) return;

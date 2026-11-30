@@ -47,4 +47,5 @@ capture_output() {
 }
 
 cd -- "$workspace"
-exec "$dsh_bin" web --host 127.0.0.1 --port 3080 --no-open > >(capture_output) 2>&1
+patch_file="$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/dsh-codexweb/web.patch.yml"
+exec "$dsh_bin" web --patch "$patch_file" --host 127.0.0.1 --port 3080 --no-open > >(capture_output) 2>&1

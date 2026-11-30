@@ -96,7 +96,7 @@ export async function registerAgyRoutes(app: FastifyInstance, deps: AppDeps): Pr
   await app.register(async (scope) => {
     // The AGY service owns request parsing and response streams.
     scope.removeAllContentTypeParsers();
-    scope.addHook('onRoute', (options) => { options.bodyLimit = Math.max(2 * 1024 * 1024, deps.config.limits.maxUploadBytes); });
+    scope.addHook('onRoute', (options) => { options.bodyLimit = 10 * 1024 * 1024; });
     scope.addHook('onRequest', async (req) => {
       requireAgyAccess(req, deps);
       const origin = req.headers.origin;

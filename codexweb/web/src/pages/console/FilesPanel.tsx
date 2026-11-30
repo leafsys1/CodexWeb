@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type DragEvent, type FormEvent, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent, type CSSProperties } from 'react';
 import type { FileEntry } from '../../../../shared/api.js';
 import { fileUrl, get, post, qs, uploadFiles } from '../../api';
 import { ConfirmDialog, ErrorAlert, Modal, Spinner } from '../../components/ui';
@@ -25,8 +25,9 @@ export function PreviewDialog({entry,sessionId,workspaceRoot,onClose,onAttach,on
     onReference={onReference?()=>{onReference(entry);onClose();}:undefined} onAttach={onAttach?()=>{onAttach(entry);onClose();}:undefined}/>;
 }
 
-export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onReference, onClose }: { startPath: string; sessionId?: string; workspaceRoot?:string|null; onAttach?: (e: FileEntry) => void; onReference?: (e: FileEntry) => void; onClose: () => void }) {
+export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onReference, onClose, panelId = 'workspace-files-panel' }: { startPath: string; sessionId?: string; workspaceRoot?:string|null; onAttach?: (e: FileEntry) => void; onReference?: (e: FileEntry) => void; onClose: () => void; panelId?: string }) {
   const panel = usePanelWidth('files');
+  const backButton = useRef<HTMLButtonElement>(null);
   const { t, lang } = useI18n();
   const [dir, setDir] = useState(startPath);
   const [entries, setEntries] = useState<FileEntry[] | null>(null);
@@ -45,6 +46,10 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
   const [mkdirOpen, setMkdirOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (matchMedia('(max-width: 600px)').matches) backButton.current?.focus({ preventScroll: true });
+  }, []);
 
   useEffect(() => { setDir(startPath); setSelected(null); }, [startPath]);
   useEffect(() => { setSelected(null); setContext(null); }, [dir]);
@@ -115,7 +120,7 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
   return (
     <aside
       className={`files-panel ${dragging ? 'dragging' : ''}`}
-      id="workspace-files-panel"
+      id={panelId}
       style={{ '--files-panel-width': `${panel.width}px` } as CSSProperties}
       aria-label={t('files.title')}
       onDragOver={(e) => {
@@ -125,9 +130,12 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
       onDragLeave={() => setDragging(false)}
       onDrop={onDrop}
     >
-      <PanelResizer edge="left" controls="workspace-files-panel" label={t('layout.resizeFiles')} {...panel} onChange={panel.setWidth} onReset={panel.reset} />
+      <PanelResizer edge="left" controls={panelId} label={t('layout.resizeFiles')} {...panel} onChange={panel.setWidth} onReset={panel.reset} />
       <div className="panel-head">
-        <Icon name="folder" />
+        <button ref={backButton} type="button" className="btn ghost icon small phone-files-back" onClick={onClose} aria-label={t('common.back')}>
+          <Icon name="chevronRight" size={18} />
+        </button>
+        <Icon name="folder" className="files-heading-icon" />
         <h2>{t('files.title')}</h2>
         <label className="btn small" title={t('files.upload')}>
           <Icon name="upload" size={15} />
@@ -141,7 +149,7 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
         <button type="button" className="btn ghost icon small" onClick={() => void load()} aria-label={t('common.refresh')} title={t('common.refresh')}>
           <Icon name="refresh" size={16} />
         </button>
-        <button type="button" className="btn ghost icon small" onClick={onClose} aria-label={t('common.close')}>
+        <button type="button" className="btn ghost icon small files-close" onClick={onClose} aria-label={t('common.close')}>
           <Icon name="x" size={16} />
         </button>
       </div>
@@ -176,7 +184,15 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
           {entries.map((e) => (
             <li key={e.path} className={'file-row'+(selected===e.path?' selected':'')} onContextMenu={event=>{event.preventDefault();openMenu(e,event.clientX,event.clientY);}}>
               <Icon name={iconFor(e)} />
-              <button type="button" className="name" onClick={()=>setSelected(e.path)} onDoubleClick={()=>open(e)}
+              <button type="button" className="name" onClick={event=>{
+                setSelected(e.path);
+                const touch = (event.nativeEvent as PointerEvent).pointerType === 'touch' || matchMedia('(pointer: coarse)').matches;
+                if (!touch) return;
+                if (e.type === 'dir') open(e);
+                if (e.type === 'file') setPreview(e);
+              }} onDoubleClick={event=>{
+                if ((event.nativeEvent as PointerEvent).pointerType !== 'touch' && !matchMedia('(pointer: coarse)').matches) open(e);
+              }}
                 aria-pressed={selected===e.path} title={e.type==='link'?t('files.link'):e.name}
                 onKeyDown={event=>{
                   if(event.key==='Enter'){event.preventDefault();open(e);}

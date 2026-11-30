@@ -111,6 +111,8 @@ with tempfile.TemporaryDirectory(prefix='codexweb-fresh-image-') as directory:
         # Exercise the actual compiled UI and the new persistent workspace APIs.
         html = expect('/')
         assert b'<html' in html and b'/assets/' in html
+        for route in ('/agy/s/session-fixture', '/dsh/s/session-fixture'):
+            assert expect(route) == html, f'Missing SPA route for {route}'
         for asset in re.findall(rb'(?:src|href)="(/assets/[^" ]+)"', html):
             assert expect(asset.decode())
         listing = expect('/api/files')
@@ -142,8 +144,13 @@ with tempfile.TemporaryDirectory(prefix='codexweb-fresh-image-') as directory:
         expect('/api/admin/codex/login/cancel', {'loginId': code['loginId']})
         print('Fresh Codex 0.171.0 official device-code start/cancel passed', flush=True)
         wait_until('DSH native web sign-in', lambda: ready('/api/integrations/dsh/status', 'ready'))
-        assert expect('/integrations/dsh/')
-        print('DSH native WebUI authentication exchange passed', flush=True)
+        assert b'codexweb-dsh-session-navigation' in expect('/integrations/dsh/')
+        search = expect('/integrations/dsh/api/session/search', {
+            'type': 'client-request', 'rpcId': secrets.token_hex(16), 'method': 'session/search',
+            'payload': {'args': {'request': {'query': 'codexweb-fresh-index-fixture'}}},
+        })
+        assert search['result']['ok'] is True
+        print('DSH native WebUI authentication, session extension and full-text index passed', flush=True)
         print(docker('exec', '--user', 'node', name, 'python3', '/opt/codexweb/docker/check-dsh-native.py', timeout=125).strip(), flush=True)
         wait_until('official AGY bootstrap and gateway', lambda: ready('/api/integrations/agy/status', 'ready'), seconds=300)
         agy_page = expect('/integrations/agy/')

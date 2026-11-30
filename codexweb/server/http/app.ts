@@ -26,7 +26,7 @@ import { registerSetupRoutes } from './routes/setup.js';
 const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const UNAUTH_API_PER_MIN = 120;
 /** Client-side routes of the web app; every other non-API path is a 404. */
-const APP_ROUTES = ['/', '/setup', '/s/:sessionId', '/admin', '/admin/:tab', '/dsh', '/agy'];
+const APP_ROUTES = ['/', '/setup', '/s/:sessionId', '/admin', '/admin/:tab', '/dsh', '/dsh/s/:sessionId', '/agy', '/agy/s/:sessionId'];
 
 /**
  * Whether the /api guards apply. The router matches on the *decoded* path, so the raw
