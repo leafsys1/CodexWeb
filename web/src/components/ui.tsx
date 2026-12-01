@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Lang } from '../../../shared/i18n/index.js';
 import { errorDetail, errorText } from '../format';
 import { useI18n } from '../i18n';
 import { Icon } from '../icons';
+import { useAppActive } from '../router';
 
 export function Spinner({ label }: { label?: string }) {
   return (
@@ -44,6 +45,9 @@ export function Modal({
   footer,
   wide,
   className,
+  style,
+  headerNavigation,
+  resizeHandle,
   closeOnBackdropClick = true,
 }: {
   title: string;
@@ -52,21 +56,27 @@ export function Modal({
   footer?: ReactNode;
   wide?: boolean;
   className?: string;
+  style?: CSSProperties;
+  headerNavigation?: ReactNode;
+  resizeHandle?: ReactNode;
   closeOnBackdropClick?: boolean;
 }) {
   const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  const active = useAppActive();
+  useLayoutEffect(() => {
     const d = ref.current;
+    if (!active) return;
     if (d && !d.open) d.showModal();
     // showModal() focuses the first focusable element (the close button); prefer the first field.
     d?.querySelector<HTMLElement>('.dialog-body input:not([type=hidden]):not([readonly]), .dialog-body select, .dialog-body textarea')?.focus();
     return () => d?.close();
-  }, []);
+  }, [active]);
   return (
     <dialog
       ref={ref}
       className={[wide ? 'wide' : '', className].filter(Boolean).join(' ') || undefined}
+      style={style}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
@@ -82,8 +92,10 @@ export function Modal({
           <Icon name="x" />
         </button>
       </div>
+      {headerNavigation ? <div className="dialog-navigation">{headerNavigation}</div> : null}
       <div className="dialog-body">{children}</div>
       {footer ? <div className="dialog-foot">{footer}</div> : null}
+      {resizeHandle}
     </dialog>
   );
 }

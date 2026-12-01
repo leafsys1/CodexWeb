@@ -9,7 +9,7 @@ import { HighlightedText } from '../../components/HighlightedText';
 import { fmtRelative } from '../../format';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
-import { navigate, useLocation } from '../../router';
+import { useAppActive, useNavigate, useLocation } from '../../router';
 import { DeleteSessionDialog, ImportDialog, NewSessionDialog, RenameDialog } from './dialogs';
 import { ContextMenu } from '../../components/ContextMenu';
 import { SessionView } from './SessionView';
@@ -30,6 +30,8 @@ function projectForPath(projects: Map<string, ConsoleProject>, workspacePath?: s
 }
 
 export function ConsolePage() {
+  const navigate = useNavigate();
+  const active = useAppActive();
   const { t, lang } = useI18n();
   const panel = usePanelWidth('sessions');
   // Importing Codex sessions reaches folders anywhere on the host: full-console keys only.
@@ -81,11 +83,11 @@ export function ConsolePage() {
     requestAnimationFrame(() => document.getElementById('session-sidebar-toggle')?.focus({ preventScroll: true }));
   };
   useEffect(() => {
-    if (!isMobile || !sidebarOpen) return;
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') closeSidebar(); };
+    if (!active || !isMobile || !sidebarOpen) return;
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !document.querySelector('dialog[open]')) closeSidebar(); };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [isMobile, sidebarOpen]);
+  }, [active, isMobile, sidebarOpen]);
 
   const [dialog, setDialog] = useState<
     { kind: 'new' | 'import' | 'add-project'; project?: ConsoleProject }

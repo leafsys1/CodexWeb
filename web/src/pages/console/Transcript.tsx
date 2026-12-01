@@ -1,8 +1,7 @@
 import type { MainDraft } from './mainChatDraft';
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { ImageViewer, ReadableImage, type ImageSource } from '../../components/ImageViewer';
-import { FilePreviewDialog } from '../../components/FilePreviewDialog';
-import { filePreviewSource,type FilePreviewSource } from '../../filePreview';
+import { ReadableImage } from '../../components/ImageViewer';
+import { ConversationMarkdown } from '../../components/ConversationMarkdown';
 import type { ApprovalDecision, ApprovalInfo, AutoReview, MediaRef, PendingQuestion, SessionInfo, TranscriptEntry, TurnEndData, TurnKind } from '../../../../shared/api.js';
 import type { FileUpdateChange, ThreadItem, TurnPlanStep, UserInput } from '../../../../shared/codex.js';
 import { fileUrl, post } from '../../api';
@@ -12,10 +11,6 @@ import { fmtBytes, fmtCompact, fmtDuration, fmtRelative } from '../../format';
 import { useSignedInKey } from '../../auth';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
-import { renderMarkdown } from '../../markdown';
-import { attachMermaidDiagrams } from '../../mermaidDiagram';
-import { splitInlineVisualizations, type VisualizationReference } from '../../../../shared/inlineVisualization.js';
-import { attachInlineVisualizations } from '../../inlineVisualizations';
 import { AsyncQuestions, QuestionCard, QuestionLog } from './Questions';
 import { asyncQuestions } from './asyncQuestions';
 import { entryTurnKey, groupLiveProcessItems, groupProcessEntries, latestReasoningSummary, liveProcessSummary, omitLiveDuplicates, processFailureCount, reasoningSummaryText, reasoningText } from './transcriptProcess';
@@ -57,61 +52,10 @@ export function mediaUrl(ref: MediaRef, sessionId: string): string {
   return ref.source === 'store' ? `/api/media/${ref.path.split('/').map(encodeURIComponent).join('/')}` : fileUrl(ref.path, 'view', sessionId);
 }
 
-function Markdown({ text, ctx, visualItemId, visualReady = false }: { text: string; ctx: ViewContext; visualItemId?: string; visualReady?: boolean }) {
-  const { t } = useI18n();
-  const { workspaceRoot: root, session: { workspacePath: base, id: sessionId } } = ctx;
-  const { html, refs, nonce } = useMemo(() => {
-    const refs: VisualizationReference[] = [];
-    const nonce = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16)).join('-');
-    const markdown = visualItemId ? splitInlineVisualizations(text).map(part => {
-      if (!part.reference) return part.text;
-      const index = refs.push(part.reference)-1;
-      return '\n\n<div data-cc-visual-ref="' + nonce + ':' + index + '"></div>\n\n';
-    }).join('') : text;
-    return { html: renderMarkdown(markdown, { root, base, sessionId }), refs, nonce };
-  }, [text, root, base, sessionId, visualItemId]);
-  const ref = useRef<HTMLDivElement>(null);
-  const [viewImage,setViewImage] = useState<ImageSource|null>(null);
-  const [viewFile,setViewFile] = useState<FilePreviewSource|null>(null);
-  // A copy button on every code block (added after render: the HTML itself stays sanitized text).
-  useEffect(() => {
-    const root = ref.current;
-    if (!root) return;
-    for (const pre of root.querySelectorAll('pre')) {
-      if (pre.querySelector('.code-copy')) continue;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'code-copy';
-      btn.textContent = t('common.copy');
-      btn.addEventListener('click', () => {
-        void navigator.clipboard?.writeText(pre.querySelector('code')?.textContent ?? pre.textContent ?? '').then(() => {
-          btn.textContent = t('common.copied');
-          setTimeout(() => (btn.textContent = t('common.copy')), 1400);
-        });
-      });
-      pre.appendChild(btn);
-    }
-    const openImage = (event: MouseEvent | KeyboardEvent) => {
-      if (event instanceof KeyboardEvent && event.key !== 'Enter' && event.key !== ' ') return;
-      const target = event.target;
-      if (!(target instanceof HTMLImageElement) || target.closest('.mermaid-figure')) return;
-      event.preventDefault(); event.stopPropagation();
-      setViewImage({url:target.currentSrc||target.src,name:target.alt||t('image.view')});
-    };
-    for (const img of root.querySelectorAll<HTMLImageElement>('img')) {img.tabIndex=0;img.setAttribute('role','button');img.setAttribute('aria-label',t('image.view')+': '+img.alt);img.classList.add('markdown-image-open');}
-    const openFile=(event:MouseEvent)=>{
-      if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||event.defaultPrevented)return;
-      const anchor=event.target instanceof Element?event.target.closest('a'):null;
-      if(!anchor)return;const file=filePreviewSource(anchor.href,location.origin,ctx.workspaceRoot);if(!file)return;
-      event.preventDefault();setViewFile(file);
-    };
-    root.addEventListener('click',openImage);root.addEventListener('keydown',openImage);root.addEventListener('click',openFile);
-    const removeMermaid = attachMermaidDiagrams(root, { title: t('diagram.title'), source: t('diagram.source'), zoomIn: t('diagram.zoomIn'), zoomOut: t('diagram.zoomOut'), download: t('diagram.download'), open: t('diagram.open'), fit: t('diagram.fit'), fitWidth: t('diagram.fitWidth'), close: t('common.close'), dragHint: t('diagram.dragHint') });
-    const removeVisual = visualItemId ? attachInlineVisualizations(root,nonce,refs,sessionId,visualItemId,visualReady,
-      {loading:t('visualization.loading'),unavailable:t('visualization.unavailable'),retry:t('common.retry'),title:t('visualization.title'),sizing:t('visualization.sizing'),open:t('common.open')}) : () => {};
-    return () => { root.removeEventListener('click',openImage);root.removeEventListener('keydown',openImage);root.removeEventListener('click',openFile);removeMermaid(); removeVisual(); };
-  }, [html, t, nonce, refs, sessionId, visualItemId, visualReady, ctx.workspaceRoot]);
-  return <><div className="markdown" ref={ref} dangerouslySetInnerHTML={{ __html: html }} />{viewImage ? <ImageViewer source={viewImage} onClose={()=>setViewImage(null)}/> : null}{viewFile ? <FilePreviewDialog source={viewFile} onClose={()=>setViewFile(null)}/> : null}</>;
+function Markdown({ text, ctx, visualItemId, visualReady }: { text: string; ctx: ViewContext; visualItemId?: string; visualReady?: boolean }) {
+  return <ConversationMarkdown text={text} workspace={{
+    root: ctx.workspaceRoot, base: ctx.session.workspacePath, sessionId: ctx.session.id,
+  }} visualItemId={visualItemId} visualReady={visualReady} />;
 }
 
 function CopyText({ text }: { text: string }) {

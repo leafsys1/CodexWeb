@@ -20,4 +20,10 @@ describe('persistent panel sizing', () => {
       expect(viewport - total).toBeGreaterThanOrEqual(360);
     }
   });
+  it('limits the drawer to the viewport while leaving the workspace reachable', () => {
+    expect(panelWidthLimit('settings', 850)).toBe(754);
+    expect(panelWidthLimit('settings', 1440)).toBe(1200);
+    expect(panelWidthFromPointer(460, -400, 'left', 360, 754)).toBe(754);
+    expect(panelWidthFromPointer(460, 400, 'left', 360, 754)).toBe(360);
+  });
 });

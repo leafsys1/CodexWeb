@@ -25,7 +25,7 @@ export function PreviewDialog({entry,sessionId,workspaceRoot,onClose,onAttach,on
     onReference={onReference?()=>{onReference(entry);onClose();}:undefined} onAttach={onAttach?()=>{onAttach(entry);onClose();}:undefined}/>;
 }
 
-export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onReference, onClose }: { startPath: string; sessionId?: string; workspaceRoot?:string|null; onAttach?: (e: FileEntry) => void; onReference?: (e: FileEntry) => void; onClose: () => void }) {
+export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onReference, onClose, panelId = 'workspace-files-panel' }: { startPath: string; sessionId?: string; workspaceRoot?:string|null; onAttach?: (e: FileEntry) => void; onReference?: (e: FileEntry) => void; onClose: () => void; panelId?: string }) {
   const panel = usePanelWidth('files');
   const backButton = useRef<HTMLButtonElement>(null);
   const { t, lang } = useI18n();
@@ -120,7 +120,7 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
   return (
     <aside
       className={`files-panel ${dragging ? 'dragging' : ''}`}
-      id="workspace-files-panel"
+      id={panelId}
       style={{ '--files-panel-width': `${panel.width}px` } as CSSProperties}
       aria-label={t('files.title')}
       onDragOver={(e) => {
@@ -130,7 +130,7 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
       onDragLeave={() => setDragging(false)}
       onDrop={onDrop}
     >
-      <PanelResizer edge="left" controls="workspace-files-panel" label={t('layout.resizeFiles')} {...panel} onChange={panel.setWidth} onReset={panel.reset} />
+      <PanelResizer edge="left" controls={panelId} label={t('layout.resizeFiles')} {...panel} onChange={panel.setWidth} onReset={panel.reset} />
       <div className="panel-head">
         <button ref={backButton} type="button" className="btn ghost icon small phone-files-back" onClick={onClose} aria-label={t('common.back')}>
           <Icon name="chevronRight" size={18} />

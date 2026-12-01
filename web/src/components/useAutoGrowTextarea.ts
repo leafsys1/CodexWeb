@@ -1,8 +1,9 @@
 import { useLayoutEffect, type RefObject } from 'react';
 
 /** Keep long drafts visible without consuming the entire conversation viewport. */
-export function useAutoGrowTextarea(ref: RefObject<HTMLTextAreaElement | null>, value: string) {
+export function useAutoGrowTextarea(ref: RefObject<HTMLTextAreaElement | null>, value: string, mounted = true) {
   useLayoutEffect(() => {
+    if (!mounted) return;
     const el = ref.current;
     if (!el) return;
     let width = -1;
@@ -23,5 +24,5 @@ export function useAutoGrowTextarea(ref: RefObject<HTMLTextAreaElement | null>, 
       window.removeEventListener('resize', fit);
       window.visualViewport?.removeEventListener('resize', fit);
     };
-  }, [ref, value]);
+  }, [ref, value, mounted]);
 }

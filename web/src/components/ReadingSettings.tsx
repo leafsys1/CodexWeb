@@ -2,11 +2,9 @@ import { useState } from 'react';
 import { FONT_SIZES, getFontSize, setFontSize, type FontSize } from '../fontSize';
 import { READING_DENSITIES, READING_MODES, READING_SIZES, defaultReadingPreferences, getReadingPreferences, setReadingPreferences, type ReadingPreferences } from '../readingPreferences';
 import { useI18n } from '../i18n';
-import { Modal } from './ui';
 
-export function ReadingSettings() {
+export function ReadingControls() {
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
   const [preferences, setPreferences] = useState(getReadingPreferences);
   const [uiSize, setUiSize] = useState<FontSize>(getFontSize);
   const update = (patch: Partial<ReadingPreferences>) => {
@@ -18,15 +16,7 @@ export function ReadingSettings() {
     setReadingPreferences(next); setPreferences(next);
     setFontSize('100'); setUiSize('100');
   };
-  return <>
-    <button type="button" className="btn ghost small reading-settings-trigger" onClick={() => setOpen(true)}
-      aria-label={t('reading.settings')} title={t('reading.settings')} aria-haspopup="dialog">
-      <span className="reading-aa" aria-hidden="true">{t('reading.sample')}</span>
-      <span>{preferences.size}</span>
-    </button>
-    {open ? <Modal title={t('reading.settings')} onClose={() => setOpen(false)} className="reading-settings-dialog"
-      footer={<><button type="button" className="btn ghost small" onClick={reset}>{t('reading.reset')}</button>
-        <button type="button" className="btn primary small" onClick={() => setOpen(false)}>{t('common.close')}</button></>}>
+  return <div className="workspace-reading-controls">
       <fieldset className="reading-fieldset">
         <legend>{t('reading.mode')}</legend>
         <div className="reading-mode-grid">
@@ -57,6 +47,6 @@ export function ReadingSettings() {
           <p>{t('reading.previewText2')}</p></div>
         </div>
       </div>
-    </Modal> : null}
-  </>;
+      <div><button type="button" className="btn small" onClick={reset}>{t('reading.reset')}</button></div>
+  </div>;
 }

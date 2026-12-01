@@ -2,8 +2,8 @@ import { EditMessageDialog } from './EditMessageDialog';
 import { addMainAttachment, mainComposer, setMainDraftField, updateMainComposer, useMainDraftField, type MainDraft } from './mainChatDraft';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CommandResult, ConsoleProject, EffectiveSettings, FileEntry, ModelInfo, SavedPrompt, SessionInfo, SessionSettings, ThreadGoal, TurnKind } from '../../../../shared/api.js';
-import { ApiFailure, del, get, patch, post } from '../../api';
-import { navigate } from '../../router';
+import { ApiFailure, del, get, patch, post, qs } from '../../api';
+import { useAppActive, useNavigate, useLocation } from '../../router';
 import { useCodexStatus } from '../../codexStatus';
 import { TESTED_CODEX_VERSION, codexVersionMismatch } from '../../../../shared/codex.js';
 import { Menu, type MenuItem } from '../../components/Menu';
@@ -59,6 +59,9 @@ export function SessionView({
   onImport: () => void;
 }) {
   const { t } = useI18n();
+  const navigate = useNavigate();
+  const appActive = useAppActive();
+  const sessionAddress = useLocation();
   const { status } = useCodexStatus();
   const stream = useSessionStream(session.id, onSessionUpdated, searchTarget?.entryId);
   const attachments=useMainDraftField(session.id,'attachments');
@@ -74,11 +77,11 @@ export function SessionView({
   useEffect(() => {
     if (!sideChatTarget || session.sideChatParentId) return;
     setSideRequest({ id: ++sideRequestId.current, sessionId: sideChatTarget });
-    const params = new URLSearchParams(location.search);
+    const params = new URLSearchParams(sessionAddress.split('?', 2)[1]);
     params.delete('side');
     const query = params.toString();
     navigate(`/s/${session.id}${query ? '?' + query : ''}`, true);
-  }, [session.id, session.sideChatParentId, sideChatTarget]);
+  }, [navigate, session.id, session.sideChatParentId, sideChatTarget, sessionAddress]);
   const [filesOpen, setFilesOpen] = useState(() => {
     if (window.matchMedia('(max-width: 600px)').matches) return false;
     try {
@@ -188,7 +191,7 @@ export function SessionView({
   const viewOnly = keyCapped(key) && session.apiKey?.id !== key?.id;
   const canOpenSideChat = !viewOnly && !session.sideChatParentId && stream.live?.kind !== 'review';
   useEffect(() => {
-    if (!canOpenSideChat) return;
+    if (!appActive || !canOpenSideChat) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.code !== 'KeyS' || !event.altKey || !(event.ctrlKey || event.metaKey) || event.shiftKey ||
           event.isComposing || document.querySelector('dialog[open]')) return;
@@ -197,7 +200,7 @@ export function SessionView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [canOpenSideChat, openSideChat]);
+  }, [appActive, canOpenSideChat, openSideChat]);
   const disabledReason = viewOnly
     ? t('composer.viewOnly')
     : !status
@@ -301,7 +304,7 @@ export function SessionView({
       case '/resume':
         return onImport();
       case '/usage':
-        return navigate('/admin/codex');
+        return navigate('/admin/account');
       case '/experimental':
       case '/hooks':
       case '/plugins':
@@ -417,6 +420,12 @@ export function SessionView({
     { label: t('session.terminals'), icon: 'terminal', onSelect: () => setDialog('terminals'), disabled: !hasThread },
     { label: t('session.folder'), icon: 'folder', onSelect: () => setDialog('folder'), disabled: running },
     { label: t('session.export'), icon: 'download', onSelect: () => clientCommand('/export') },
+    ...(project && key && !keyCapped(key) ? [
+      { label: t('harness.newDshProjectSession'), icon: 'folderPlus' as const,
+        onSelect: () => navigate('/dsh' + qs({ project: project.id })) },
+      { label: t('harness.newAgyProjectSession'), icon: 'folderPlus' as const,
+        onSelect: () => navigate('/agy' + qs({ project: project.id })) },
+    ] : []),
     { label: t('session.feedback'), icon: 'message', onSelect: () => setDialog('feedback') },
     { label: t('session.fork'), icon: 'fork', onSelect: () => fork(null), disabled: running || !hasThread },
     { label: t('session.rewindLast'), icon: 'undo', onSelect: () => setRewinding(''), disabled: running || !hasThread },

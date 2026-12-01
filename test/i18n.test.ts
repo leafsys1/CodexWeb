@@ -14,6 +14,8 @@ const SAME_IN_BOTH = new Set([
   'codex.status',
   'lang.en',
   'lang.zh-CN',
+  'nav.dsh',
+  'nav.agy',
   'turn.codex',
   'turn.duration',
   'turn.unknownItem',
@@ -26,11 +28,14 @@ const SAME_IN_BOTH = new Set([
 ]);
 
 describe('translations', () => {
-  it('uses the CodexWeb brand and session navigation in both languages', () => {
+  it('uses the same application names in both languages', () => {
     expect(en['app.name']).toBe('CodexWeb');
     expect(zhCN['app.name']).toBe('CodexWeb');
-    expect(en['nav.console']).toBe('Sessions');
-    expect(zhCN['nav.console']).toBe('会话');
+    for (const strings of [en, zhCN]) {
+      expect(strings['nav.console']).toBe('Codex');
+      expect(strings['nav.dsh']).toBe('DeepSeek Harness');
+      expect(strings['nav.agy']).toBe('Antigravity');
+    }
   });
 
   it('has a Chinese string for every English key and nothing extra', () => {

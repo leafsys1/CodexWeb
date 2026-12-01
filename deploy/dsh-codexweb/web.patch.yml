@@ -1,0 +1,3 @@
+- insert:
+    - id: codexweb-session-navigation
+      name: ./host.mjs

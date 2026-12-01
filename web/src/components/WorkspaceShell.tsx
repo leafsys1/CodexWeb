@@ -1,0 +1,140 @@
+import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import type { AuthState } from '../../../shared/api.js';
+import { useI18n } from '../i18n';
+import { Icon } from '../icons';
+import { AppRouteContext, navigate, useBrowserAddress } from '../router';
+import { ConsolePage } from '../pages/console/ConsolePage';
+import { DshPage } from '../pages/DshPage';
+import { Spinner } from './ui';
+import './workspaceShell.css';
+
+const SettingsDrawer = lazy(() => import('../pages/admin/AdminPage').then(module => ({ default: module.SettingsDrawer })));
+const AgyPage = lazy(() => import('../pages/AgyPage').then(module => ({ default: module.AgyPage })));
+const apps = ['codex', 'dsh', 'agy'] as const;
+type WorkspaceApp = typeof apps[number];
+type Addresses = Record<WorkspaceApp, string>;
+const defaults: Addresses = { codex: '/', dsh: '/dsh', agy: '/agy' };
+const labels = { codex: 'nav.console', dsh: 'nav.dsh', agy: 'nav.agy' } as const;
+
+function appFor(address: string): WorkspaceApp | null {
+  const path = address.split(/[?#]/, 1)[0]!;
+  if (path === '/admin' || path.startsWith('/admin/')) return null;
+  if (path === '/dsh' || path.startsWith('/dsh/s/')) return 'dsh';
+  if (path === '/agy' || path.startsWith('/agy/s/')) return 'agy';
+  return 'codex';
+}
+
+function remembered(storage: string): { addresses: Addresses; active: WorkspaceApp } {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(storage) ?? '{}');
+    return {
+      addresses: {
+        codex: typeof saved.codex === 'string' && /^\/s\/[^/?#]+(?:\?[^#]*)?$/.test(saved.codex) ? saved.codex : '/',
+        dsh: typeof saved.dsh === 'string' && /^\/dsh\/s\/[\w-]{1,200}$/.test(saved.dsh) ? saved.dsh : '/dsh',
+        agy: typeof saved.agy === 'string' && /^\/agy\/s\/[^/?#]+$/.test(saved.agy) ? saved.agy : '/agy',
+      },
+      active: saved.active === 'dsh' || saved.active === 'agy' ? saved.active : 'codex',
+    };
+  } catch { return { addresses: defaults, active: 'codex' }; }
+}
+
+function RailLink({ href, label, active, children }: {
+  href: string; label: string; active: boolean; children: React.ReactNode;
+}) {
+  function open(event: MouseEvent<HTMLAnchorElement>) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate(href);
+  }
+  return <a href={href} className="workspace-rail-action" aria-label={label} aria-current={active ? 'page' : undefined} onClick={open}>
+    {children}
+    <span className="workspace-rail-tooltip" aria-hidden="true">{label}</span>
+  </a>;
+}
+
+export function WorkspaceShell({ auth, onAuth, onSignOut }: {
+  auth: AuthState; onAuth: (next: AuthState) => void; onSignOut: () => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const storage = 'cc.harness.destinations.' + auth.key?.id;
+  const address = useBrowserAddress();
+  const requestedApp = appFor(address);
+  const [initial] = useState(() => remembered(storage));
+  const [lastActive, setLastActive] = useState(initial.active);
+  const [addresses, setAddresses] = useState<Addresses>(initial.addresses);
+  const active = requestedApp ?? lastActive;
+  const [visited, setVisited] = useState<ReadonlySet<WorkspaceApp>>(() => new Set([active]));
+  const current = useRef(requestedApp);
+  current.current = requestedApp;
+
+  useLayoutEffect(() => {
+    if (!requestedApp) return;
+    setLastActive(requestedApp);
+    setAddresses(old => old[requestedApp] === address ? old : { ...old, [requestedApp]: address });
+    setVisited(old => old.has(requestedApp) ? old : new Set([...old, requestedApp]));
+  }, [address, requestedApp]);
+
+  useLayoutEffect(() => {
+    const options = { ...addresses, active: lastActive };
+    const previous = remembered(storage).addresses;
+    for (const app of apps) {
+      if (new URLSearchParams(options[app].split('?')[1]).has('project')) options[app] = previous[app];
+    }
+    try { sessionStorage.setItem(storage, JSON.stringify(options)); } catch { /* unavailable storage */ }
+  }, [addresses, lastActive, storage]);
+
+  const goFrom = useCallback((source: WorkspaceApp, target: string, replace?: boolean) => {
+    if (current.current === source) navigate(target, replace);
+    else if (appFor(target) === source) {
+      setAddresses(old => old[source] === target ? old : { ...old, [source]: target });
+    }
+  }, []);
+  const scoped = useMemo(() => ({
+    codex: (target: string, replace?: boolean) => goFrom('codex', target, replace),
+    dsh: (target: string, replace?: boolean) => goFrom('dsh', target, replace),
+    agy: (target: string, replace?: boolean) => goFrom('agy', target, replace),
+  }), [goFrom]);
+  const closeSettings = () => {
+    // Legacy admin URLs also use the drawer. Return to the exact app address underneath it.
+    navigate(addresses[active], true);
+  };
+
+  return <div className="workspace-shell">
+    <aside className="workspace-rail">
+      <nav className="workspace-rail-apps" aria-label={t('workspace.apps')}>
+        {apps.map(app => <RailLink key={app} href={requestedApp === app ? address : addresses[app]}
+          label={t(labels[app])} active={active === app}>
+          {app === 'codex' ? <>
+            <img className="brand-logo brand-logo-light" src="/codex-logo.webp" alt="" />
+            <img className="brand-logo brand-logo-dark" src="/codex-logo-dark.webp" alt="" />
+          </> : <span className={`workspace-app-mark workspace-app-mark-${app}`} aria-hidden="true" />}
+        </RailLink>)}
+      </nav>
+      <div className="workspace-rail-bottom">
+        <RailLink href="/admin" label={t('workspace.settings')} active={!requestedApp && !address.startsWith('/admin/profile')}>
+          <Icon name="settings" size={19} />
+        </RailLink>
+        <RailLink href="/admin/profile" label={t('workspace.profile')} active={!requestedApp && address.startsWith('/admin/profile')}>
+          <Icon name="user" size={19} />
+        </RailLink>
+      </div>
+    </aside>
+    <div className="workspace-stage">
+      {apps.map(app => visited.has(app) || active === app ? (
+        <div className="workspace-layer" key={app} data-workspace-app={app} data-active={active === app}
+          aria-hidden={active === app ? undefined : true} inert={active !== app}>
+          <AppRouteContext.Provider value={{ address: requestedApp === app ? address : addresses[app], active: active === app, navigate: scoped[app] }}>
+            {app === 'codex' ? <ConsolePage /> : app === 'dsh' ? <DshPage active={active === app} /> : (
+              <Suspense fallback={<main className="center-page"><Spinner label={t('common.loading')} /></main>}>
+                <AgyPage active={active === app} admin={auth.admin} />
+              </Suspense>
+            )}
+          </AppRouteContext.Provider>
+        </div>
+      ) : null)}
+    </div>
+    {!requestedApp ? <Suspense fallback={null}>
+      <SettingsDrawer address={address} auth={auth} onAuth={onAuth} onClose={closeSettings} onSignOut={onSignOut} />
+    </Suspense> : null}
+  </div>;
+}

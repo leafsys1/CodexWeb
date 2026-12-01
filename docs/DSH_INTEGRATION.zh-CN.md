@@ -269,3 +269,9 @@ unset DSH_ENTRY
 实现与历史证据范围见 [DSH 更新记录](fixes/2026-11-16-dsh-integration.md)；当前会话阅读功能见 [2026-11-17 更新记录](fixes/2026-11-17-conversation-reading.md)。本次截图重新使用当前上线的前端、独立 DSH_HOME 和合成会话生成，不包含生产数据。
 
 上游资料：[DSH 项目](https://github.com/deepseek-ai/deepseek-harness)、[子路径部署说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/public-deployments.md)。上游主分支可能已变化，本文的服务参数与认证描述以明确记录的适配版本及本仓库实现为准。
+
+## 工作区会话导航
+
+统一导航栏会保留原生 DSH 页面。使用兼容的 DSH Web 时，可通过仓库中的 `deploy/dsh-codexweb/web.patch.yml` 启用会话直达及项目联动。
+
+以 `dsh --patch /absolute/path/to/deploy/dsh-codexweb/web.patch.yml --profile web` 启动，保留现有 `DSH_HOME`、监听地址和端口，随后按部署方式重启 DSH。展开会话链接后，可以从原生 DSH 页面切换会话；CodexWeb 随之更新链接。未启用插件时，仍可在原生 DSH 页面选择会话。

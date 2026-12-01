@@ -147,7 +147,7 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
   app.get('/api/projects', async req => {
     const scope = scopeOf(req);
     const ws = await scope.workspace();
-    return { projects: projectsInScope(deps, namespace(scope, ws)) };
+    return { projects: projectsInScope(deps, namespace(scope, ws)), workspaceRoot: ws.realRoot };
   });
 
   app.get('/api/projects/directories', async (req): Promise<ProjectDirectoryListing> => {

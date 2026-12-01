@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ContextWindowUsage } from '../../../../shared/api.js';
 import { fmtNumber } from '../../format';
 import { useI18n } from '../../i18n';
+import { useAppActive } from '../../router';
 import './contextWindow.css';
 
 // Use the same compact token units in both languages, as in the Codex composer.
@@ -14,7 +15,8 @@ export function ContextWindowMeter({ usage }: { usage: ContextWindowUsage | null
   const meter = useRef<HTMLDivElement>(null);
   const tooltip = useRef<HTMLDivElement>(null);
   const [display, setDisplay] = useState<'closed' | 'preview' | 'pinned'>('closed');
-  const open = display !== 'closed';
+  const active = useAppActive();
+  const open = active && display !== 'closed';
   const percent = usage && usage.maxTokens !== null && usage.maxTokens > 0
     ? Math.round(100 * usage.usedTokens / usage.maxTokens)
     : null;

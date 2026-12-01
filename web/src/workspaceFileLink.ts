@@ -3,7 +3,7 @@ import { fileUrl } from './api.js';
 export interface MarkdownWorkspace {
   root: string | null;
   base: string | null;
-  sessionId: string;
+  sessionId?: string;
 }
 
 const PREVIEWABLE = /\.(?:pdf|txt|md|log|csv|tsv|json|toml|ya?ml|xml|ini|html?|css|[cm]?js|jsx?|tsx?|py|rs|go|java|c|h|cpp|sh|rb|php|sql|png|jpe?g|gif|webp|avif|bmp|ico|svg|mp[34]|m4[av]|mov|webm|og[agv]|mkv|wav|opus|aac|flac)$/i;
