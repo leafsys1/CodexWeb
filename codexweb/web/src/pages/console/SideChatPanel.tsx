@@ -7,6 +7,7 @@ import type { EffectiveSettings, ModelInfo, SessionInfo, SessionSettings } from 
 import { ApiFailure, del, get, patch, post } from '../../api';
 import { ErrorAlert, Spinner } from '../../components/ui';
 import { useI18n } from '../../i18n';
+import { useAppActive } from '../../router';
 import { Icon } from '../../icons';
 import { fmtDateTime } from '../../format';
 import { AsyncQuestionsProvider } from './Questions';
@@ -18,6 +19,8 @@ import { ModelPicker } from './ModelPicker';
 import { SubagentsButton } from './SubagentsPanel';
 import { AttachButton, AttachmentChip, AttachmentProgress, pasteAttachments, type Attachment } from './ComposerAttachments';
 import { attachSideFiles, discardSideDraft, emptyDraft, sideComposer, updateSideComposer, useSideComposer } from './sideChatDraft';
+import { forgetConversationView, saveSidePanel, sidePanelState, useConversationPosition } from './conversationViewState';
+import { RetainedConversation } from './RetainedConversation';
 import './sideChat.css';
 
 export interface SideChatRequest {
@@ -25,6 +28,7 @@ export interface SideChatRequest {
   prompt?: string;
   quote?: string;
   sessionId?: string;
+  restore?: boolean;
 }
 
 interface OpenChat {
@@ -59,17 +63,20 @@ function mergeSessions(list: SessionInfo[], additions: SessionInfo[]) {
     .sort((a, b) => b.createdAt - a.createdAt);
 }
 
-export function SideChatPanel({ parent, models, workspaceRoot, onClose, request, disabledReason }: {
+export function SideChatPanel({ parent, models, workspaceRoot, onClose, request, disabledReason, liveUpdates }: {
   parent: SessionInfo;
   models: ModelInfo[];
   workspaceRoot: string | null;
   onClose: () => void;
   request: SideChatRequest;
   disabledReason: string | null;
+  liveUpdates: boolean;
 }) {
   const panel = usePanelWidth('sideChat');
   const { t, lang } = useI18n();
+  const active = useAppActive();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [visited, setVisited] = useState(() => new Set<string>());
   const [history, setHistory] = useState<SessionInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [openError, setOpenError] = useState<unknown>(null);
@@ -86,6 +93,14 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
   const sequence = useRef(0);
   const lastRequest = useRef<number | null>(null);
   const base = `/api/sessions/${parent.id}`;
+  const panelId = `side-chat-panel-${parent.id}`;
+  const headingId = `side-chat-heading-${parent.id}`;
+  const conversationId = `side-chat-conversation-${parent.id}`;
+  const rememberSelection = useCallback((id: string | null) => {
+    setSelectedId(id);
+    if (id) setVisited(prev => prev.has(id) ? prev : new Set(prev).add(id));
+    saveSidePanel(parent.id, { childId: id });
+  }, [parent.id]);
 
   useEffect(() => {
     mounted.current = true;
@@ -117,16 +132,17 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
     try {
       const pending = pendingDeletes.get(parent.id);
       if (pending) await pending.catch(() => undefined);
-      let child: SessionInfo;
-      if (action.sessionId) {
+      let child: SessionInfo | undefined;
+      const target = action.sessionId ?? (action.newChatId ? null : sidePanelState(parent.id).childId);
+      if (target) {
         const children = await loadHistory();
-        const match = children.find(s => s.id === action.sessionId);
-        if (!match) throw new ApiFailure(404, 'session_not_found');
-        child = match;
-      } else {
+        child = children.find(s => s.id === target);
+        if (!child && action.sessionId) throw new ApiFailure(404, 'session_not_found');
+      }
+      if (!child) {
         const res = await post<{ session: SessionInfo }>(`${base}/side-chat`, action.newChatId ? { newChatId: action.newChatId } : {});
         child = res.session;
-        setHistory(prev => mergeSessions(prev, [child]));
+        setHistory(prev => mergeSessions(prev, [res.session]));
         await loadHistory().catch(setHistoryError);
       }
       if (action.prompt || action.quote) {
@@ -142,18 +158,18 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
           }
         }
       }
-      if (version === sequence.current) setSelectedId(child.id);
+      if (mounted.current && version === sequence.current) rememberSelection(child.id);
     } catch (error) {
       if (version === sequence.current) setOpenError(error);
     } finally {
       if (version === sequence.current) setLoading(false);
     }
-  }, [base, parent.id, disabledReason, loadHistory]);
+  }, [base, parent.id, disabledReason, loadHistory, rememberSelection]);
 
   useEffect(() => {
     if (lastRequest.current === request.id) return;
     lastRequest.current = request.id;
-    closeButton.current?.focus({ preventScroll: true });
+    if (!request.restore) closeButton.current?.focus({ preventScroll: true });
     const prompt = request.prompt?.trim();
     void open({ sessionId: request.sessionId, newChatId: prompt || request.quote ? freshChatId() : undefined, prompt, quote: request.quote });
   }, [request, open]);
@@ -166,9 +182,9 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
   const close = useCallback(() => {
     onClose();
     requestAnimationFrame(() => {
-      if (document.activeElement === document.body) document.getElementById('side-chat-toggle')?.focus({ preventScroll: true });
+      if (document.activeElement === document.body) document.getElementById(`side-chat-toggle-${parent.id}`)?.focus({ preventScroll: true });
     });
-  }, [onClose]);
+  }, [onClose, parent.id]);
 
   const refreshTabs = useCallback(() => {
     if (loading || pendingDeletes.has(parent.id)) return;
@@ -177,25 +193,28 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
       if (version !== sequence.current || !selectedId || children.some(child => child.id === selectedId)) return;
       // The tab may have been deleted in another browser while this one was away.
       discardSideDraft(selectedId);
+      forgetConversationView(selectedId);
       if (children.length) {
-        setSelectedId(children[0]!.id);
+        rememberSelection(children[0]!.id);
         setInitialSendError(null);
         setOpenError(null);
       } else {
+        rememberSelection(null);
         close();
       }
     }).catch(setHistoryError);
-  }, [loading, parent.id, selectedId, loadHistory, close]);
+  }, [loading, parent.id, selectedId, loadHistory, close, rememberSelection]);
 
   useEffect(() => {
+    if (!active) return;
     window.addEventListener('focus', refreshTabs);
     return () => window.removeEventListener('focus', refreshTabs);
-  }, [refreshTabs]);
+  }, [active, refreshTabs]);
 
   function selectTab(child: SessionInfo) {
     if (loading || pendingDeletes.has(parent.id)) return;
     ++sequence.current;
-    setSelectedId(child.id);
+    rememberSelection(child.id);
     setInitialSendError(null);
     setOpenError(null);
     setDeleteError(null);
@@ -221,6 +240,7 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
       if (mounted.current) setDeletingId(null);
     }
     discardSideDraft(child.id);
+    forgetConversationView(child.id);
     if (!mounted.current) return;
     ++historyRevision.current;
     setHistory(prev => prev.filter(entry => entry.id !== child.id));
@@ -228,24 +248,25 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
     const index = history.findIndex(entry => entry.id === child.id);
     const next = history[index + 1] ?? history[index - 1];
     if (next) {
-      setSelectedId(next.id);
+      rememberSelection(next.id);
       setInitialSendError(null);
     } else {
+      rememberSelection(null);
       close();
     }
   }
 
-  return <aside id="side-chat-panel" className="side-chat-panel" style={{ '--side-chat-width': panel.width + 'px' } as CSSProperties} aria-labelledby="side-chat-heading"
+  return <aside id={panelId} className="side-chat-panel" style={{ '--side-chat-width': panel.width + 'px' } as CSSProperties} aria-labelledby={headingId}
     onKeyDown={event => {
       if (event.key === 'Escape' && !event.nativeEvent.isComposing && !event.currentTarget.querySelector('.popover-panel') && !(event.target as Element).closest('dialog, select')) {
         event.preventDefault();
         close();
       }
     }}>
-    <PanelResizer edge="left" controls="side-chat-panel" label={t('layout.resizeSideChat')} {...panel} onChange={panel.setWidth} onReset={panel.reset} />
+    <PanelResizer edge="left" controls={panelId} label={t('layout.resizeSideChat')} {...panel} onChange={panel.setWidth} onReset={panel.reset} />
     <header className="panel-head">
       <Icon name="message" size={17} />
-      <h2 id="side-chat-heading">{t('sideChat.title')}</h2>
+      <h2 id={headingId}>{t('sideChat.title')}</h2>
       {parent.running ? <span className="side-chat-running"><span className="spinner" />{t('sideChat.parentRunning')}</span> : null}
       {session && !loading ? <SubagentsButton key={session.id} session={session} workspaceRoot={workspaceRoot} compact /> : null}
       <button type="button" className="btn ghost icon small" disabled={loading || !!deletingId || !!disabledReason} onClick={() => void open({ newChatId: freshChatId() })} aria-label={t('sideChat.new')} title={t('sideChat.new')}><Icon name="plus" size={16} /></button>
@@ -257,7 +278,7 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
         const name = child.title || t('sideChat.new');
         const deleteLabel = t('sideChat.deleteTab', { title: name });
         return <div className="side-chat-tab" role="presentation" key={child.id} data-selected={selected}>
-          <button type="button" role="tab" id={`side-tab-${child.id}`} aria-selected={selected} aria-controls="side-chat-conversation"
+          <button type="button" role="tab" id={`side-tab-${child.id}`} aria-selected={selected} aria-controls={conversationId}
             tabIndex={selected ? 0 : -1} disabled={loading || !!deletingId}
             title={`${name} · ${fmtDateTime(lang, child.createdAt)}`} onClick={() => selectTab(child)}
             onKeyDown={event => {
@@ -284,19 +305,24 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
         ? <div className="alert warn" role="alert">{t('sideChat.stopBeforeDelete')}</div> : <ErrorAlert error={deleteError} />}
     </div> : null}
     {historyError ? <div className="side-chat-status"><ErrorAlert error={historyError} /><button className="btn small" type="button" onClick={() => void loadHistory().catch(setHistoryError)}>{t('common.retry')}</button></div> : null}
-    <div className="side-chat-conversation" id="side-chat-conversation" role="tabpanel" aria-labelledby={session ? `side-tab-${session.id}` : 'side-chat-heading'}
+    <div className="side-chat-conversation" id={conversationId} role="tabpanel" aria-labelledby={session ? `side-tab-${session.id}` : headingId}
       inert={!!deletingId && deletingId === selectedId}>
     {openError ? <div className="side-chat-status">
       <ErrorAlert error={openError} />
       <button className="btn small" type="button" onClick={() => void open(lastAction.current)}>{t('common.retry')}</button>
-    </div> : loading ? <div className="side-chat-status"><Spinner label={t('common.loading')} /></div> : session ?
-      <SideConversation key={session.id} session={session} models={models} workspaceRoot={workspaceRoot} disabledReason={disabledReason}
-        initialError={initialSendError} onUpdated={updateSession} onMissing={refreshTabs} /> : null}
+    </div> : loading ? <div className="side-chat-status"><Spinner label={t('common.loading')} /></div> : null}
+    {history.filter(child => visited.has(child.id)).map(child => {
+      const current = !loading && !openError && child.id === selectedId;
+      return <RetainedConversation key={child.id} current={current} className="retained-side-conversation">
+        <SideConversation session={child} models={models} workspaceRoot={workspaceRoot} disabledReason={disabledReason} restore={request.restore}
+          initialError={current ? initialSendError : null} onUpdated={updateSession} onMissing={refreshTabs} liveUpdates={current && liveUpdates} />
+      </RetainedConversation>;
+    })}
     </div>
   </aside>;
 }
 
-function SideConversation({ session, models, workspaceRoot, disabledReason, initialError, onUpdated, onMissing }: {
+function SideConversation({ session, models, workspaceRoot, disabledReason, initialError, onUpdated, onMissing, restore, liveUpdates }: {
   session: SessionInfo;
   models: ModelInfo[];
   workspaceRoot: string | null;
@@ -304,11 +330,16 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
   initialError: unknown;
   onUpdated: (session: SessionInfo) => void;
   onMissing: () => void;
+  restore?: boolean;
+  liveUpdates: boolean;
 }) {
   const { t } = useI18n();
-  const stream = useSessionStream(session.id, onUpdated);
+  const active = useAppActive();
+  const position = useConversationPosition(session.id);
+  const { scroller, atBottom, resetToLatest } = position;
+  const stream = useSessionStream(session.id, onUpdated, undefined, position.resumeEntryId, liveUpdates);
   const { optimistic, addSteer } = stream;
-  const historyEntries = useHistoryWithoutLiveItems(stream.entries, stream.live);
+  const historyEntries = useHistoryWithoutLiveItems(stream.entries, stream.hasNewer ? null : stream.live);
   const running = stream.connected ? !!stream.live : session.running;
   const canSteer = stream.live?.kind === 'prompt' || stream.live?.kind === 'auto';
   const { draft, upload, sending, error: draftError } = useSideComposer(session.id);
@@ -322,19 +353,16 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
   const settingsRevision = useRef(0);
   const input = useRef<HTMLTextAreaElement>(null);
   useAutoGrowTextarea(input, draft.text);
-  const scroller = useRef<HTMLDivElement>(null);
-  const atBottom = useRef(true);
   const base = `/api/sessions/${session.id}`;
 
   useEffect(() => {
-    if (window.matchMedia('(min-width: 601px) and (pointer: fine)').matches && !document.activeElement?.closest('.side-chat-tabs')) {
+    if (active && !restore && window.matchMedia('(min-width: 601px) and (pointer: fine)').matches && !document.activeElement?.closest('.side-chat-tabs')) {
       input.current?.focus({ preventScroll: true });
     }
   }, []);
   useLayoutEffect(() => {
-    const el = scroller.current;
-    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
-  }, [stream.entries, stream.live, stream.questions, stream.approvals]);
+    position.sync(stream.loaded, stream.hasNewer);
+  });
 
   const settingsKey = JSON.stringify(session.settings);
   const readSettings = useCallback(async () => {
@@ -388,11 +416,11 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
     // A message submitted right after a selection must use the confirmed model.
     const settingsSave = pendingSettings.get(session.id);
     if (settingsSave) await settingsSave;
-    atBottom.current = true;
     const body = { text, attachments: attachments.map(file => file.path) };
     if (!running && !stream.queue.queue.length) {
       try {
         const turn = await post<Started>(`${base}/turns`, body);
+        resetToLatest();
         optimistic(turn.requestId, turn.turnId, text);
         return;
       } catch (ex) {
@@ -400,13 +428,14 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
       }
     }
     await post(`${base}/queue`, body);
-  }, [base, session.id, running, stream.queue.queue.length, optimistic]);
+    resetToLatest();
+  }, [base, session.id, running, stream.queue.queue.length, optimistic, resetToLatest]);
 
   const steerText = useCallback(async (text: string) => {
     const reply = await post<{ recordedAt?: number }>(`${base}/steer`, { text });
-    atBottom.current = true;
+    resetToLatest();
     addSteer(text, reply.recordedAt);
-  }, [base, addSteer]);
+  }, [base, addSteer, resetToLatest]);
   const answerAsync = running ? steerText : sendText;
 
   const questionIds = JSON.stringify((stream.live?.items ?? []).filter(entry => asyncQuestions(entry.item).length).map(entry => entry.item.id));
@@ -455,13 +484,16 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
 
   return <AsyncQuestionsProvider sessionId={session.id} onAnswer={ctx.answerAsync}>
     <div className="side-chat-history transcript" ref={scroller}
-      onScroll={event => { const el = event.currentTarget; atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
+      onScroll={event => position.onScroll(event.currentTarget, stream.hasNewer, !stream.loaded)}>
       <div className="transcript-inner">
         {!stream.loaded ? <Spinner label={t('common.loading')} /> : null}
         <ErrorAlert error={stream.error} />
         {stream.hasMore ? <button type="button" className="btn small" onClick={() => { atBottom.current = false; void stream.loadOlder(); }}>{t('session.loadOlder')}</button> : null}
         <History entries={historyEntries} ctx={ctx} />
-        {stream.live ? <LiveTurnView live={stream.live} approvals={stream.approvals} questions={stream.questions} reviews={stream.reviews} ctx={ctx} /> : <PendingQuestions questions={stream.questions} />}
+        {stream.hasNewer ? <div className="row">
+          <button type="button" className="btn small" onClick={() => void stream.loadNewer()}>{t('search.newer')}</button>
+          <button type="button" className="btn small" onClick={resetToLatest}>{t('search.latest')}</button>
+        </div> : stream.live ? <LiveTurnView live={stream.live} approvals={stream.approvals} questions={stream.questions} reviews={stream.reviews} ctx={ctx} /> : <PendingQuestions questions={stream.questions} />}
         {stream.loaded && !stream.error && !running && !stream.entries.length ? <p className="side-chat-empty">{t('sideChat.empty')}</p> : null}
         {!stream.connected && stream.loaded ? <Spinner label={t('turn.reconnecting')} /> : null}
       </div>

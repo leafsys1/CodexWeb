@@ -1,7 +1,7 @@
 import { attachMainFiles, clearSentDraft, mainComposer, setMainDraftField, updateMainComposer, useMainComposer } from './mainChatDraft';
 import { useAutoGrowTextarea } from '../../components/useAutoGrowTextarea';
 import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
-import type { ContextWindowUsage, EffectiveSettings, ModelInfo, QueuedPrompt, SavedPrompt, SessionInfo, SessionSettings, SkillInfo } from '../../../../shared/api.js';
+import type { ContextWindowUsage, EffectiveSettings, ModelInfo, PromptQueueState, SavedPrompt, SessionInfo, SessionSettings, SkillInfo } from '../../../../shared/api.js';
 import { AttachButton, AttachmentChip, AttachmentProgress, pasteAttachments, type Attachment } from './ComposerAttachments';
 export type { Attachment } from './ComposerAttachments';
 import { Menu } from '../../components/Menu';
@@ -10,6 +10,7 @@ import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
 import { ModelPicker } from './ModelPicker';
 import { ContextWindowMeter } from './ContextWindowMeter';
+import { usePromptHistory } from './usePromptHistory';
 import { CLIENT_COMMANDS, COMPOSER_COMMANDS, commandKey, ImageUrlDialog, MentionDialog, SkillsDialog, type ClientCommand } from './SessionTools';
 
 export interface PromptExtras {
@@ -74,7 +75,7 @@ export function Composer({
   setAttachments: (next: Attachment[] | ((prev: Attachment[]) => Attachment[])) => void;
   mentions: Array<{ path: string; name: string }>;
   setMentions: (next: Array<{ path: string; name: string }> | ((prev: Array<{ path: string; name: string }>) => Array<{ path: string; name: string }>)) => void;
-  queue: { queue: QueuedPrompt[]; paused: boolean };
+  queue: PromptQueueState;
   savedPrompts: SavedPrompt[];
   onSend: (text: string, extras: PromptExtras) => Promise<void>;
   onQueue: (text: string, extras: PromptExtras) => Promise<void>;
@@ -100,6 +101,7 @@ export function Composer({
   const [menuIndex, setMenuIndex] = useState(0);
   const [menuDismissed, setMenuDismissed] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const promptHistory = usePromptHistory(session.id, textarea, setText, setError);
   const lastEditEscape=useRef(0);
   const menuList = useRef<HTMLUListElement>(null);
   useAutoGrowTextarea(textarea, text);
@@ -121,9 +123,9 @@ export function Composer({
     ...savedPrompts.map((p) => `/prompts:${p.name}`),
   ], [savedPrompts, onSideChat]);
   const matches = useMemo(() => {
-    if (menuDismissed || !/^[/!][a-z:_-]*$/i.test(text)) return [];
+    if (promptHistory.browsing || menuDismissed || !/^[/!][a-z:_-]*$/i.test(text)) return [];
     return allCommands.filter((c) => c.startsWith(text) || (text === '!' && c === '!'));
-  }, [text, menuDismissed, allCommands]);
+  }, [text, menuDismissed, allCommands, promptHistory.browsing]);
   useEffect(() => setMenuIndex(0), [matches.length]);
   useEffect(() => {
     menuList.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
@@ -251,6 +253,7 @@ export function Composer({
         return;
       }
     }
+    if (promptHistory.onKey(e)) return;
     if (e.key === 'Enter' && !e.altKey && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       if (e.repeat) return;
@@ -278,7 +281,7 @@ export function Composer({
           <div className="queue-list" aria-label={t('queue.title')}>
             <div className="queue-head">
               <Icon name="layers" size={14} />
-              <span>{queue.paused ? t('queue.paused') : t('queue.title')}</span>
+              <span role="status">{queue.paused ? t('queue.paused') : t('queue.title')}</span>
               {queue.paused && !running ? (
                 <button type="button" className="btn small" onClick={() => void onResumeQueue().catch(setError)}>
                   <Icon name="play" size={13} />
@@ -286,6 +289,7 @@ export function Composer({
                 </button>
               ) : null}
             </div>
+            {queue.blocked ? <div className="queue-item muted" role="status">{t(`error.${queue.blocked}`)}</div> : null}
             {queue.queue.map((q) => (
               <div className="queue-item" key={q.id}>
                 <span className="clip-text">{q.text || t('queue.attachmentsOnly')}</span>
@@ -361,14 +365,20 @@ export function Composer({
                 ))}
               </ul>
             ) : null}
-            <label className="sr-only" htmlFor="composer-text">
+            <label className="sr-only" htmlFor={`composer-text-${session.id}`}>
               {running ? t('composer.steerPlaceholder') : t('composer.placeholder')}
             </label>
             <textarea
-              id="composer-text"
+              id={`composer-text-${session.id}`}
               ref={textarea}
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => {
+                promptHistory.reset();
+                setText(e.target.value);
+              }}
+              onBlur={promptHistory.reset}
+              onCompositionStart={promptHistory.reset}
+              onPointerDown={promptHistory.reset}
               onKeyDown={onKey}
               onPaste={event => { if (canAttach) pasteAttachments(event, upload); }}
               placeholder={running ? t('composer.steerPlaceholder') : t('composer.placeholder')}

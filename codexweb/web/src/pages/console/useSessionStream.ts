@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
-import type { ActiveTurnSnapshot, ApprovalInfo, AutoReview, ContextWindowUsage, LiveItem, PendingQuestion, QueuedPrompt, ServerEvent, SessionInfo, ThreadGoal, TranscriptEntry, TranscriptPage, TurnKind } from '../../../../shared/api.js';
+import type { ActiveTurnSnapshot, ApprovalInfo, AutoReview, ContextWindowUsage, LiveItem, PendingQuestion, PromptQueueState, ServerEvent, SessionInfo, ThreadGoal, TranscriptEntry, TranscriptPage, TurnKind } from '../../../../shared/api.js';
 import type { ThreadItem, TokenUsageBreakdown, TurnPlanStep } from '../../../../shared/codex.js';
-import { authEvents, get, qs } from '../../api';
+import { ApiFailure, authEvents, get, qs } from '../../api';
 
 export interface LiveTurn {
   requestId: string;
@@ -30,7 +30,7 @@ interface State {
   questions: PendingQuestion[];
   /** Automatic reviews of the running turn's approval requests. */
   reviews: AutoReview[];
-  queue: { queue: QueuedPrompt[]; paused: boolean };
+  queue: PromptQueueState;
   /** Latest goal from the stream; undefined until Codex reports one. */
   goal: ThreadGoal | null | undefined;
   supportsGoalUpdate: boolean | undefined;
@@ -39,7 +39,7 @@ interface State {
 
 type Action =
   | { type: 'reset' }
-  | { type: 'history'; entries: TranscriptEntry[]; hasMore: boolean; hasNewer?: boolean; latestId?: number; preserveContext?: boolean; clearLive?: string }
+  | { type: 'history'; entries: TranscriptEntry[]; hasMore: boolean; hasNewer?: boolean; latestId?: number; preserveContext?: boolean; reconnect?: boolean; clearLive?: string }
   | { type: 'older'; entries: TranscriptEntry[]; hasMore: boolean }
   | { type: 'newer'; entries: TranscriptEntry[]; hasNewer: boolean }
   | { type: 'error'; error: unknown }
@@ -165,7 +165,7 @@ function applyEvent(state: State, ev: ServerEvent): State {
     case 'goal_updated':
       return { ...state, goal: ev.goal };
     case 'queue_updated':
-      return { ...state, queue: { queue: ev.queue, paused: ev.paused } };
+      return { ...state, queue: { queue: ev.queue, paused: ev.paused, blocked: ev.blocked } };
     case 'auto_review': {
       const rest = state.reviews.filter((r) => r.reviewId !== ev.review.reviewId);
       return { ...state, reviews: [...rest, ev.review] };
@@ -185,11 +185,14 @@ function reducer(state: State, action: Action): State {
       return initial;
     case 'history': {
       const clear = action.clearLive !== undefined && state.live && (state.live.requestId === action.clearLive || state.live.requestId === '');
-      const entries = action.preserveContext ? mergeEntries(state.entries, action.entries) : action.entries;
+      const older = action.reconnect && action.hasMore && action.entries.length > 0
+        ? state.entries.filter(entry => entry.id < action.entries[0]!.id)
+        : [];
+      const entries = action.preserveContext ? mergeEntries(state.entries, action.entries) : [...older, ...action.entries];
       return {
         ...state,
         entries,
-        hasMore: action.preserveContext && state.entries.length && action.entries.length && state.entries[0]!.id < action.entries[0]!.id ? state.hasMore : action.hasMore,
+        hasMore: entries.length && action.entries.length && entries[0]!.id < action.entries[0]!.id ? state.hasMore : action.hasMore,
         hasNewer: action.latestId !== undefined ? (entries.at(-1)?.id ?? 0) < action.latestId : (action.hasNewer ?? false),
         loaded: true,
         error: null,
@@ -225,9 +228,10 @@ const EVENT_TYPES: Array<ServerEvent['type']> = [
 ];
 
 /** History from the API plus the live SSE stream for one session. */
-export function useSessionStream(sessionId: string | null, onSessionUpdated: (s: SessionInfo) => void, focusEntryId?: number) {
+export function useSessionStream(sessionId: string | null, onSessionUpdated: (s: SessionInfo) => void, focusEntryId?: number, resumeEntryId?: number, subscribed = true) {
   const [state, dispatch] = useReducer(reducer, initial);
-  const viewKey = `${sessionId}:${focusEntryId ?? 'latest'}`;
+  const anchor = focusEntryId ?? resumeEntryId;
+  const viewKey = `${sessionId}:${anchor ?? 'latest'}`;
   const activeView = useRef(viewKey);
   activeView.current = viewKey;
   const queue = useRef<ServerEvent[]>([]);
@@ -235,6 +239,7 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
   const goalRevision = useRef(0);
   const latestGoalRead = useRef(0);
   const onUpdated = useRef(onSessionUpdated);
+  const connectedView = useRef<string | null>(null);
   onUpdated.current = onSessionUpdated;
 
   // A native goal notification can arrive while a snapshot read is in flight.
@@ -249,17 +254,26 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
   }, [sessionId, viewKey]);
 
   const loadHistory = useCallback(
-    async (clearLive?: string) => {
+    async (clearLive?: string, rewritten = false, reconnect = false) => {
       if (!sessionId) return;
       try {
-        const res = await get<TranscriptPage>(`/api/sessions/${sessionId}/history${qs({ limit: PAGE, around: focusEntryId })}`);
+        const url = `/api/sessions/${sessionId}/history`;
+        let preserveContext = anchor !== undefined;
+        let res;
+        try {
+          res = await get<TranscriptPage>(url + qs({ limit: PAGE, around: anchor }));
+        } catch (error) {
+          if (!preserveContext || focusEntryId !== undefined || !(error instanceof ApiFailure && error.code === 'not_found')) throw error;
+          preserveContext = false;
+          res = await get<TranscriptPage>(url + qs({ limit: PAGE }));
+        }
         if (activeView.current !== viewKey) return;
-        dispatch({ type: 'history', ...res, preserveContext: focusEntryId !== undefined, clearLive });
+        dispatch({ type: 'history', ...res, preserveContext: !rewritten && (preserveContext || clearLive !== undefined), reconnect, clearLive });
       } catch (err) {
         if (activeView.current === viewKey) dispatch({ type: 'error', error: err });
       }
     },
-    [sessionId, focusEntryId, viewKey],
+    [sessionId, anchor, focusEntryId, viewKey],
   );
 
   const loadOlder = useCallback(async () => {
@@ -284,12 +298,17 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
 
   useEffect(() => {
     dispatch({ type: 'reset' });
-    if (!sessionId) return;
+  }, [viewKey]);
+
+  useEffect(() => {
+    if (!sessionId || !subscribed) return;
+    const reconnect = connectedView.current === viewKey;
+    connectedView.current = viewKey;
     let closed = false;
     let source: EventSource | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
-    let snapshots = 0;
-    void loadHistory();
+    let snapshots = reconnect ? 1 : 0;
+    if (!reconnect) void loadHistory();
 
     const flush = () => {
       frame.current = null;
@@ -308,7 +327,7 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
         if (ev.type === 'snapshot') {
           dispatch({ type: 'connected', value: true });
           // After a reconnect, anything that finished while we were away is in history.
-          if (snapshots++ > 0) void loadHistory();
+          if (snapshots++ > 0) void loadHistory(undefined, false, true);
         }
         if (ev.type === 'goal_updated') {
           ++goalRevision.current;
@@ -323,7 +342,7 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
         }
         // Undo / fork rewrote the stored transcript.
         if (ev.type === 'transcript_changed') {
-          void loadHistory();
+          void loadHistory(undefined, true);
           return;
         }
         enqueue(ev);
@@ -347,7 +366,7 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
       frame.current = null;
       queue.current = [];
     };
-  }, [sessionId, loadHistory]);
+  }, [sessionId, loadHistory, subscribed, viewKey]);
 
   const optimistic = useCallback(
     (requestId: string, turnId: string | null, prompt: string, kind: TurnKind = 'prompt') => dispatch({ type: 'optimistic', requestId, turnId, prompt, kind }),

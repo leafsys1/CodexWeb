@@ -31,9 +31,8 @@ import type { AuditLog, EventContext } from '../services/audit.js';
 import type { MediaStore } from '../services/media.js';
 import type { RequestLog } from '../services/requests.js';
 import type { SessionRow, SessionStore } from '../services/sessions.js';
-import type { Workspace } from '../services/workspace.js';
 import type { BridgeLogger, CodexBridge } from './bridge.js';
-import { RpcError, type RpcId } from './rpc.js';
+import { isThreadWriterConflict, RpcError, type RpcId } from './rpc.js';
 
 const MAX_LIVE_OUTPUT = 256 * 1024;
 // Streamed reply/reasoning text kept in memory; the completed item still carries the full text.
@@ -107,8 +106,6 @@ interface ActiveTurn {
   settings: EffectiveSettings;
   apiKey: KeyContext | null;
   quotaStop: boolean;
-  scanDir: string | null;
-  attachmentRels: Set<string>;
   finished: boolean;
   turnIdWaiters: Array<(id: string | null) => void>;
   doneWaiters: Array<() => void>;
@@ -231,7 +228,6 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       bridge: CodexBridge;
       sessions: SessionStore;
       requests: RequestLog;
-      workspace: Workspace;
       media: MediaStore;
       audit: AuditLog;
       logger: BridgeLogger;
@@ -392,6 +388,9 @@ export class TurnManager extends EventEmitter<TurnEvents> {
         sandbox: s.sandbox,
         config: this.threadConfig(syncSettings ? s : { ...s, effort: null, summary: null }),
         excludeTurns: true,
+      }).catch((error) => {
+        if (isThreadWriterConflict(error)) throw new ApiError(409, 'thread_in_use');
+        throw error;
       });
       if (resumed.thread.path) this.threadPaths.set(threadId, resumed.thread.path);
       bridge.markThreadLoaded(threadId, s);
@@ -441,9 +440,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     prompt: string;
     settings: EffectiveSettings;
     apiKey: KeyContext | null;
-    attachments?: Attachment[];
   }): ActiveTurn {
-    const relCwd = this.deps.sessions.workspacePath(opts.session.cwd);
     return {
       requestId: opts.requestId,
       kind: opts.kind,
@@ -466,8 +463,6 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       settings: opts.settings,
       apiKey: opts.apiKey,
       quotaStop: false,
-      scanDir: relCwd === null ? null : opts.session.cwd,
-      attachmentRels: new Set((opts.attachments ?? []).map((a) => a.rel)),
       finished: false,
       turnIdWaiters: [],
       doneWaiters: [],
@@ -527,7 +522,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     }
 
     const requestId = requests.start(base);
-    const turn = this.newTurn({ requestId, kind: 'prompt', session, prompt: opts.text, settings, apiKey, attachments: opts.attachments });
+    const turn = this.newTurn({ requestId, kind: 'prompt', session, prompt: opts.text, settings, apiKey });
     this.bySession.set(session.id, turn);
     this.armKeyExpiry(turn);
 
@@ -568,6 +563,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       const message = (err as Error).message;
       this.deps.logger.warn({ err: message, session: session.id }, 'Could not start Codex turn');
       if (!turn.finished) await this.finish(turn, null, { status: 'error', error: message });
+      if (err instanceof ApiError && err.code === 'thread_in_use') throw err;
+      if (isThreadWriterConflict(err)) throw new ApiError(409, 'thread_in_use');
       throw new ApiError(502, 'codex_error', message);
     }
   }
@@ -960,6 +957,17 @@ export class TurnManager extends EventEmitter<TurnEvents> {
         this.emitEvent(session.id, { type: 'auto_review', review });
         return;
       }
+      case 'thread/archived':
+      case 'thread/unarchived': {
+        if (typeof p?.threadId !== 'string') return;
+        const session = this.deps.sessions.getByThread(p.threadId);
+        const archived = method === 'thread/archived';
+        if (session && (session.archived_at !== null) !== archived) {
+          this.deps.sessions.setArchived(session.id, archived);
+          this.emitSessionUpdated(session.id);
+        }
+        return;
+      }
       case 'thread/name/updated': {
         const session = this.sessionForThread(p?.threadId);
         if (session && session.title_auto === 1 && typeof p.threadName === 'string' && p.threadName.trim()) {
@@ -994,7 +1002,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     live.done = true;
     live.timing = { startedAt: live.timing?.startedAt ?? null, completedAt: completedAt ?? live.timing?.completedAt ?? null, recordedAt: live.timing?.recordedAt ?? Date.now() };
     t.items.set(item.id, live);
-    const { sessions, media } = this.deps;
+    const { sessions } = this.deps;
     live.transcriptId = sessions.addTranscript(t.session.id, {
       requestId: t.requestId,
       turnId: t.turnId,
@@ -1002,26 +1010,28 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       kind: item.type,
       data: { item: forStorage(item), media: [], timing: live.timing },
     });
-    try {
-      if (item.type === 'imageView' && typeof item.path === 'string') {
-        const ref = await media.fromPath(item.path, t.session.id, item.id);
-        if (ref) live.media.push(ref);
-      } else if (item.type === 'imageGeneration') {
-        const ref =
-          typeof item.savedPath === 'string'
-            ? await media.fromPath(item.savedPath, t.session.id, item.id)
-            : typeof item.result === 'string'
-              ? await media.fromBase64(item.result, t.session.id, item.id)
-              : null;
-        if (ref) live.media.push(ref);
-      }
-      if (live.media.length > 0) {
-        sessions.updateTranscriptData(live.transcriptId, { item: forStorage(item), media: live.media, timing: live.timing });
-      }
-    } catch (err) {
-      this.deps.logger.warn({ err: (err as Error).message }, 'Could not capture image from Codex item');
+    live.media = await this.itemMedia(item, t.session.id);
+    if (live.media.length > 0) {
+      sessions.updateTranscriptData(live.transcriptId, { item: forStorage(item), media: live.media, timing: live.timing });
     }
     this.emitEvent(t.session.id, { type: 'item_completed', turnId: t.turnId!, item: forStorage(item), media: live.media, timing: live.timing });
+  }
+
+  private async itemMedia(item: ThreadItem & Record<string, any>, sessionId: string): Promise<MediaRef[]> {
+    const { media, logger } = this.deps;
+    try {
+      let ref: MediaRef | null = null;
+      if (item.type === 'imageView' && typeof item.path === 'string') {
+        ref = await media.fromPath(item.path, sessionId, item.id);
+      } else if (item.type === 'imageGeneration') {
+        if (typeof item.savedPath === 'string') ref = await media.fromPath(item.savedPath, sessionId, item.id);
+        if (!ref && typeof item.result === 'string') ref = await media.fromBase64(item.result, sessionId, item.id);
+      }
+      return ref ? [ref] : [];
+    } catch (err) {
+      logger.warn({ err: (err as Error).message }, 'Could not capture image from Codex item');
+      return [];
+    }
   }
 
   /** Shutdown must keep the DB open until asynchronous turn evidence is saved. */
@@ -1050,7 +1060,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     await Promise.allSettled([...t.pendingItems]);
     await t.modelRead;
     if (t.modelSource === 'unknown') await this.captureTurnModel(t);
-    const { sessions, requests, workspace } = this.deps;
+    const { sessions, requests } = this.deps;
 
     for (const [id, a] of this.approvals) {
       if (a.info.sessionId === t.session.id && a.info.turnId === t.turnId) this.respondApproval(id, 'decline', 'cancelled', {});
@@ -1083,17 +1093,6 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       error = 'The API key reached its token quota, so the turn was stopped.';
     }
 
-    let produced: MediaRef[] = [];
-    if (t.scanDir && status !== 'error') {
-      produced = await workspace.scanMedia(t.scanDir, t.startedAt - 2000, t.attachmentRels).catch(() => []);
-    }
-    const seen = new Set<string>();
-    for (const live of t.items.values()) for (const m of live.media) seen.add(`${m.source}:${m.path}`);
-    produced = produced.filter((m) => !seen.has(`${m.source}:${m.path}`));
-    if (produced.length > 0) {
-      sessions.addTranscript(t.session.id, { requestId: t.requestId, turnId: t.turnId, itemId: null, kind: 'media', data: { files: produced } });
-    }
-
     const durationMs = turn?.durationMs ?? Date.now() - t.startedAt;
     const end: TurnEndData = {
       startedAt: timestampSeconds(turn?.startedAt) ?? t.startedAt,
@@ -1112,14 +1111,14 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     };
     // The prompt is kept so history still shows it when Codex never echoed a userMessage.
     sessions.addTranscript(t.session.id, { requestId: t.requestId, turnId: t.turnId, itemId: null, kind: 'turnEnd', data: { ...end, prompt: t.prompt } });
-    const mediaCount = produced.length + [...t.items.values()].reduce((s, l) => s + l.media.length, 0);
+    const mediaCount = [...t.items.values()].reduce((s, l) => s + l.media.length, 0);
     requests.finish(t.requestId, { status, error, durationMs, mediaCount, model: t.model });
     sessions.touch(t.session.id);
 
     // A successor may already own these maps; never clear its binding here.
     if (this.bySession.get(t.session.id) === t) this.bySession.delete(t.session.id);
     if (t.threadId && this.byThread.get(t.threadId) === t) this.byThread.delete(t.threadId);
-    this.emitEvent(t.session.id, { type: 'turn_completed', requestId: t.requestId, turnId: t.turnId, end, media: produced });
+    this.emitEvent(t.session.id, { type: 'turn_completed', requestId: t.requestId, turnId: t.turnId, end, media: [] });
     this.emitSessionUpdated(t.session.id);
     for (const w of t.doneWaiters.splice(0)) w();
     if (t.kind !== 'shell') void this.deps.bridge.refreshRateLimits();
@@ -1573,7 +1572,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
         }
         if (turn.status === 'inProgress' || sessions.hasTurn(session.id, turn.id)) continue;
         for (const item of turn.items ?? []) {
-          sessions.addTranscript(session.id, { requestId: null, turnId: turn.id, itemId: item.id, kind: item.type, data: { item: forStorage(item), media: [], imported: true } });
+          const media = await this.itemMedia(item, session.id);
+          sessions.addTranscript(session.id, { requestId: null, turnId: turn.id, itemId: item.id, kind: item.type, data: { item: forStorage(item), media, imported: true } });
         }
         const end: TurnEndData = {
           startedAt: timestampSeconds(turn.startedAt),
@@ -1611,8 +1611,13 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     return res.thread;
   }
 
-  async archiveThread(threadId: string): Promise<void> {
-    await this.deps.bridge.request('thread/archive', { threadId });
+  async setThreadArchived(threadId: string, archived: boolean): Promise<void> {
+    try {
+      await this.deps.bridge.request(archived ? 'thread/archive' : 'thread/unarchive', { threadId });
+    } catch (err) {
+      if (isThreadWriterConflict(err)) throw new ApiError(409, 'thread_in_use');
+      throw new ApiError(502, 'codex_error', (err as Error).message);
+    }
   }
 
   async renameThread(threadId: string, name: string): Promise<void> {

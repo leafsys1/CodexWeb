@@ -12,6 +12,10 @@ export class RpcError extends Error {
   }
 }
 
+export function isThreadWriterConflict(error: unknown): boolean {
+  return error instanceof RpcError && error.code === -32600 && error.message.includes('already has an active writer');
+}
+
 interface Pending {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;

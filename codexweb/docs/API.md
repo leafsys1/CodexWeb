@@ -260,6 +260,14 @@ curl -N "$BASE/sessions/$SID/events" -H "$AUTH"
 - Then: `turn_started`, `item_started`, `item_delta` (streamed text and command output), `item_progress` (MCP tool progress), `item_completed`, `plan`, `diff`, `usage`, `status`, `approval_requested` / `approval_resolved`, `question_requested` / `question_resolved`, `goal_updated`, `transcript_changed`, `turn_completed`, `session_updated`.
 - Each event's `data` is JSON with a `type` field. Comment lines (`: ping`) keep the connection alive every 15 seconds.
 
+### Dispatch to CodexWeb sessions
+
+Send `POST /api/sessions/dispatch` to the web server with the console login cookie and the `X-Codex-Console: 1` header. The JSON body takes a UUID `dispatchId` and an `items` array of objects with `sessionId` and `text`.
+
+Each batch accepts one prompt per existing, writable, unarchived session, with up to 20 sessions. All targets and inputs must pass validation before any prompt is queued. Prompts use the key's usual rate and concurrency limits. The `202` response acknowledges the queue and returns a `queueId` for each target. Use the web console or `/api/sessions/:id/events` to follow execution, approvals, and results.
+
+Retry with the same key, `dispatchId`, and body within ten minutes to recover the original receipt. The queue and receipts are kept in memory. If the server restarted or the retry window elapsed, check session history before sending again.
+
 ## Slash commands
 
 `POST /sessions/:id/command` accepts the same commands as the console composer:

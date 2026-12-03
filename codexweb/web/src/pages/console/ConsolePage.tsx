@@ -1,5 +1,6 @@
 import { readExpansion, readSidebarValue, rememberSessionOrder, revealProjectPath, saveSidebarValue, runningFirst, projectActivity } from './sidebarState';
 import { discardMainDraft } from './mainChatDraft';
+import { forgetConversationView } from './conversationViewState';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { ApprovalInfo, ConsoleProject, MessageSearchMatch, MessageSearchResult, ModelInfo, PendingQuestion, SessionInfo } from '../../../../shared/api.js';
 import { get, patch, qs } from '../../api';
@@ -13,11 +14,14 @@ import { useAppActive, useNavigate, useLocation } from '../../router';
 import { DeleteSessionDialog, ImportDialog, NewSessionDialog, RenameDialog } from './dialogs';
 import { ContextMenu } from '../../components/ContextMenu';
 import { SessionView } from './SessionView';
+import { RetainedConversation } from './RetainedConversation';
 import { PanelResizer } from '../../components/PanelResizer';
 import { usePanelWidth } from '../../components/panelSizing';
 import { AddProjectDialog, ProjectSettingsDialog } from './ProjectDialogs';
 
 const DEFAULT_PROJECT_ID='default-project';
+
+type ConversationView = { session: SessionInfo; address: string; revision: number };
 
 function projectForPath(projects: Map<string, ConsoleProject>, workspacePath?: string | null) {
   let folder = workspacePath || '';
@@ -39,15 +43,14 @@ export function ConsolePage() {
   const canImport = key?.access !== 'folder';
   const sidebarOwner=key?.id??'default';
   const path = useLocation();
-  const [jumpRevision, setJumpRevision] = useState(0);
+  const [jumpRevisions, setJumpRevisions] = useState<Record<string, number>>({});
   const selectedId = /^\/s\/([^/]+)/.exec(path)?.[1] ?? null;
   const selectedSessionId = selectedId?.split('?')[0] ?? null;
-  const sideChatTarget = new URLSearchParams(path.split('?')[1]).get('side');
-  const searchTarget = useMemo(() => {
-    const params = new URLSearchParams(path.split('?')[1] ?? '');
-    const id = Number(params.get('message'));
-    return Number.isSafeInteger(id) && id > 0 ? { entryId: id, query: (params.get('q') ?? '').slice(0, 200), revision: jumpRevision, outline: params.get('source') === 'outline' } : undefined;
-  }, [path, jumpRevision]);
+  const jumpRevision = selectedSessionId ? jumpRevisions[selectedSessionId] ?? 0 : 0;
+  const markJump = (id: string) => setJumpRevisions(prev => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
+  const currentRoute = useRef({ active, selectedSessionId });
+  currentRoute.current = { active, selectedSessionId };
+  const routeIsCurrent = useCallback((id: string) => currentRoute.current.active && currentRoute.current.selectedSessionId === id, []);
   const [sessions, setSessions] = useState<SessionInfo[] | null>(null);
   const [loadedListIdentity,setLoadedListIdentity]=useState<string|null>(null);
   const [workspaceRoot, setWorkspaceRoot] = useState<string | null>(null);
@@ -80,7 +83,7 @@ export function ConsolePage() {
   const toggleSidebar = () => isMobile ? setSidebarOpen((open) => !open) : setSidebarCollapsed((collapsed) => !collapsed);
   const closeSidebar = () => {
     if (isMobile) setSidebarOpen(false); else setSidebarCollapsed(true);
-    requestAnimationFrame(() => document.getElementById('session-sidebar-toggle')?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('.console .retained-conversation[data-current="true"] .session-sidebar-toggle, .conversation-stage > .main .session-sidebar-toggle')?.focus({ preventScroll: true }));
   };
   useEffect(() => {
     if (!active || !isMobile || !sidebarOpen) return;
@@ -110,7 +113,9 @@ export function ConsolePage() {
   const revealState=useRef({sessionId:selectedSessionId,force:false,revealed:false});
   const listRef=useRef<HTMLUListElement>(null);
   const restoredScroll=useRef<string|null>(null);
-  const [selected, setSelected] = useState<SessionInfo | null>(null);
+  const [views, setViews] = useState(() => new Map<string, ConversationView>());
+  const [recent, setRecent] = useState<string[]>([]);
+  const selected = selectedSessionId ? views.get(selectedSessionId)?.session : undefined;
   const [waiting, setWaiting] = useState<Array<{ sessionId: string; count: number }>>([]);
 
   const projectsByPath = useMemo(() => new Map(projects.map(project => [project.path, project])), [projects]);
@@ -261,15 +266,26 @@ export function ConsolePage() {
       .catch(() => setModels([]));
   }, []);
 
-  // Keep the open session even when it is not in the current (filtered) list.
+  const remember = useCallback((session: SessionInfo, address: string, revision: number) => {
+    setViews(prev => {
+      const current = prev.get(session.id);
+      if (current?.session === session && current.address === address && current.revision === revision) return prev;
+      return new Map(prev).set(session.id, { session, address, revision });
+    });
+  }, []);
+
+  // Route changes update the active view. Hidden views retain their own history target.
+  useLayoutEffect(() => {
+    if (!selected) return;
+    remember(selected, path, jumpRevision);
+    setRecent(prev => prev[0] === selected.id ? prev : [selected.id, ...prev.filter(id => id !== selected.id)].slice(0, 2));
+  }, [selected, path, jumpRevision, remember]);
+
   useEffect(() => {
-    if (!selectedSessionId) {
-      setSelected(null);
-      return;
-    }
+    if (!selectedSessionId) return;
     const inList = sessions?.find((s) => s.id === selectedSessionId);
     if (inList) {
-      setSelected(inList);
+      remember(inList, path, jumpRevision);
       return;
     }
     if (selected?.id === selectedSessionId) return;
@@ -281,7 +297,7 @@ export function ConsolePage() {
         if (session.sideChatParentId && session.apiKey?.id === key?.id) {
           navigate(`/s/${session.sideChatParentId}${qs({ side: session.id })}`, true);
         } else {
-          setSelected(session);
+          remember(session, path, jumpRevision);
         }
       })
       .catch(() => { if (!cancelled) navigate('/', true); });
@@ -290,28 +306,43 @@ export function ConsolePage() {
 
   const onSessionUpdated = useCallback((s: SessionInfo) => {
     setSessions((prev) => (prev ? prev.map((x) => (x.id === s.id ? s : x)) : prev));
-    setSelected((prev) => (prev && prev.id === s.id ? s : prev));
+    setViews(prev => {
+      const entry = prev.get(s.id);
+      return entry ? new Map(prev).set(s.id, { ...entry, session: s }) : prev;
+    });
   }, []);
 
   const open = (id: string) => {
-    navigate(`/s/${id}`);
+    navigate(views.get(id)?.address ?? `/s/${id}`);
     setSidebarOpen(false);
   };
 
   const openMatch = (match: MessageSearchMatch) => {
     navigate(`/s/${match.sessionId}${qs({ message: match.entryId, q: query.trim() })}`);
-    setJumpRevision((value) => value + 1);
+    markJump(match.sessionId);
     setSidebarOpen(false);
   };
 
-  const onSessionCreated = useCallback((s: SessionInfo) => {
-    setArchived(false);
+  const onSessionCreated = useCallback((s: SessionInfo, sourceId?: string) => {
     setSessions(prev=>[s,...(prev??[]).filter(x=>x.id!==s.id)]);
     const oldOrder=readSidebarValue<unknown>(sidebarOwner,'active-order',[]);
     saveSidebarValue(sidebarOwner,'active-order',[s.id,...(Array.isArray(oldOrder)?oldOrder.filter(x=>typeof x==='string'&&x!==s.id):[])]);
-    setSelected(s);
+    if (sourceId && !routeIsCurrent(sourceId)) return;
+    setArchived(false);
+    remember(s, `/s/${s.id}`, 0);
     navigate(`/s/${s.id}`);
-  }, [sidebarOwner]);
+  }, [sidebarOwner, remember, navigate, routeIsCurrent]);
+
+  const forget = (id: string) => {
+    discardMainDraft(id);
+    forgetConversationView(id);
+    setViews(prev => {
+      const next = new Map(prev);
+      next.delete(id);
+      return next;
+    });
+    setRecent(prev => prev.filter(value => value !== id));
+  };
 
   const waitingElsewhere = waiting.filter((w) => w.sessionId !== selectedSessionId);
   const titleOf = (id: string) => sessions?.find((s) => s.id === id)?.title || t('sessions.untitled');
@@ -501,46 +532,59 @@ export function ConsolePage() {
         </ul>
       </aside>
 
-      {selected ? (
-        <SessionView
-          key={selected.id}
-          session={selected}
-          project={selectedProject}
-          searchTarget={selected.id === selectedSessionId ? searchTarget : undefined}
-          sideChatTarget={selected.id === selectedSessionId ? sideChatTarget : null}
-          onOutlineJump={(entryId) => { navigate(`/s/${selected.id}${qs({ message: entryId, source: 'outline' })}`); setJumpRevision(value => value + 1); }}
-          workspaceRoot={workspaceRoot}
-          models={models}
-          onSessionUpdated={onSessionUpdated}
-          onSessionCreated={onSessionCreated}
-          onDeleted={() => {
-            discardMainDraft(selected.id);
-            navigate('/', true);
-            void load();
-          }}
-          onToggleSidebar={toggleSidebar}
-          sidebarExpanded={sidebarExpanded}
-          onImport={() => (canImport ? setDialog({ kind: 'import' }) : undefined)}
-        />
-      ) : (
-        <div className="main">
-          <div className="session-head">
-            <button id="session-sidebar-toggle" type="button" className="btn ghost icon small" onClick={toggleSidebar} aria-label={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} title={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} aria-controls="session-sidebar" aria-expanded={sidebarExpanded}>
-              <Icon name="panelLeft" />
-            </button>
-            <h2>{t('sessions.title')}</h2>
-          </div>
-          <div className="center-page" style={{ flex: 1 }}>
-            <div className="empty">
-              <p>{t('session.pick')}</p>
-              <button type="button" className="btn primary" onClick={() => setDialog({ kind: 'new' })}>
-                <Icon name="plus" size={16} />
-                {t('sessions.new')}
+      <div className="conversation-stage">
+        {[...views.values()].map(view => {
+          const { session } = view;
+          const current = session.id === selectedSessionId;
+          const address = current ? path : view.address;
+          const params = new URLSearchParams(address.split('?')[1]);
+          const entryId = Number(params.get('message'));
+          const searchTarget = Number.isSafeInteger(entryId) && entryId > 0
+            ? { entryId, query: (params.get('q') ?? '').slice(0, 200), revision: current ? jumpRevision : view.revision, outline: params.get('source') === 'outline' }
+            : undefined;
+          return <RetainedConversation key={session.id} address={address} current={current}>
+            <SessionView
+              session={session}
+              project={projectForPath(projectsByPath, session.workspacePath)}
+              searchTarget={searchTarget}
+              sideChatTarget={params.get('side')}
+              liveUpdates={active && (current || recent.includes(session.id))}
+              onOutlineJump={(entryId) => { navigate(`/s/${session.id}${qs({ message: entryId, source: 'outline' })}`); markJump(session.id); }}
+              workspaceRoot={workspaceRoot}
+              models={models}
+              onSessionUpdated={onSessionUpdated}
+              onSessionCreated={created => onSessionCreated(created, session.id)}
+              onDeleted={() => {
+                forget(session.id);
+                if (routeIsCurrent(session.id)) navigate('/', true);
+                void load();
+              }}
+              onToggleSidebar={toggleSidebar}
+              sidebarExpanded={sidebarExpanded}
+              onImport={() => (canImport ? setDialog({ kind: 'import' }) : undefined)}
+            />
+          </RetainedConversation>;
+        })}
+        {!selected ? (
+          <div className="main">
+            <div className="session-head">
+              <button type="button" className="btn ghost icon small session-sidebar-toggle" onClick={toggleSidebar} aria-label={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} title={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} aria-controls="session-sidebar" aria-expanded={sidebarExpanded}>
+                <Icon name="panelLeft" />
               </button>
+              <h2>{t('sessions.title')}</h2>
+            </div>
+            <div className="center-page" style={{ flex: 1 }}>
+              <div className="empty">
+                <p>{t('session.pick')}</p>
+                <button type="button" className="btn primary" onClick={() => setDialog({ kind: 'new' })}>
+                  <Icon name="plus" size={16} />
+                  {t('sessions.new')}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        ) : null}
+      </div>
 
       {dialog?.kind === 'new' ? (
         <NewSessionDialog
@@ -579,7 +623,7 @@ export function ConsolePage() {
         {!menuProject.parentId?<button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setDialog({kind:'add-project',project:menuProject});}}><Icon name="folderPlus" size={15}/>{t('projects.addSubproject')}</button>:null}
         <button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setDialog({kind:'project-settings',project:menuProject});}}><Icon name="sliders" size={15}/>{t('projects.manage')}</button>
       </ContextMenu>:null}
-      {sessionMenu && menuSession ? <ContextMenu key={`session-menu:${menuSession.id}`} x={sessionMenu.x} y={sessionMenu.y} label={t('sessions.actionsNamed',{title: menuSession.title || t('sessions.untitled')})} onClose={()=>setSessionMenu(null)}>
+      {sessionMenu && menuSession ? <ContextMenu key={menuSession.id} x={sessionMenu.x} y={sessionMenu.y} label={t('sessions.actionsNamed',{title: menuSession.title || t('sessions.untitled')})} onClose={()=>setSessionMenu(null)}>
         <button type="button" role="menuitem" onClick={()=>{setSessionMenu(null);open(menuSession.id);}}><Icon name="message" size={15}/>{t('common.open')}</button>
         {editable(menuSession) ? <>
           <button type="button" role="menuitem" onClick={()=>{setSessionMenu(null);setDialog({kind:'rename-session',session:menuSession});}}><Icon name="edit" size={15}/>{t('session.rename')}</button>
@@ -587,12 +631,12 @@ export function ConsolePage() {
           <button type="button" role="menuitem" className="danger" disabled={menuSession.running} onClick={()=>{setSessionMenu(null);setDialog({kind:'delete-session',session:menuSession});}}><Icon name="trash" size={15}/>{t('session.delete')}</button>
         </> : null}
       </ContextMenu> : null}
-      {dialog?.kind === 'rename-session' ? <RenameDialog key={`session-rename:${dialog.session.id}`} session={dialog.session} onClose={()=>setDialog(null)} onDone={s=>{++requestVersion.current;onSessionUpdated(s);setDialog(null);if(query.trim())void load();}}/> : null}
+      {dialog?.kind === 'rename-session' ? <RenameDialog key={dialog.session.id} session={dialog.session} onClose={()=>setDialog(null)} onDone={s=>{++requestVersion.current;onSessionUpdated(s);setDialog(null);if(query.trim())void load();}}/> : null}
       {dialog?.kind === 'delete-session' ? <DeleteSessionDialog session={dialog.session}
         onClose={() => setDialog(null)} onDeleted={() => {
           const removed = dialog.session;
-          discardMainDraft(removed.id);
-          if (removed.id === selectedSessionId) { setSelected(null); navigate('/', true); }
+          forget(removed.id);
+          if (routeIsCurrent(removed.id)) navigate('/', true);
           setSessions(current => current?.filter(item => item.id !== removed.id) ?? null);
           setSidebarNotice(t('sessions.removed'));
           void load();

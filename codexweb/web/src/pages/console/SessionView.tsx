@@ -1,7 +1,7 @@
 import { EditMessageDialog } from './EditMessageDialog';
 import { addMainAttachment, mainComposer, setMainDraftField, updateMainComposer, useMainDraftField, type MainDraft } from './mainChatDraft';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CommandResult, ConsoleProject, EffectiveSettings, FileEntry, ModelInfo, SavedPrompt, SessionInfo, SessionSettings, ThreadGoal, TurnKind } from '../../../../shared/api.js';
+import type { CommandResult, ConsoleProject, ConversationOutlineItem, EffectiveSettings, FileEntry, ModelInfo, SavedPrompt, SessionInfo, SessionSettings, ThreadGoal, TurnKind } from '../../../../shared/api.js';
 import { ApiFailure, del, get, patch, post, qs } from '../../api';
 import { useAppActive, useNavigate, useLocation } from '../../router';
 import { useCodexStatus } from '../../codexStatus';
@@ -25,6 +25,7 @@ import { AsyncQuestionsProvider } from './Questions';
 import { asyncQuestions } from './asyncQuestions';
 import { AskInSideChat } from './AskInSideChat';
 import { SideChatPanel, type SideChatRequest } from './SideChatPanel';
+import { saveSidePanel, sidePanelState, useConversationPosition } from './conversationViewState';
 import { SubagentsButton } from './SubagentsPanel';
 
 type Started = { requestId: string; turnId: string | null };
@@ -34,6 +35,7 @@ export function SessionView({
   project,
   searchTarget,
   sideChatTarget,
+  liveUpdates,
   onOutlineJump,
   workspaceRoot,
   models,
@@ -48,6 +50,7 @@ export function SessionView({
   project?: ConsoleProject;
   searchTarget?: { entryId: number; query: string; revision?: number; outline?: boolean };
   sideChatTarget: string | null;
+  liveUpdates: boolean;
   onOutlineJump: (entryId: number) => void;
   workspaceRoot: string | null;
   models: ModelInfo[];
@@ -63,25 +66,33 @@ export function SessionView({
   const appActive = useAppActive();
   const sessionAddress = useLocation();
   const { status } = useCodexStatus();
-  const stream = useSessionStream(session.id, onSessionUpdated, searchTarget?.entryId);
+  const position = useConversationPosition(session.id, Boolean(searchTarget));
+  const { scroller, atBottom, resetToLatest } = position;
+  const stream = useSessionStream(session.id, onSessionUpdated, searchTarget?.entryId, position.resumeEntryId, liveUpdates);
   const attachments=useMainDraftField(session.id,'attachments');
   const mentions=useMainDraftField(session.id,'mentions');
   const setAttachments = (next: Attachment[] | ((prev: Attachment[])=>Attachment[])) => setMainDraftField(session.id,'attachments',next);
   const setMentions = (next: Array<{path:string;name:string}> | ((prev:Array<{path:string;name:string}>)=>Array<{path:string;name:string}>)) => setMainDraftField(session.id,'mentions',next);
-  const [sideRequest, setSideRequest] = useState<SideChatRequest | null>(null);
+  const [sideRequest, setSideRequest] = useState<SideChatRequest | null>(() =>
+    !session.sideChatParentId && sidePanelState(session.id).open ? { id: 0, restore: true } : null);
   const sideRequestId = useRef(0);
   const openSideChat = useCallback((prompt?: string, quote?: string) => {
+    saveSidePanel(session.id, { open: true });
     setSideRequest({ id: ++sideRequestId.current, prompt, quote });
-  }, []);
-  const closeSideChat = useCallback(() => setSideRequest(null), []);
+  }, [session.id]);
+  const closeSideChat = useCallback(() => {
+    saveSidePanel(session.id, { open: false });
+    setSideRequest(null);
+  }, [session.id]);
   useEffect(() => {
-    if (!sideChatTarget || session.sideChatParentId) return;
+    if (!appActive || !sideChatTarget || session.sideChatParentId) return;
+    saveSidePanel(session.id, { open: true });
     setSideRequest({ id: ++sideRequestId.current, sessionId: sideChatTarget });
     const params = new URLSearchParams(sessionAddress.split('?', 2)[1]);
     params.delete('side');
     const query = params.toString();
     navigate(`/s/${session.id}${query ? '?' + query : ''}`, true);
-  }, [navigate, session.id, session.sideChatParentId, sideChatTarget, sessionAddress]);
+  }, [appActive, navigate, session.id, session.sideChatParentId, sideChatTarget, sessionAddress]);
   const [filesOpen, setFilesOpen] = useState(() => {
     if (window.matchMedia('(max-width: 600px)').matches) return false;
     try {
@@ -95,7 +106,7 @@ export function SessionView({
     if (window.matchMedia('(max-width: 600px)').matches) return;
     try { localStorage.setItem('codexweb.panel.files.open', String(open)); } catch { /* The current view still works. */ }
   }, []);
-  const [endedTurnKeys, setEndedTurnKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [turnOutline, setTurnOutline] = useState<ReadonlyMap<string, Pick<ConversationOutlineItem, 'ended' | 'entryId'>>>(() => new Map());
   const [dialog, setDialog] = useState<ToolDialog | 'rename' | 'delete' | 'deleteGoal' | 'terminals' | 'feedback' | 'folder' | null>(null);
   const [effective, setEffective] = useState<EffectiveSettings | null>(null);
   const [prompts, setPrompts] = useState<SavedPrompt[]>([]);
@@ -105,8 +116,6 @@ export function SessionView({
   const [goalBusy, setGoalBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
-  const scroller = useRef<HTMLDivElement>(null);
-  const atBottom = useRef(!searchTarget);
   const locatedSearch = useRef('');
   const locatedSearchNode = useRef<HTMLElement | null>(null);
   const [liveJumpTarget, setLiveJumpTarget] = useState<string | null>(null);
@@ -116,7 +125,6 @@ export function SessionView({
   useEffect(() => {
     setNotice(null);
     setActionError(null);
-    atBottom.current = !searchTarget;
   }, [session.id]);
 
   const settingsKey = JSON.stringify(session.settings);
@@ -137,12 +145,12 @@ export function SessionView({
   }, [session.threadId, stream.connected, refreshGoal]);
 
   useLayoutEffect(() => {
-    const el = scroller.current;
-    if (el && atBottom.current && !searchTarget) el.scrollTop = el.scrollHeight;
-  }, [stream.entries, stream.live, stream.approvals, stream.questions, searchTarget]);
+    position.sync(stream.loaded, stream.hasNewer, Boolean(searchTarget));
+  });
 
   useLayoutEffect(() => {
     if (!searchTarget) { locatedSearch.current = ''; locatedSearchNode.current = null; return; }
+    if (!appActive) return;
     const root = scroller.current;
     const target = root?.querySelector<HTMLElement>(`[data-entry-id="${searchTarget.entryId}"]`);
     if (!root || !target || !stream.loaded) return;
@@ -172,7 +180,7 @@ export function SessionView({
       locatedSearchNode.current = target;
     }
     return () => { if (CSS.highlights) CSS.highlights.delete('session-search'); };
-  }, [searchTarget, stream.entries, stream.loaded]);
+  }, [appActive, searchTarget, stream.entries, stream.loaded]);
 
   useLayoutEffect(() => {
     if (searchTarget || !liveJumpTarget || !stream.loaded) return;
@@ -223,11 +231,11 @@ export function SessionView({
 
   const started = useCallback(
     (r: Started, label: string, kind: TurnKind) => {
-      atBottom.current = true;
+      resetToLatest();
       if (searchTarget) navigate(`/s/${session.id}`);
       optimistic(r.requestId, r.turnId, label, kind);
     },
-    [optimistic, searchTarget, session.id],
+    [optimistic, searchTarget, session.id, navigate, resetToLatest],
   );
 
   const fork = useCallback(
@@ -244,7 +252,7 @@ export function SessionView({
   const liveAsyncItemIds = useMemo(() => new Set<string>(JSON.parse(liveAsyncIdsKey)), [liveAsyncIdsKey]);
   const ctx: ViewContext = useMemo(
     () => ({ session, workspaceRoot, actions: { fork: (turnId: string) => fork(turnId), rewind: setRewinding, edit: viewOnly?undefined:(turnId,draft)=>setEditingMessage({turnId,draft}), busy: running },
-      liveAsyncItemIds, endedTurnKeys,
+      liveAsyncItemIds, turnOutline,
       answerAsync: disabledReason ? undefined : async (text: string) => {
         if (running) {
           const result = await post<{recordedAt?: number}>(`/api/sessions/${session.id}/steer`, { text });
@@ -257,7 +265,7 @@ export function SessionView({
         }
       },
     }),
-    [session, workspaceRoot, fork, running, viewOnly, disabledReason, addSteer, started, liveAsyncItemIds, endedTurnKeys],
+    [session, workspaceRoot, fork, running, viewOnly, disabledReason, addSteer, started, liveAsyncItemIds, turnOutline],
   );
 
   const send = async (text: string, extras: PromptExtras) => {
@@ -457,13 +465,13 @@ export function SessionView({
     { label: t('session.delete'), icon: 'trash', danger: true, disabled: running, onSelect: () => setDialog('delete') },
   ];
 
-  const isEmpty = stream.loaded && stream.entries.length === 0 && !stream.live;
+  const isEmpty = stream.loaded && stream.entries.length === 0 && !stream.live && stream.queue.queue.length === 0;
 
   return (
     <AsyncQuestionsProvider key={session.id} sessionId={session.id} onAnswer={ctx.answerAsync}>
       <div className="main">
         <div className="session-head">
-          <button id="session-sidebar-toggle" type="button" className="btn ghost icon small" onClick={onToggleSidebar} aria-label={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} title={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} aria-controls="session-sidebar" aria-expanded={sidebarExpanded}>
+          <button type="button" className="btn ghost icon small session-sidebar-toggle" onClick={onToggleSidebar} aria-label={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} title={t(sidebarExpanded ? 'sessions.hideSidebar' : 'sessions.showSidebar')} aria-controls="session-sidebar" aria-expanded={sidebarExpanded}>
             <Icon name="panelLeft" />
           </button>
           <div className="titles">
@@ -492,9 +500,9 @@ export function SessionView({
           <Menu label={t('session.actions')} items={menu} />
           <SubagentsButton session={session} workspaceRoot={workspaceRoot} running={running} />
           {canOpenSideChat || sideRequest ? (
-            <button id="side-chat-toggle" type="button" className="btn small"
+            <button id={`side-chat-toggle-${session.id}`} type="button" className="btn small"
               aria-label={t('sideChat.title')} title={t('sideChat.title')}
-              aria-controls="side-chat-panel" aria-expanded={Boolean(sideRequest)}
+              aria-controls={`side-chat-panel-${session.id}`} aria-expanded={Boolean(sideRequest)}
               onClick={() => sideRequest ? closeSideChat() : openSideChat()}>
               <Icon name="message" size={16} />
               <span className="hide-mobile">{t('sideChat.title')}</span>
@@ -502,11 +510,11 @@ export function SessionView({
           ) : null}
           <button
             type="button"
-            id="session-files-toggle"
+            id={`session-files-toggle-${session.id}`}
             className="btn small"
             onClick={() => { setFilesVisible(Boolean(sideRequest) || !filesOpen); closeSideChat(); }}
             aria-pressed={filesOpen && !sideRequest}
-            aria-controls="workspace-files-panel"
+            aria-controls={`workspace-files-panel-${session.id}`}
             disabled={session.workspacePath === null}
             aria-label={t('session.files')} title={session.workspacePath === null ? t('files.unavailable') : t('session.files')}
           >
@@ -545,20 +553,17 @@ export function SessionView({
           </div>
         ) : null}
 
-        {searchTarget ? (
+        {searchTarget || stream.hasNewer ? (
           <div className="search-context-bar" role="status">
-            <span>{searchTarget.outline ? t('outline.context') : t('search.context', { query: searchTarget.query })}</span>
-            <button type="button" className="btn small" onClick={() => { setLiveJumpTarget(null); atBottom.current = true; navigate(`/s/${session.id}`); }}>{t('search.latest')}</button>
+            <span>{searchTarget && !searchTarget.outline ? t('search.context', { query: searchTarget.query }) : t('outline.context')}</span>
+            <button type="button" className="btn small" onClick={() => { setLiveJumpTarget(null); position.resetToLatest(); navigate(`/s/${session.id}`); }}>{t('search.latest')}</button>
           </div>
         ) : null}
         <div className="transcript-area">
           <div
             className="transcript"
             ref={scroller}
-            onScroll={(e) => {
-              const el = e.currentTarget;
-              atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-            }}
+            onScroll={e => position.onScroll(e.currentTarget, stream.hasNewer, Boolean(searchTarget) || !stream.loaded)}
           >
             <div className="transcript-inner">
               {stream.hasMore ? (
@@ -582,10 +587,10 @@ export function SessionView({
           </div>
 
           <ConversationOutline sessionId={session.id} scroller={scroller} live={stream.live}
-            onEndedTurns={setEndedTurnKeys}
+            onTurns={setTurnOutline}
             revision={stream.entries.filter(e => e.kind === 'turnEnd').at(-1)?.id ?? 0}
             onJump={(entryId) => { setLiveJumpTarget(null); onOutlineJump(entryId); }}
-            onLive={() => { atBottom.current = false; locatedLiveNode.current = null; setLiveJumpTarget(stream.live?.requestId ?? null); navigate(`/s/${session.id}`); }} />
+            onLive={() => { resetToLatest(); atBottom.current = false; locatedLiveNode.current = null; setLiveJumpTarget(stream.live?.requestId ?? null); navigate(`/s/${session.id}`); }} />
           {canOpenSideChat ? <AskInSideChat transcript={scroller} onAsk={(quote) => openSideChat(undefined, quote)} /> : null}
         </div>
 
@@ -627,11 +632,11 @@ export function SessionView({
         />
       </div>
       {sideRequest ? (
-        <SideChatPanel parent={{ ...session, running }} models={models} workspaceRoot={workspaceRoot} request={sideRequest} onClose={closeSideChat} disabledReason={disabledReason} />
+        <SideChatPanel parent={{ ...session, running }} models={models} workspaceRoot={workspaceRoot} request={sideRequest} onClose={closeSideChat} disabledReason={disabledReason} liveUpdates={liveUpdates} />
       ) : filesOpen && session.workspacePath !== null ? (
-        <FilesPanel startPath={session.workspacePath} sessionId={session.id} workspaceRoot={workspaceRoot} onAttach={attach} onReference={entry => setMentions(prev => prev.some(x => x.path === entry.path) ? prev : [...prev, {path:entry.path,name:entry.name}])} onClose={() => {
+        <FilesPanel panelId={`workspace-files-panel-${session.id}`} startPath={session.workspacePath} sessionId={session.id} workspaceRoot={workspaceRoot} onAttach={attach} onReference={entry => setMentions(prev => prev.some(x => x.path === entry.path) ? prev : [...prev, {path:entry.path,name:entry.name}])} onClose={() => {
           setFilesVisible(false);
-          requestAnimationFrame(() => document.getElementById('session-files-toggle')?.focus({ preventScroll: true }));
+          requestAnimationFrame(() => document.getElementById(`session-files-toggle-${session.id}`)?.focus({ preventScroll: true }));
         }} />
       ) : null}
       {dialog === 'rename' ? (

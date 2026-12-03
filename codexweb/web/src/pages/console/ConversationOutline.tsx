@@ -5,19 +5,66 @@ import { useI18n } from '../../i18n';
 import type { LiveTurn } from './useSessionStream';
 
 /** Keep the rail's DOM bounded while retaining access to every turn in dense sessions. */
-export function ConversationOutline({ sessionId, revision, live, scroller, onJump, onLive, onEndedTurns }: {
+export function ConversationOutline({ sessionId, revision, live, scroller, onJump, onLive, onTurns }: {
   sessionId: string; revision: number; live: LiveTurn | null;
   scroller: RefObject<HTMLDivElement | null>; onJump: (entryId: number) => void; onLive: () => void;
-  onEndedTurns?: (keys: ReadonlySet<string>) => void;
+  onTurns?: (turns: ReadonlyMap<string, Pick<ConversationOutlineItem, 'ended' | 'entryId'>>) => void;
+}) {
+  const [items, setItems] = useState<ConversationOutlineItem[]>([]);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => { setItems([]); }, [sessionId]);
+  useEffect(() => {
+    let cancelled = false;
+    setFailed(false);
+    void (async () => {
+      const all: ConversationOutlineItem[] = [];
+      let after: number | null = 0;
+      do {
+        const page: ConversationOutlinePage = await get(`/api/sessions/${sessionId}/outline${qs({ after, limit: 500 })}`);
+        if (cancelled) return;
+        all.push(...page.items);
+        if (page.nextCursor !== null && page.nextCursor <= after!) throw new Error('Invalid outline cursor');
+        after = page.nextCursor;
+      } while (after !== null);
+      if (!cancelled) setItems(all);
+    })().catch(() => { if (!cancelled) setFailed(true); });
+    return () => { cancelled = true; };
+  }, [sessionId, revision, live?.requestId, retry]);
+  useEffect(() => {
+    onTurns?.(new Map(items.map(({ key, ended, entryId }) => [key, { ended, entryId }])));
+  }, [items, onTurns]);
+  const blocks = useMemo(() => {
+    const result = [...items];
+    if (live) {
+      const response = [...live.items].reverse().find(item => item.item.type === 'agentMessage')?.item;
+      const index = items.findIndex(item => item.key === `t:${live.turnId}` || item.key === `r:${live.requestId}`);
+      const item: ConversationOutlineItem = { key: `live:${live.requestId}`, entryId: 0, ended: false,
+        firstId: index < 0 ? Infinity : items[index]!.firstId, lastId: Infinity,
+        prompt: live.prompt.slice(0, 160), response: response && 'text' in response && typeof response.text === 'string' ? response.text.slice(0, 300) : '',
+        kind: live.kind, createdAt: live.startedAt };
+      if (index < 0) result.push(item); else result[index] = { ...item, key: items[index]!.key };
+    }
+    return result;
+  }, [items, live]);
+  return <ConversationOutlineRail key={sessionId} blocks={blocks} revision={revision} scroller={scroller}
+    onJump={onJump} onLive={onLive} failed={failed} onRetry={() => setRetry(value => value + 1)} />;
+}
+
+export type OutlineRailItem = Pick<ConversationOutlineItem, 'key' | 'entryId' | 'firstId' | 'lastId' | 'prompt' | 'response' | 'kind'>
+  & { createdAt: number | null };
+
+/** Shared message navigation for conversations with either stored or streamed history. */
+export function ConversationOutlineRail({ blocks, revision, scroller, onJump, onLive, failed = false, onRetry }: {
+  blocks: OutlineRailItem[]; revision: number;
+  scroller: RefObject<HTMLDivElement | null>; onJump: (entryId: number) => void;
+  onLive?: () => void; failed?: boolean; onRetry?: () => void;
 }) {
   const { t, lang } = useI18n();
-  const [items, setItems] = useState<ConversationOutlineItem[]>([]);
   const [open, setOpen] = useState<number | null>(null);
   const [markBudget, setMarkBudget] = useState(80);
   const [previewY, setPreviewY] = useState(0);
   const [active, setActive] = useState<number | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [retry, setRetry] = useState(0);
   const rail = useRef<HTMLElement>(null);
   const closeTimer = useRef<number | undefined>(undefined);
   const switchTimer = useRef<number | undefined>(undefined);
@@ -50,45 +97,6 @@ export function ConversationOutline({ sessionId, revision, live, scroller, onJum
     };
   }, []);
   useEffect(() => {
-    clearPreviewTimers();
-    interacting.current = false;
-    mousePoint.current = null;
-    setItems([]); setOpen(null); setActive(null);
-  }, [sessionId]);
-  useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void (async () => {
-      const all: ConversationOutlineItem[] = [];
-      let after: number | null = 0;
-      do {
-        const page: ConversationOutlinePage = await get(`/api/sessions/${sessionId}/outline${qs({ after, limit: 500 })}`);
-        if (cancelled) return;
-        all.push(...page.items);
-        if (page.nextCursor !== null && page.nextCursor <= after!) throw new Error('Invalid outline cursor');
-        after = page.nextCursor;
-      } while (after !== null);
-      if (!cancelled) setItems(all);
-    })().catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
-  }, [sessionId, revision, live?.requestId, retry]);
-  useEffect(() => {
-    onEndedTurns?.(new Set(items.filter(item => item.ended).map(item => item.key)));
-  }, [items, onEndedTurns]);
-  const blocks = useMemo(() => {
-    const result = [...items];
-    if (live) {
-      const response = [...live.items].reverse().find(item => item.item.type === 'agentMessage')?.item;
-      const index = items.findIndex(item => item.key === `t:${live.turnId}` || item.key === `r:${live.requestId}`);
-      const item: ConversationOutlineItem = { key: `live:${live.requestId}`, entryId: 0, ended: false,
-        firstId: index < 0 ? Infinity : items[index]!.firstId, lastId: Infinity,
-        prompt: live.prompt.slice(0, 160), response: response && 'text' in response && typeof response.text === 'string' ? response.text.slice(0, 300) : '',
-        kind: live.kind, createdAt: live.startedAt };
-      if (index < 0) result.push(item); else result[index] = { ...item, key: items[index]!.key };
-    }
-    return result;
-  }, [items, live]);
-  useEffect(() => {
     const el = rail.current;
     if (!el) return;
     const resize = () => setMarkBudget(Math.max(1, Math.min(80, Math.floor(el.clientHeight / 6))));
@@ -99,7 +107,7 @@ export function ConversationOutline({ sessionId, revision, live, scroller, onJum
   useEffect(() => { closePreview(); }, [markBudget]);
   const groupSize = Math.max(1, Math.ceil(blocks.length / markBudget));
   const groups = useMemo(() => {
-    const result: ConversationOutlineItem[][] = [];
+    const result: OutlineRailItem[][] = [];
     for (let i = 0; i < blocks.length; i += groupSize) result.push(blocks.slice(i, i + groupSize));
     return result;
   }, [blocks, groupSize]);
@@ -124,8 +132,8 @@ export function ConversationOutline({ sessionId, revision, live, scroller, onJum
     return () => { cancelAnimationFrame(frame); el.removeEventListener('scroll', update); };
   }, [blocks, groupSize, revision, scroller]);
   if (!blocks.length && !failed) return null;
-  const title = (item: ConversationOutlineItem) => item.prompt.trim() || t(item.kind === 'auto' ? 'outline.goal' : 'outline.automatic');
-  const jump = (item: ConversationOutlineItem) => { closePreview(); item.entryId ? onJump(item.entryId) : onLive(); };
+  const title = (item: OutlineRailItem) => item.prompt.trim() || t(item.kind === 'auto' ? 'outline.goal' : 'outline.automatic');
+  const jump = (item: OutlineRailItem) => { closePreview(); item.entryId ? onJump(item.entryId) : onLive?.(); };
   const selected = open !== null ? groups[open] : undefined;
   const show = (index: number, button: HTMLButtonElement) => {
     clearPreviewTimers();
@@ -189,9 +197,9 @@ export function ConversationOutline({ sessionId, revision, live, scroller, onJum
       <div className="outline-preview-list">{selected.map(item => <button className="outline-preview-item" type="button" key={item.key} onClick={() => jump(item)}>
         <span className="outline-prompt">{title(item)}</span>
         {item.response ? <span className="outline-response">{item.response.replace(/\s+/g, ' ').trim()}</span> : null}
-        <span className="outline-date">{new Date(item.createdAt).toLocaleString(lang === 'zh-CN' ? 'zh-CN' : 'en', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}</span>
+        {item.createdAt !== null ? <span className="outline-date">{new Date(item.createdAt).toLocaleString(lang === 'zh-CN' ? 'zh-CN' : 'en', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}</span> : null}
       </button>)}</div>
     </div> : null}
-    {failed ? <button className="outline-retry" type="button" onClick={() => setRetry(value => value + 1)} aria-label={t('outline.retry')} title={t('outline.retry')}>↻</button> : null}
+    {failed ? <button className="outline-retry" type="button" onClick={onRetry} aria-label={t('outline.retry')} title={t('outline.retry')}>↻</button> : null}
   </nav>;
 }

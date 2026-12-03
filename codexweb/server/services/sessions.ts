@@ -336,12 +336,14 @@ export class SessionStore {
     return this.db.run('DELETE FROM transcript WHERE session_id = ? AND id >= ?', sessionId, first.id).changes;
   }
 
+  // The old "media" rows were inferred from workspace modification times, without a Codex item.
+  // Omit them from every transcript reader while keeping the stored rows and files intact.
   /** Transcript entries in order; `beforeId` pages backwards from the newest. */
   history(sessionId: string, opts: { beforeId?: number; limit?: number } = {}): { entries: TranscriptEntry[]; hasMore: boolean } {
     const limit = Math.min(opts.limit ?? 400, 2000);
     const rows = this.db.all<TranscriptRow>(
       `SELECT id, request_id, turn_id, kind, data, created_at FROM transcript
-       WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT ?`,
+       WHERE session_id = ? AND kind <> 'media' AND id < ? ORDER BY id DESC LIMIT ?`,
       sessionId,
       opts.beforeId ?? Number.MAX_SAFE_INTEGER,
       limit + 1,
@@ -352,6 +354,43 @@ export class SessionStore {
       .reverse()
       .map((r) => ({ id: r.id, requestId: r.request_id, turnId: r.turn_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at }));
     return { entries, hasMore };
+  }
+
+  /** Read only submitted text, using the original prompt instead of Codex's echoed attachment paths. */
+  promptHistory(sessionId: string, before: number, limit: number) {
+    const rows = this.db.all<{ id: number; requestId: string | null; text: string; source: 'prompt' | 'steer' }>(
+      `WITH turns AS (
+        SELECT MIN(CASE WHEN kind = 'userMessage' THEN id END) AS userId,
+          MAX(CASE WHEN kind = 'turnEnd' THEN id END) AS endId
+        FROM transcript WHERE session_id = ? AND kind IN ('userMessage', 'turnEnd')
+        GROUP BY COALESCE('t:' || turn_id, 'r:' || request_id, 'e:' || id)
+      ), inputs AS (
+        SELECT COALESCE(t.userId, t.endId) AS id,
+          COALESCE(e.request_id, u.request_id) AS requestId,
+          COALESCE(json_extract(e.data, '$.prompt'),
+            (SELECT group_concat(json_extract(c.value, '$.text'), char(10) ORDER BY c.key)
+             FROM json_each(u.data, '$.item.content') c WHERE json_extract(c.value, '$.type') = 'text')) AS text,
+          'prompt' AS source
+        FROM turns t LEFT JOIN transcript e ON e.id = t.endId LEFT JOIN transcript u ON u.id = t.userId
+        LEFT JOIN requests r ON r.id = COALESCE(e.request_id, u.request_id)
+        WHERE COALESCE(t.userId, t.endId) < ?
+          AND COALESCE(json_extract(e.data, '$.kind'), r.kind, 'prompt') = 'prompt'
+        UNION ALL
+        SELECT id, request_id, json_extract(data, '$.text'), 'steer'
+        FROM transcript WHERE session_id = ? AND kind = 'steer' AND id < ?
+      )
+      SELECT id, requestId, text, source FROM inputs
+      WHERE typeof(text) = 'text' AND trim(text, char(9, 10, 13, 32)) <> ''
+      ORDER BY id DESC LIMIT ?`, sessionId, before, sessionId, before, limit + 1,
+    );
+    const entries = rows.slice(0, limit).map(row => ({
+      ...row,
+      // Older imports and in-progress native echoes may carry the transport's attachment suffix.
+      text: row.source === 'prompt' && row.requestId === null
+        ? row.text.replace(/\n\n\[Attached files in the workspace: [^\n]*\]$/, '')
+        : row.text,
+    }));
+    return { entries, nextBefore: rows.length > limit ? rows[limit - 1]!.id : null };
   }
 
   /** Only project message excerpts; command outputs and complete message bodies never leave SQLite. */
@@ -384,14 +423,14 @@ export class SessionStore {
 
   /** Read a small window around a result regardless of how far back it is. */
   historyAround(sessionId: string, entryId: number, limit = 300): TranscriptPage | null {
-    if (!this.db.get('SELECT id FROM transcript WHERE session_id = ? AND id = ?', sessionId, entryId)) return null;
+    if (!this.db.get("SELECT id FROM transcript WHERE session_id = ? AND kind <> 'media' AND id = ?", sessionId, entryId)) return null;
     limit = Math.max(1, Math.min(limit, 2000));
     const older = this.db.all<TranscriptRow>(
-      'SELECT * FROM transcript WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT ?',
+      "SELECT * FROM transcript WHERE session_id = ? AND kind <> 'media' AND id < ? ORDER BY id DESC LIMIT ?",
       sessionId, entryId, Math.floor((limit - 1) / 2),
     ).reverse();
     const newer = this.db.all<TranscriptRow>(
-      'SELECT * FROM transcript WHERE session_id = ? AND id >= ? ORDER BY id LIMIT ?',
+      "SELECT * FROM transcript WHERE session_id = ? AND kind <> 'media' AND id >= ? ORDER BY id LIMIT ?",
       sessionId, entryId, limit - older.length,
     );
     return this.contextPage(sessionId, [...older, ...newer]);
@@ -399,17 +438,17 @@ export class SessionStore {
 
   historyAfter(sessionId: string, entryId: number, limit = 300): TranscriptPage {
     const rows = this.db.all<TranscriptRow>(
-      'SELECT * FROM transcript WHERE session_id = ? AND id > ? ORDER BY id LIMIT ?',
+      "SELECT * FROM transcript WHERE session_id = ? AND kind <> 'media' AND id > ? ORDER BY id LIMIT ?",
       sessionId, entryId, Math.max(1, Math.min(limit, 2000)),
     );
     return this.contextPage(sessionId, rows);
   }
 
   private contextPage(sessionId: string, rows: TranscriptRow[]): TranscriptPage {
-    const latestId = this.db.get<{ id: number | null }>('SELECT MAX(id) AS id FROM transcript WHERE session_id = ?', sessionId)?.id ?? 0;
+    const latestId = this.db.get<{ id: number | null }>("SELECT MAX(id) AS id FROM transcript WHERE session_id = ? AND kind <> 'media'", sessionId)?.id ?? 0;
     return {
       entries: rows.map((r) => ({ id: r.id, requestId: r.request_id, turnId: r.turn_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at })),
-      hasMore: rows.length > 0 && Boolean(this.db.get('SELECT id FROM transcript WHERE session_id = ? AND id < ? LIMIT 1', sessionId, rows[0]!.id)),
+      hasMore: rows.length > 0 && Boolean(this.db.get("SELECT id FROM transcript WHERE session_id = ? AND kind <> 'media' AND id < ? LIMIT 1", sessionId, rows[0]!.id)),
       hasNewer: rows.length > 0 && rows[rows.length - 1]!.id < latestId,
       latestId,
     };
@@ -418,7 +457,7 @@ export class SessionStore {
   /** All transcript entries of one request (for the API's turn result). */
   entriesForRequest(sessionId: string, requestId: string): TranscriptEntry[] {
     return this.db
-      .all<TranscriptRow>('SELECT id, request_id, turn_id, kind, data, created_at FROM transcript WHERE session_id = ? AND request_id = ? ORDER BY id', sessionId, requestId)
+      .all<TranscriptRow>("SELECT id, request_id, turn_id, kind, data, created_at FROM transcript WHERE session_id = ? AND kind <> 'media' AND request_id = ? ORDER BY id", sessionId, requestId)
       .map((r) => ({ id: r.id, requestId: r.request_id, turnId: r.turn_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at }));
   }
 

@@ -1,6 +1,6 @@
 # CodexWeb_team 部署手册
 
-`CodexWeb_team` 是 CodexWeb 的 Docker 部署分支，保留完整 Web 应用源码、AGY 集成源码、依赖锁文件及容器启动和测试脚本。使用同一个容器部署 CodexWeb、Google Antigravity（AGY）和 DeepSeek Harness（DSH），三个服务通过各自的账户或 API Key 登录，Web 入口均由 CodexWeb 提供访问控制。2026-11-30 发布版合入已上线的三应用工作台：44px 应用栏、切换时保留会话与草稿、可拖宽并记忆的设置抽屉，以及 DSH 和 AGY 的原生会话能力。此版也纳入手机软键盘适配、PPT/PPTX 逐页预览和会话重命名时的布局保持。
+`CodexWeb_team` 是 CodexWeb 的 Docker 部署分支，保留完整 Web 应用源码、AGY 集成源码、依赖锁文件及容器启动和测试脚本。使用同一个容器部署 CodexWeb、Google Antigravity（AGY）和 DeepSeek Harness（DSH），三个服务通过各自的账户或 API Key 登录，Web 入口均由 CodexWeb 提供访问控制。20261203-r1 加入三应用独立的设置入口、Codex 会话现场保留、上键回看输入、分支删除确认、图片归属修正和工作区文件搜索与行内预览。已有的手机布局和 Office 文档预览继续可用。
 
 ## 1. 版本与环境
 
@@ -8,12 +8,12 @@ Docker Hub 镜像 [leafsys1/codexweb](https://hub.docker.com/r/leafsys1/codexweb
 
 | 项目 | 发布版本及说明 |
 | --- | --- |
-| 镜像标签 | `leafsys1/codexweb:20261130-r1`、`leafsys1/codexweb:latest`（后者可能更新） |
-| 查看镜像摘要 | `docker buildx imagetools inspect leafsys1/codexweb:20261130-r1` |
+| 镜像标签 | `leafsys1/codexweb:20261203-r1`、`leafsys1/codexweb:latest`（后者可能更新） |
+| 镜像摘要 | 从 Docker Hub 的版本标签查看，或执行 `docker buildx imagetools inspect leafsys1/codexweb:20261203-r1` |
 | 平台 | Linux x86-64（`linux/amd64`） |
 | Codex CLI | 0.171.0 |
 | DSH | 0.2.2-rc.1 |
-| AGY | ACP 接入基线 1.5.18。首次启动时由 Google 官方安装器下载，实际版本以日志为准 |
+| AGY | 首次启动安装官方 ACP 兼容版本。首次启动时由 Google 官方安装器下载，实际版本以日志为准 |
 
 镜像包含 CodexWeb、Codex CLI、DSH、AGY WebUI 和完整容器启动所需的运行依赖。Google 专有 AGY CLI 不预置在分发镜像中，首次启动时由官方安装器选择当前平台版本并核验 SHA512，之后保存在 `/state/bin`，启动程序还会检查版本及 ACP 子命令。镜像不含本机凭据、用户工作区或运行状态。
 
@@ -43,7 +43,7 @@ docker ps --filter name=codexweb
 docker logs -f codexweb
 ```
 
-按 Ctrl+C 退出日志查看，容器继续运行。如需固定版本，使用镜像 `leafsys1/codexweb:20261130-r1`，或通过 `docker image inspect --format '{{index .RepoDigests 0}}' leafsys1/codexweb:20261130-r1` 获取拉取后的完整摘要。对应修改拉取和运行命令中的镜像引用。
+按 Ctrl+C 退出日志查看，容器继续运行。如需固定版本，使用镜像 `leafsys1/codexweb:20261203-r1`，或通过 `docker image inspect --format '{{index .RepoDigests 0}}' leafsys1/codexweb:20261203-r1` 获取拉取后的完整摘要。对应修改拉取和运行命令中的镜像引用。
 
 如果 Docker 已有同名容器，先核对其运行状态与挂载目录；只有明确要替换时，才在任务结束并备份数据后停止、移除原容器。避免将新的发布实例直接覆盖共享的工作区或私有状态。
 
@@ -117,7 +117,7 @@ CLI 显示已登录后刷新 Web 界面。若运行中的 Codex 未刷新凭据�
 3. 将官方页面提供的授权码或完整返回地址粘贴到 AGY 集成的输入框，点击 **确认**。
 4. 选择 `/workspace` 下的项目，创建会话。登录后的模型、思考等级和执行模式以实际账户和 CLI 返回为准。
 
-AGY 会话使用可直接打开的会话链接，支持从 Codex 的项目会话菜单新建、恢复原生历史、流式输出、实时审批、停止、排队、文件预览、消息定位和 Markdown 导出。可用的 Goal、上下文压缩等指令由 AGY 在会话中公布，经原生 ACP 执行。图片输入也按 AGY 声明开启。重命名、置顶和归档记录在 Web 侧，原生会话历史由 AGY 保存。AGY 1.5.18 的 ACP 接口缺少独立的 Goal 暂停、会话分支、运行中补充指令及永久删除操作。
+AGY 会话使用可直接打开的会话链接，支持从 Codex 的项目会话菜单新建、恢复原生历史、流式输出、实时审批、停止、排队、文件预览、消息定位和 Markdown 导出。可用的 Goal、上下文压缩等指令由 AGY 在会话中公布，经原生 ACP 执行。图片输入也按 AGY 声明开启。重命名、置顶和归档记录在 Web 侧，原生会话历史由 AGY 保存。当前接入使用的 ACP 接口缺少独立的 Goal 暂停、会话分支、运行中补充指令及永久删除操作。
 
 可选终端登录路径（需先完成 CLI 安装）：
 
@@ -263,14 +263,28 @@ docker compose -f compose.yaml -f compose.local.yaml up -d --pull never
 
 ## 9. 已验证范围与复验
 
-文档预览使用本地静态资源。支持 PDF.js 浏览器渲染、Markdown 格式化及源码切换、CSV/TSV 表格、JSON 与代码预览，以及 DOCX/XLSX 和 PPT/PPTX 内容预览。演示文稿支持逐页查看、选页、缩放和下载原文件。
+文档预览采用本地静态资源，不依赖外部 CDN：PDF.js 浏览器渲染、Markdown 格式化及源码切换、CSV/TSV 表格、JSON 与代码预览；OOXML（DOCX/XLSX/PPTX）为内容预览，完整 Office 排版请下载原文件。
 
-版本回归覆盖 44 个测试文件、294 项 Codex Web 测试和 4 项 AGY 服务测试。浏览器验收覆盖三应用切换、会话深链、草稿与滚动位置、设置抽屉、手机软键盘、PPT/PPTX 和重命名后的布局保持。DSH 和 AGY 的模型使用仍需在新容器内配置各自账户。
+2026-12-03 在 Linux x86-64 上对本次发布候选验证独立新容器、浏览器交互及持久化目录下的容器重建。
+
+| 项目 | 发布版本验证结果 |
+| --- | --- |
+| CodexWeb | HTTP 健康检查、新用户初始化、集成访问控制通过；类型检查和回归测试通过 |
+| 子代理显示 | 容器空白会话的子代理列表接口及子代理相关回归用例通过；已登录账号的实际子代理执行由部署者验证 |
+| Codex | 官方设备码申请与取消通过；原生 CLI 在隔离的本地模拟服务中验证父子项目规则和 Skill 继承 |
+| 最新交互与 Compose | 实际镜像的 Web 静态资源、三应用窄栏、默认项目、新建会话、文本读取/保存/重命名、HTML 交互预览及嵌套项目通过；已用实际镜像浏览器验证 Markdown/CSV/JSON/PDF/DOCX/XLSX/PPTX 的统一预览、下载入口和 PDF 翻页验收；容器浏览器访问 CodexWeb、DSH、AGY 入口通过 |
+| AGY | 官方安装器下载 ACP 兼容版本、网页静态资源通过认证网关加载、官方 Google 授权发起与取消通过；ACP 与历史会话等模拟测试通过 |
+| DSH | 原生网页认证接入通过；本地模拟 API 服务的合成 API Key 可完成原生 Messages 流式请求 |
+| 宿主机挂载 | 非 root 用户可读写工作区，容器重新创建后状态及集成恢复；本地合成 Secret Service 凭据可恢复 |
+| 代理与镜像 | 通过 Clash HTTP 代理访问官方登录及下载服务；两个公开标签的摘要一致，`latest` 匿名拉取通过 |
+| 私有状态 | 检查发布源码、Docker 镜像配置和构建历史，以及空白容器状态目录，未发现本机凭据或实际代理认证配置 |
+
+真实个人账户的授权完成及真实模型响应需要部署者在第 4 节提供自己的账户或 API Key 并验证。上述结果不代表个人账户已登录、已经验证任何真实业务推理请求或验证了其他 CPU 架构。
 
 如需自动复验，可在仓库根目录使用独立空白状态的临时容器执行验收脚本。要求 Docker、Python 3，且本机 `18787` 端口空闲、官方服务可访问。此脚本会实际发起和取消官方登录流程，使用模拟模型服务测试 DSH，以及检查工作区和私有状态的容器重建持久性。请勿提供真实账号凭据。
 
 ```bash
-python3 docker/smoke-test.py --image leafsys1/codexweb:20261130-r1 --port 18787
+python3 docker/smoke-test.py --image leafsys1/codexweb:20261203-r1 --port 18787
 ```
 
 若需使用代理，脚本可通过 `--proxy-env-file` 接收仅供本次复验使用的私有运行环境文件（格式为 Docker `--env-file`），不要提交此文件。复验将创建、移除自身的临时容器及测试目录，并输出检查结果；不会替代各使用者自己的实际账号授权和推理请求检查。
@@ -282,8 +296,6 @@ python3 docker/smoke-test.py --image leafsys1/codexweb:20261130-r1 --port 18787
 - AGY CLI 由使用者在容器运行时通过 [Google 官方安装器](https://antigravity.google/cli/install.sh) 获取，AGY WebUI 使用 [Agent Client Protocol](https://antigravity.google/docs/cli/acp/) 调用官方 CLI。
 - AGY WebUI 的交互参考 [antigravity-web-ui](https://github.com/toyum-ai/antigravity-web-ui)（MIT）。CodexWeb 自身的许可及版权说明保留在仓库 `codexweb/LICENSE` 与 `codexweb/NOTICE` 中。
 
-- PPT/PPTX 预览使用 MIT 许可的 `@web-ppt/core`。镜像保留其许可证与版权声明。[许可证](licenses/web-ppt-core-LICENSE)
-
 ### Compose 自定义镜像和端口
 
-`CODEXWEB_IMAGE` 可固定到 `leafsys1/codexweb:20261130-r1`；`CODEXWEB_BIND` 与 `CODEXWEB_PORT` 分别控制宿主绑定地址和端口。修改端口时同时调整 `CC_PUBLIC_ORIGIN`。默认仍只绑定 `127.0.0.1:8787`。
+`CODEXWEB_IMAGE` 可固定到 `leafsys1/codexweb:20261203-r1`；`CODEXWEB_BIND` 与 `CODEXWEB_PORT` 分别控制宿主绑定地址和端口。修改端口时同时调整 `CC_PUBLIC_ORIGIN`。默认仍只绑定 `127.0.0.1:8787`。

@@ -38,6 +38,13 @@
   background: var(--surface-2);
   color: var(--ink);
 }
+.workspace-rail-action[type='button'] {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.workspace-rail-action[type='button']:hover { background: var(--surface-2); }
 .workspace-rail-action[aria-current='page'] {
   background: var(--surface-3);
   color: var(--ink);

@@ -26,7 +26,7 @@ import type { SessionRow, SessionStore } from '../services/sessions.js';
 import type { SettingsStore } from '../services/settings.js';
 import type { Workspace } from '../services/workspace.js';
 import type { CodexBridge } from './bridge.js';
-import { RpcError } from './rpc.js';
+import { isThreadWriterConflict, RpcError } from './rpc.js';
 import { toGoal, type KeyContext, type TurnManager } from './turns.js';
 
 const GIT_DIFF_MAX_BYTES = 2 * 1024 * 1024;
@@ -383,10 +383,14 @@ export class SessionOps {
     const ids = this.d.sessions.turnIds(session.id);
     const target = turnId ?? ids[ids.length - 1];
     if (!target || !ids.includes(target)) throw new ApiError(404, 'turn_not_found');
-    const threadId = await this.d.turns.ensureThread(session, this.effective(session, caps));
-    await this.d.bridge.request('thread/revert', { threadId, beforeTurnId: target }).catch((err) => {
+    try {
+      const threadId = await this.d.turns.ensureThread(session, this.effective(session, caps));
+      await this.d.bridge.request('thread/revert', { threadId, beforeTurnId: target });
+    } catch (err) {
+      if (isThreadWriterConflict(err)) throw new ApiError(409, 'thread_in_use');
+      if (err instanceof ApiError) throw err;
       throw new ApiError(502, 'codex_error', (err as Error).message);
-    });
+    }
     this.d.sessions.deleteFromTurn(session.id, target);
     this.d.turns.invalidateContextUsage(session);
     this.d.sessions.touch(session.id);
@@ -588,8 +592,12 @@ export class SessionOps {
 
   /** Archive in the console and in Codex (like `/archive` and `codex unarchive`). */
   async archive(session: SessionRow, archived: boolean): Promise<void> {
-    this.d.sessions.setArchived(session.id, archived);
-    if (session.thread_id) await this.d.bridge.request(archived ? 'thread/archive' : 'thread/unarchive', { threadId: session.thread_id }).catch(() => undefined);
+    await this.withSessionSettings(session, async row => {
+      if ((row.archived_at !== null) === archived) return;
+      if (row.thread_id) await this.d.turns.setThreadArchived(row.thread_id, archived);
+      const current = this.d.sessions.get(row.id);
+      if (current && (current.archived_at !== null) !== archived) this.d.sessions.setArchived(row.id, archived);
+    });
     this.d.turns.emitSessionUpdated(session.id);
   }
 

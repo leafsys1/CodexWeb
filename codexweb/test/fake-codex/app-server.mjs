@@ -338,6 +338,9 @@ async function runTurn(thread, turnHandle, text) {
     itemStart({ ...cmd, status: 'inProgress', aggregatedOutput: null }); itemDone(cmd);
     const view = { type: 'imageView', id: uuid(), path: file };
     itemStart(view); itemDone(view);
+    if (lower.includes('generate image')) {
+      itemDone({ type: 'imageGeneration', id: uuid(), result: gradientPng().toString('base64') });
+    }
   }
 
   if (lower.includes('video')) {

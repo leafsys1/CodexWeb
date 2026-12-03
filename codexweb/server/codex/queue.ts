@@ -1,4 +1,4 @@
-import type { QueuedPrompt } from '../../shared/api.js';
+import type { PromptQueueState, QueuedPrompt } from '../../shared/api.js';
 import type { UserInput } from '../../shared/codex.js';
 import { keyCaps, type ApiKeyStore } from '../auth/apiKeys.js';
 import { randomId } from '../lib/crypto.js';
@@ -27,6 +27,7 @@ interface QueueItem extends QueuedPrompt {
 export class PromptQueue {
   private readonly items = new Map<string, QueueItem[]>();
   private readonly paused = new Set<string>();
+  private readonly blocked = new Map<string, NonNullable<PromptQueueState['blocked']>>();
   /** Sessions whose next prompt waits until its key has fewer prompts running than its limit. */
   private readonly waiting = new Set<string>();
 
@@ -48,17 +49,24 @@ export class PromptQueue {
     });
   }
 
-  list(sessionId: string): { queue: QueuedPrompt[]; paused: boolean } {
+  list(sessionId: string): PromptQueueState {
     const queue = (this.items.get(sessionId) ?? []).map(({ id, text, attachmentCount, createdAt }) => ({ id, text, attachmentCount, createdAt }));
-    return { queue, paused: this.paused.has(sessionId) };
+    const blocked = this.blocked.get(sessionId);
+    return { queue, paused: this.paused.has(sessionId), ...(blocked ? { blocked } : {}) };
+  }
+
+  assertCanAdd(sessionId: string): void {
+    if ((this.items.get(sessionId)?.length ?? 0) >= MAX_QUEUED) {
+      throw new ApiError(429, 'too_many_turns', `at most ${MAX_QUEUED} queued prompts`);
+    }
   }
 
   add(
     sessionId: string,
     item: { text: string; attachments: Attachment[]; extraInput: UserInput[]; keyId: string | null; channel: 'console' | 'api'; ctx: EventContext },
   ): QueuedPrompt {
+    this.assertCanAdd(sessionId);
     const list = this.items.get(sessionId) ?? [];
-    if (list.length >= MAX_QUEUED) throw new ApiError(429, 'too_many_turns', `at most ${MAX_QUEUED} queued prompts`);
     const queued: QueueItem = {
       id: randomId('que'),
       text: item.text,
@@ -97,6 +105,7 @@ export class PromptQueue {
   /** Continue a paused queue. */
   resume(sessionId: string): void {
     this.paused.delete(sessionId);
+    this.blocked.delete(sessionId);
     this.publish(sessionId);
     void this.next(sessionId);
   }
@@ -104,6 +113,7 @@ export class PromptQueue {
   clear(sessionId: string): void {
     this.items.delete(sessionId);
     this.paused.delete(sessionId);
+    this.blocked.delete(sessionId);
     this.waiting.delete(sessionId);
     this.publish(sessionId);
   }
@@ -113,15 +123,17 @@ export class PromptQueue {
     for (const [sessionId, list] of this.items) {
       const kept = list.filter((q) => q.keyId !== keyId);
       if (kept.length === list.length) continue;
-      if (kept.length) this.items.set(sessionId, kept);
-      else this.items.delete(sessionId);
+      if (!kept.length) {
+        this.clear(sessionId);
+        continue;
+      }
+      this.items.set(sessionId, kept);
       this.publish(sessionId);
     }
   }
 
   private publish(sessionId: string): void {
-    const { queue, paused } = this.list(sessionId);
-    this.d.turns.emitTo(sessionId, { type: 'queue_updated', queue, paused });
+    this.d.turns.emitTo(sessionId, { type: 'queue_updated', ...this.list(sessionId) });
   }
 
   private async next(sessionId: string): Promise<void> {
@@ -137,6 +149,10 @@ export class PromptQueue {
 
   private async dispatch(session: SessionRow): Promise<void> {
     const sessionId = session.id;
+    if (!this.items.get(sessionId)?.length || this.d.turns.isRunning(sessionId) || this.paused.has(sessionId)) return;
+    // Warm before claiming a prompt or checking key capacity. Other sessions can
+    // start while Codex is loading its model list.
+    await this.d.ops.warm();
     if (this.d.turns.isRunning(sessionId) || this.paused.has(sessionId)) return;
     const list = this.items.get(sessionId);
     const item = list?.[0];
@@ -162,7 +178,6 @@ export class PromptQueue {
     if (list!.length === 0) this.items.delete(sessionId);
     this.publish(sessionId);
     try {
-      await this.d.ops.warm();
       await this.d.turns.startTurn({
         session,
         ctx: item.ctx,
@@ -174,6 +189,15 @@ export class PromptQueue {
       });
     } catch (err) {
       this.d.logger.warn({ err: (err as Error).message, session: sessionId }, 'Queued prompt could not start');
+      if (err instanceof ApiError && (err.code === 'thread_in_use' || err.code === 'codex_unavailable' || err.code === 'codex_not_signed_in')) {
+        // These failures reject the turn before any work is accepted. Keep the
+        // prompt available to resume after the blocking condition has cleared.
+        const key = item.keyId ? this.d.keys.get(item.keyId) : null;
+        if (item.keyId && (!key || this.d.keys.status(key) !== 'active')) return;
+        const remaining = this.items.get(sessionId) ?? [];
+        this.items.set(sessionId, [item, ...remaining]);
+        this.blocked.set(sessionId, err.code);
+      }
       if (this.items.get(sessionId)?.length) {
         this.paused.add(sessionId);
         this.publish(sessionId);

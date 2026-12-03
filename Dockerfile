@@ -31,12 +31,12 @@ RUN apt-get update \
     && npm cache clean --force
 
 WORKDIR /opt/codexweb
-COPY --from=build /opt/codexweb/codexweb ./codexweb
-COPY --from=build /opt/codexweb/dsh-runtime ./dsh-runtime
+COPY --from=build --chmod=a+rX /opt/codexweb/codexweb ./codexweb
+COPY --from=build --chmod=a+rX /opt/codexweb/dsh-runtime ./dsh-runtime
 COPY antigravity-web/ ./antigravity-web
 COPY docker/ ./docker
-COPY licenses/ ./licenses
-COPY README.md compose.yaml ./
+COPY --chmod=a+rX licenses/ ./licenses
+COPY --chmod=0644 README.md compose.yaml ./
 RUN chmod -R a+rX /opt/codexweb/antigravity-web /opt/codexweb/docker \
     && chmod 0755 /opt/codexweb/docker/*.sh \
     && ln -s /opt/codexweb/codexweb/node_modules/.bin/codex /usr/local/bin/codex \

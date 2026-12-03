@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { FileEntry, MediaRef } from '../../shared/api.js';
+import type { FileEntry } from '../../shared/api.js';
 import { ApiError } from '../lib/errors.js';
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -122,6 +122,11 @@ function errCode(err: unknown): string | undefined {
   return (err as NodeJS.ErrnoException)?.code;
 }
 
+function sortFileEntries(a: FileEntry, b: FileEntry): number {
+  if ((a.type === 'dir') !== (b.type === 'dir')) return a.type === 'dir' ? -1 : 1;
+  return a.name.localeCompare(b.name) || a.path.localeCompare(b.path);
+}
+
 /** All file access for the console goes through here and stays inside the workspace root. */
 export class Workspace {
   realRoot = '';
@@ -215,33 +220,78 @@ export class Workspace {
     if (!st.isDirectory()) throw new ApiError(400, 'not_a_directory');
     const dirents = await fsp.readdir(r.abs, { withFileTypes: true });
     const entries: FileEntry[] = [];
-    for (const d of dirents.slice(0, limit)) {
-      const abs = path.join(r.abs, d.name);
-      const childRel = r.rel ? `${r.rel}/${d.name}` : d.name;
-      let type: FileEntry['type'] = d.isDirectory() ? 'dir' : d.isFile() ? 'file' : d.isSymbolicLink() ? 'link' : 'other';
-      let stat: fs.Stats | null = null;
-      if (type === 'link') {
-        const real = await fsp.realpath(abs).catch(() => null);
-        if (real && this.contains(real)) {
-          stat = await fsp.stat(real).catch(() => null);
-          if (stat) type = stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : 'other';
-        }
-      } else {
-        stat = await fsp.lstat(abs).catch(() => null);
-      }
-      const mime = type === 'file' ? mimeFor(d.name) : null;
-      entries.push({
-        name: d.name,
-        path: childRel,
-        type,
-        size: stat && type === 'file' ? stat.size : null,
-        mtime: stat ? Math.round(stat.mtimeMs) : null,
-        mime,
-        media: mediaKind(mime),
-      });
-    }
-    entries.sort((a, b) => (a.type === 'dir') === (b.type === 'dir') ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1);
+    for (const d of dirents.slice(0, limit)) entries.push(await this.fileEntry(r.abs, r.rel, d));
+    entries.sort(sortFileEntries);
     return { path: r.rel, entries, truncated: dirents.length > limit };
+  }
+
+  private async fileEntry(dir: string, rel: string, entry: fs.Dirent): Promise<FileEntry> {
+    const abs = path.join(dir, entry.name);
+    let type: FileEntry['type'] = entry.isDirectory() ? 'dir' : entry.isFile() ? 'file' : entry.isSymbolicLink() ? 'link' : 'other';
+    let stat: fs.Stats | null = null;
+    if (type === 'link') {
+      const real = await fsp.realpath(abs).catch(() => null);
+      if (real && this.contains(real)) {
+        stat = await fsp.stat(real).catch(() => null);
+        if (stat) type = stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : 'other';
+      }
+    } else {
+      stat = await fsp.lstat(abs).catch(() => null);
+    }
+    const mime = type === 'file' ? mimeFor(entry.name) : null;
+    return {
+      name: entry.name, path: rel ? `${rel}/${entry.name}` : entry.name, type,
+      size: stat && type === 'file' ? stat.size : null,
+      mtime: stat ? Math.round(stat.mtimeMs) : null,
+      mime, media: mediaKind(mime),
+    };
+  }
+
+  async search(rel: string, query: string, signal?: AbortSignal): Promise<{ path: string; entries: FileEntry[]; truncated: boolean }> {
+    const start = await this.folder(rel);
+    const needle = query.normalize('NFC').toLowerCase();
+    const entries: FileEntry[] = [];
+    const pending = [{ ...start, within: '' }];
+    const maxVisited = 20_000;
+    const maxResults = 100;
+    let visited = 0;
+    let truncated = false;
+
+    walk: for (const dir of pending) {
+      if (signal?.aborted) break;
+      const real = await fsp.realpath(dir.abs).catch(() => null);
+      if (real !== dir.abs || !this.contains(real)) continue;
+      let stream;
+      try {
+        stream = await fsp.opendir(dir.abs);
+      } catch (error) {
+        if (dir === pending[0]) throw error;
+        continue;
+      }
+      for await (const child of stream) {
+        if (signal?.aborted) break walk;
+        if (++visited > maxVisited) {
+          truncated = true;
+          break walk;
+        }
+        if (!child.isFile() && !child.isDirectory()) continue;
+        if (child.name.includes('\\')) continue;
+        const within = dir.within ? `${dir.within}/${child.name}` : child.name;
+        if ((dir.rel.length + child.name.length + 1) > 4096) continue;
+        if (within.normalize('NFC').toLowerCase().includes(needle)) {
+          if (entries.length >= maxResults) {
+            truncated = true;
+            break walk;
+          }
+          entries.push(await this.fileEntry(dir.abs, dir.rel, child));
+        }
+        if (child.isDirectory() && child.name !== '.git' && !SKIP_DIRS.has(child.name)) {
+          const childRel = dir.rel ? `${dir.rel}/${child.name}` : child.name;
+          pending.push({ abs: path.join(dir.abs, child.name), rel: childRel, within });
+        }
+      }
+    }
+    return { path: start.rel, entries: entries.sort(sortFileEntries), truncated };
   }
 
   /** Open a regular file for reading, refusing symlink tricks at open time. */
@@ -440,35 +490,5 @@ export class Workspace {
     if (!r.exists) throw new ApiError(404, 'file_not_found');
     const lst = await fsp.lstat(r.abs);
     await fsp.rm(r.abs, { recursive: lst.isDirectory(), force: false });
-  }
-
-  /** Media files created or modified under `absDir` since `sinceMs` (bounded walk, no symlinks). */
-  async scanMedia(absDir: string, sinceMs: number, exclude: Set<string> = new Set(), maxResults = 50): Promise<MediaRef[]> {
-    if (!this.contains(path.resolve(absDir))) return [];
-    const found: Array<MediaRef & { mtime: number }> = [];
-    let visited = 0;
-    const walk = async (dir: string, depth: number): Promise<void> => {
-      if (depth > 6 || found.length >= maxResults) return;
-      const dirents = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
-      for (const d of dirents) {
-        if (++visited > 20_000 || found.length >= maxResults) return;
-        const abs = path.join(dir, d.name);
-        if (d.isDirectory()) {
-          if (d.name.startsWith('.') || SKIP_DIRS.has(d.name)) continue;
-          await walk(abs, depth + 1);
-        } else if (d.isFile()) {
-          const mime = mimeFor(d.name);
-          const kind = mediaKind(mime);
-          if (!kind) continue;
-          const rel = this.relOf(abs);
-          if (rel === null || exclude.has(rel)) continue;
-          const st = await fsp.stat(abs).catch(() => null);
-          if (!st || st.mtimeMs < sinceMs) continue;
-          found.push({ kind, source: 'workspace', path: rel, name: d.name, mime: mime!, size: st.size, mtime: st.mtimeMs });
-        }
-      }
-    };
-    await walk(path.resolve(absDir), 0);
-    return found.sort((a, b) => a.mtime - b.mtime).map(({ mtime: _m, ...ref }) => ref);
   }
 }

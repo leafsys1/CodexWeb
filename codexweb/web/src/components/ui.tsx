@@ -106,6 +106,7 @@ export function ConfirmDialog({
   message,
   confirmLabel,
   danger,
+  confirmDisabled,
   onConfirm,
   onClose,
   children,
@@ -114,6 +115,7 @@ export function ConfirmDialog({
   message: string;
   confirmLabel: string;
   danger?: boolean;
+  confirmDisabled?: boolean;
   onConfirm: () => Promise<void>;
   onClose: () => void;
   children?: ReactNode;
@@ -133,7 +135,7 @@ export function ConfirmDialog({
           <button
             type="button"
             className={`btn ${danger ? 'danger solid' : 'primary'}`}
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             onClick={async () => {
               setBusy(true);
               setError(null);

@@ -22,6 +22,8 @@ export const ERROR_CODES = [
   'invalid_totp',
   'session_not_found',
   'turn_in_progress',
+  'thread_in_use',
+  'thread_delete_plan_changed',
   'active_goal_settings_change',
   'goal_not_paused',
   'goal_status_changed',

@@ -45,6 +45,18 @@ export function registerFileRoutes(app: FastifyInstance, deps: AppDeps): void {
     return { ...(await (await scopeOf(req).workspace()).list(q.path)), supportsTextEdit: true, supportsHtmlPreview: true };
   });
 
+  app.get('/api/files/search', async (req, reply) => {
+    const { path, q } = pathQuery.extend({ q: z.string().trim().min(1).max(200) }).parse(req.query);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    reply.raw.once('close', cancel);
+    try {
+      return await (await scopeOf(req).workspace()).search(path, q, controller.signal);
+    } finally {
+      reply.raw.off('close', cancel);
+    }
+  });
+
   async function serve(req: FastifyRequest, reply: FastifyReply, mode: 'view' | 'download') {
     const q = pathQuery.parse(req.query);
     const scope = scopeOf(req);

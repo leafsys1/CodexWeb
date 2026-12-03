@@ -48,3 +48,43 @@ describe('workspace text editor', () => {
     expect((await scoped.post('/api/files/rename',{path:'mine.md',name:'../escape'})).statusCode).toBeGreaterThanOrEqual(400);
   });
 });
+
+describe('workspace file search', () => {
+  const search = (c: Client, directory: string, query: string) =>
+    c.get('/api/files/search?' + new URLSearchParams({ path: directory, q: query }));
+
+  it('finds nested files and folders by case-insensitive names and relative paths', async () => {
+    const root = path.join(h.workspace, 'search-project');
+    fs.mkdirSync(path.join(root, 'Reports', '中文'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'Reports', '中文', 'CHECK.md'), 'proof');
+    const byName = await search(client, 'search-project', 'check');
+    expect(byName.statusCode).toBe(200);
+    expect(byName.json()).toMatchObject({
+      path: 'search-project', truncated: false,
+      entries: [{ path: 'search-project/Reports/中文/CHECK.md', name: 'CHECK.md', type: 'file', size: 5, mime: 'text/markdown' }],
+    });
+    const byPath = (await search(client, 'search-project', 'reports/中文')).json().entries;
+    expect(byPath.map((result: { type: string; name: string }) => [result.type, result.name])).toEqual([
+      ['dir', '中文'], ['file', 'CHECK.md'],
+    ]);
+    expect((await search(client, 'search-project', '  ')).statusCode).toBe(400);
+  });
+
+  it('keeps folder keys scoped, omits directory links and reports capped results', async () => {
+    const { key, secret } = issueConsoleKey(h, 'Search scope', { consoleAccess: 'folder' });
+    const scoped = await signIn(h, new Client(h.app), { key: secret, admin: false });
+    expect((await scoped.get('/api/files')).statusCode).toBe(200);
+    const root = path.join(h.workspace, key.folder);
+    fs.mkdirSync(path.join(root, 'docs'));
+    fs.symlinkSync(path.join(h.workspace, 'search-project'), path.join(root, 'outside'));
+    fs.writeFileSync(path.join(h.workspace, 'scope-matches.txt'), 'other workspace');
+    for (let i = 0; i < 105; i++) fs.writeFileSync(path.join(root, 'docs', `scope-match-${i}.txt`), '');
+    const result = (await search(scoped, '', 'scope-match')).json();
+    expect(result.entries).toHaveLength(100);
+    expect(result.truncated).toBe(true);
+    expect(result.entries.every((entry: { path: string }) => entry.path.startsWith('docs/'))).toBe(true);
+    expect((await search(scoped, '', 'check')).json().entries).toEqual([]);
+    expect((await search(scoped, 'outside', 'check')).statusCode).toBe(403);
+    expect((await search(scoped, '../', 'check')).statusCode).toBe(400);
+  });
+});

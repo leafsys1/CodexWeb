@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { pathToFileURL } from 'node:url';
 const root = process.env.FAKE_AGY_DIR;
 if (!root) process.exit(1);
 const authFile = path.join(root, 'authenticated');
@@ -16,6 +17,7 @@ if (process.argv.includes('--login')) {
     process.exit(1);
   });
 } else {
+  fs.writeFileSync(path.join(root, 'launch-args.json'), JSON.stringify(process.argv.slice(2)));
   let history = fs.existsSync(historyFile) ? JSON.parse(fs.readFileSync(historyFile,'utf8')) : [];
   const configs = new Map();
   const permissions = new Map();
@@ -58,7 +60,8 @@ if (process.argv.includes('--login')) {
     if (method === 'initialize') return result(id,{protocolVersion:1,agentInfo:{version:'1.5.18-fixture'},
       agentCapabilities:{loadSession:true,promptCapabilities:{image:true},sessionCapabilities:{list:{}}}});
     if (!fs.existsSync(authFile)) return error(id,-32000,'Authentication required');
-    if (method === 'session/list') return result(id,{sessions:history.map(({history,...item})=>item)});
+    if (method === 'session/list') return result(id,{sessions:history.filter(item => item.history.length)
+      .map(({history,...item})=>({...item,cwd:pathToFileURL(item.cwd).pathname}))});
     if (method === 'session/new') {
       const sessionId = 'fixture-'+(history.length+1);
       history.push({sessionId,cwd:params.cwd,title:'Fixture conversation',updatedAt:new Date().toISOString(),history:[]}); save();

@@ -4,8 +4,11 @@ import type { ErrorCode } from '../../../../shared/errors.js';
 export const AGY_API = '/integrations/agy/api';
 export class AgyGoogleAuthRequired extends Error {}
 
+export const agySecurityPresets = ['default', 'full-machine', 'turbo'] as const;
+export type AgySecurityPreset = (typeof agySecurityPresets)[number];
+
 export interface LoginState {
-  state: 'idle' | 'starting' | 'awaiting_code' | 'verifying' | 'complete' | 'failed' | 'cancelled';
+  state: 'idle' | 'starting' | 'awaiting_code' | 'verifying' | 'complete' | 'failed' | 'cancelled' | 'expired';
   authorizationUrl?: string | null;
   message?: string | null;
 }
@@ -46,6 +49,7 @@ export interface AgyConfig {
   id: string;
   name: string;
   type: string;
+  category?: string;
   currentValue: string;
   options: Array<ConfigValue | { name: string; options: ConfigValue[] }>;
 }
@@ -64,6 +68,7 @@ export interface AgySnapshot extends Omit<AgySession, 'updatedAt'> {
   usage: { used: number; size: number } | null;
   commands: Array<{ name: string; description: string; hint: string }>;
   activeCommand: string | null;
+  goal?: { objective: string; status: 'active' | 'stopped' | 'complete' | 'failed' } | null;
   error: string | null;
   stopReason: string | null;
 }

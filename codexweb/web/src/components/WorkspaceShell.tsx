@@ -4,7 +4,7 @@ import { useI18n } from '../i18n';
 import { Icon } from '../icons';
 import { AppRouteContext, navigate, useBrowserAddress } from '../router';
 import { ConsolePage } from '../pages/console/ConsolePage';
-import { DshPage } from '../pages/DshPage';
+import { DshPage, type DshPageHandle } from '../pages/DshPage';
 import { Spinner } from './ui';
 import './workspaceShell.css';
 
@@ -64,6 +64,7 @@ export function WorkspaceShell({ auth, onAuth, onSignOut }: {
   const [addresses, setAddresses] = useState<Addresses>(initial.addresses);
   const active = requestedApp ?? lastActive;
   const [visited, setVisited] = useState<ReadonlySet<WorkspaceApp>>(() => new Set([active]));
+  const dsh = useRef<DshPageHandle>(null);
   const current = useRef(requestedApp);
   current.current = requestedApp;
 
@@ -110,21 +111,30 @@ export function WorkspaceShell({ auth, onAuth, onSignOut }: {
           </> : <span className={`workspace-app-mark workspace-app-mark-${app}`} aria-hidden="true" />}
         </RailLink>)}
       </nav>
-      <div className="workspace-rail-bottom">
-        <RailLink href="/admin" label={t('workspace.settings')} active={!requestedApp && !address.startsWith('/admin/profile')}>
-          <Icon name="settings" size={19} />
-        </RailLink>
-        <RailLink href="/admin/profile" label={t('workspace.profile')} active={!requestedApp && address.startsWith('/admin/profile')}>
-          <Icon name="user" size={19} />
-        </RailLink>
-      </div>
+      {active !== 'agy' ? <div className="workspace-rail-bottom">
+        {active === 'codex' ? <>
+          <RailLink href="/admin" label={t('workspace.settings')} active={!requestedApp && !address.startsWith('/admin/profile')}>
+            <Icon name="settings" size={19} />
+          </RailLink>
+          <RailLink href="/admin/profile" label={t('workspace.profile')} active={!requestedApp && address.startsWith('/admin/profile')}>
+            <Icon name="user" size={19} />
+          </RailLink>
+        </> : (['settings', 'account'] as const).map(control => {
+          const label = t(`dsh.rail.${control}`);
+          return <button key={control} type="button" className="workspace-rail-action" aria-label={label}
+            onClick={() => void dsh.current?.openControl(control)}>
+            <Icon name={control === 'settings' ? 'settings' : 'user'} size={19} />
+            <span className="workspace-rail-tooltip" aria-hidden="true">{label}</span>
+          </button>;
+        })}
+      </div> : null}
     </aside>
     <div className="workspace-stage">
       {apps.map(app => visited.has(app) || active === app ? (
         <div className="workspace-layer" key={app} data-workspace-app={app} data-active={active === app}
           aria-hidden={active === app ? undefined : true} inert={active !== app}>
           <AppRouteContext.Provider value={{ address: requestedApp === app ? address : addresses[app], active: active === app, navigate: scoped[app] }}>
-            {app === 'codex' ? <ConsolePage /> : app === 'dsh' ? <DshPage active={active === app} /> : (
+            {app === 'codex' ? <ConsolePage /> : app === 'dsh' ? <DshPage ref={dsh} active={active === app} /> : (
               <Suspense fallback={<main className="center-page"><Spinner label={t('common.loading')} /></main>}>
                 <AgyPage active={active === app} admin={auth.admin} />
               </Suspense>

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { CodexThreadSummary, ConsoleProject, SessionInfo } from '../../../../shared/api.js';
+import type { CodexThreadSummary, ConsoleProject, SessionDeletePlan, SessionInfo } from '../../../../shared/api.js';
 import { del, get, patch, post, qs } from '../../api';
 import { ConfirmDialog, ErrorAlert, Modal, Spinner } from '../../components/ui';
 import { fmtRelative } from '../../format';
@@ -188,26 +188,63 @@ export function RenameDialog({ session, onClose, onDone }: { session: SessionInf
 export function DeleteSessionDialog({ session, onClose, onDeleted }: { session: SessionInfo; onClose: () => void; onDeleted: () => void }) {
   const { t } = useI18n();
   const [thread, setThread] = useState<'keep' | 'archive' | 'delete'>('keep');
+  const [plan, setPlan] = useState<SessionDeletePlan | null>(null);
+  const [planError, setPlanError] = useState<unknown>(null);
+  const [reloadPlan, setReloadPlan] = useState(0);
+  useEffect(() => {
+    if (thread !== 'delete') return;
+    const controller = new AbortController();
+    setPlan(null);
+    setPlanError(null);
+    void get<SessionDeletePlan>(`/api/sessions/${session.id}/delete-plan`, controller.signal)
+      .then(next => { if (!controller.signal.aborted) setPlan(next); })
+      .catch(error => { if (!controller.signal.aborted) setPlanError(error); });
+    return () => controller.abort();
+  }, [thread, session.id, reloadPlan]);
   return (
     <ConfirmDialog
       title={t('session.delete')}
       message={t('session.deleteConfirm', { title: session.title || t('sessions.untitled') })}
       confirmLabel={t('common.delete')}
+      confirmDisabled={thread === 'delete' && !plan}
       danger
       onClose={onClose}
       onConfirm={async () => {
-        await del(`/api/sessions/${session.id}${qs({ archiveThread: thread === 'archive' ? 1 : undefined, deleteThread: thread === 'delete' ? 1 : undefined })}`);
+        if (thread === 'delete' && !plan) return;
+        try {
+          await del(`/api/sessions/${session.id}${qs({
+            archiveThread: thread === 'archive' ? 1 : undefined,
+            deleteThread: thread === 'delete' ? 1 : undefined,
+            deletePlan: thread === 'delete' ? plan?.token : undefined,
+          })}`);
+        } catch (error) {
+          if (thread === 'delete') {
+            setPlan(null);
+            setReloadPlan(value => value + 1);
+          }
+          throw error;
+        }
         onDeleted();
       }}
     >
       {session.threadId ? (
         <div className="seg-ctl" role="radiogroup" aria-label={t('session.codexThread')}>
           {(['keep', 'archive', 'delete'] as const).map((v) => (
-            <button key={v} type="button" role="radio" aria-checked={thread === v} onClick={() => setThread(v)}>
+            <button key={v} type="button" role="radio" aria-checked={thread === v} onClick={() => {
+              if (thread !== v) { setPlan(null); setThread(v); }
+            }}>
               {t(`session.thread.${v}`)}
             </button>
           ))}
         </div>
+      ) : null}
+      {thread === 'delete' ? (
+        plan ? <p className="hint">{plan.branches > 0
+          ? t('session.thread.deleteScope', { count: plan.branches, archived: plan.archivedBranches })
+          : t('session.thread.deleteSingle')}</p>
+          : planError ? <><ErrorAlert error={planError} /><button type="button" className="btn small"
+            onClick={() => setReloadPlan(value => value + 1)}>{t('common.retry')}</button></>
+            : <Spinner label={t('session.thread.checkingBranches')} />
       ) : null}
     </ConfirmDialog>
   );

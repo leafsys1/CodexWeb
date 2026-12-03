@@ -1,19 +1,21 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { FileEntry } from '../../../../shared/api.js';
 import { ApiFailure, uploadFiles } from '../../api';
 import { useSignedInKey } from '../../auth';
-import { ErrorAlert, Modal, Spinner } from '../../components/ui';
+import { ConfirmDialog, ErrorAlert, Modal, Spinner } from '../../components/ui';
 import { ReadableImage } from '../../components/ImageViewer';
 import { Menu } from '../../components/Menu';
 import { ConversationMarkdown } from '../../components/ConversationMarkdown';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
 import { ContextWindowMeter } from '../console/ContextWindowMeter';
+import { ConversationOutlineRail, type OutlineRailItem } from '../console/ConversationOutline';
 import { downloadText } from '../console/exportMarkdown';
 import { FilesPanel } from '../console/FilesPanel';
 import { useAutoGrowTextarea } from '../../components/useAutoGrowTextarea';
-import { AGY_API, agySessionPath, relativeWorkspacePath, type AgyMessage, type AgySnapshot, type AgyTool } from './api';
+import { AGY_API, agyRequest, agySessionPath, relativeWorkspacePath, type AgyMessage, type AgySnapshot, type AgyTool } from './api';
 import { useAgySession } from './useAgySession';
+import { AgySecurityPresetButton } from './AgySecurityPreset';
 
 function ToolDetails({ tool }: { tool: AgyTool }) {
   const values = [tool.input, tool.content, tool.locations].filter(value => value != null);
@@ -84,8 +86,9 @@ async function imageInput(file: File): Promise<ImageInput> {
   });
 }
 
-export function AgySessionView({ id, root, imagesAllowed, onChange, onGatewayError, toggleSidebar }: {
+export function AgySessionView({ id, root, imagesAllowed, onChange, onDeleted, onGatewayError, toggleSidebar }: {
   id: string; root: string | null; imagesAllowed: boolean; onChange: (state: AgySnapshot) => void;
+  onDeleted: (sessionId: string) => void;
   onGatewayError: (cause: unknown) => void; toggleSidebar: () => void;
 }) {
   const { t } = useI18n();
@@ -103,6 +106,7 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onGatewayErr
   const [goalDraft, setGoalDraft] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; text: string; imageCount: number } | null>(null);
   const [actions, setActions] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const { snapshot, error, connected, action, retry } = useAgySession(id, onChange, onGatewayError);
   const transcript = useRef<HTMLDivElement>(null);
   const messageNodes = useRef(new Map<string, HTMLElement>());
@@ -120,7 +124,22 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onGatewayErr
   const commands = slash === undefined ? [] : (snapshot?.commands ?? [])
     .filter(command => command.name.startsWith(slash)).slice(0, 8);
   const agentCommands = snapshot?.commands ?? [];
+  const goalAvailable = agentCommands.some(command => command.name === 'goal');
+  const goal = snapshot?.goal;
   const commandReady = connected && snapshot?.loaded && !snapshot.busy && !snapshot.queue.length && !snapshot.configuring && !working;
+  const outlineItems = useMemo(() => {
+    const items: OutlineRailItem[] = [];
+    for (const [i, message] of (snapshot?.messages ?? []).entries()) {
+      if (message.role === 'user') {
+        const entryId = i + 1;
+        items.push({ key: message.id, entryId, firstId: entryId, lastId: entryId, kind: 'prompt',
+          prompt: message.text?.trim().slice(0, 160) || t('agy.imageAttachment'), response: '', createdAt: null });
+      } else if (message.role === 'assistant' && message.text && items.length) {
+        items[items.length - 1]!.response = message.text.slice(0, 300);
+      }
+    }
+    return items;
+  }, [snapshot?.messages, t]);
 
   useEffect(() => {
     try {
@@ -139,6 +158,10 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onGatewayErr
     try { await action(name, body); return true; }
     catch (cause) { setLocalError(cause); onGatewayError(cause); return false; }
     finally { setWorking(false); }
+  }
+
+  function runGoal(objective: string) {
+    return perform('prompt', { prompt: '/goal ' + objective.trim() });
   }
 
   async function send() {
@@ -208,6 +231,8 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onGatewayErr
   }
 
   const queueing = Boolean(snapshot?.busy || snapshot?.queue.length);
+  const composerOptions = snapshot?.configOptions.filter(option => option.type === 'select' && Array.isArray(option.options)) ?? [];
+  const mode = composerOptions.find(option => option.category === 'mode' || option.id === 'mode') ?? composerOptions.at(-1);
   return <>
     <section className="main agy-session">
       <header className="session-head">
@@ -234,15 +259,23 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onGatewayErr
           {item.text!.trim().slice(0, 140)}
         </button>)}</div>
       </div> : null}
+      <div className="transcript-area agy-transcript-area">
       <div className="transcript" ref={transcript} onScroll={event => {
         const element = event.currentTarget;
         follow.current = element.scrollHeight - element.clientHeight - element.scrollTop < 72;
       }}>
         <div className="transcript-inner">
-          {error ? <><ErrorAlert error={error} /><button type="button" className="btn" onClick={retry}>{t('common.retry')}</button></> : null}
+          {error ? <>
+            <ErrorAlert error={error} />
+            {error instanceof ApiFailure && error.code === 'session_not_found'
+              ? <a className="btn" href="/agy">{t('sessions.title')}</a>
+              : <button type="button" className="btn" onClick={retry}>{t('common.retry')}</button>}
+          </> : null}
           {!snapshot && !error ? <Spinner label={t('common.loading')} /> : null}
           {snapshot && !snapshot.messages.length && !error ? <p className="empty">{t('agy.emptyTranscript')}</p> : null}
-          {snapshot?.messages.map(item => <article className="transcript-entry" key={item.id} ref={element => {
+          {snapshot?.messages.map((item, index) => <article className="transcript-entry" key={item.id}
+            data-outline-entry={item.role === 'user' ? index + 1 : undefined}
+            data-outline-key={item.role === 'user' ? item.id : undefined} ref={element => {
             if (element) messageNodes.current.set(item.id, element);
             else messageNodes.current.delete(item.id);
           }}>
@@ -253,12 +286,46 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onGatewayErr
           {snapshot?.busy ? <Spinner label={t('sessions.running')} /> : null}
         </div>
       </div>
+      <ConversationOutlineRail blocks={outlineItems} revision={snapshot?.revision ?? 0} scroller={transcript}
+        onJump={entryId => {
+          const message = snapshot?.messages[entryId - 1];
+          if (!message) return;
+          follow.current = false;
+          messageNodes.current.get(message.id)?.scrollIntoView({ block: 'start' });
+        }} />
+      </div>
       {snapshot ? <div className="composer">
         <div className="composer-inner">
-          {!connected ? <Spinner label={t('agy.reconnecting')} /> : null}
-          {snapshot.activeCommand === 'goal' || snapshot.activeCommand === 'compact' ? <div className="agy-command-status" role="status">
-            <Icon name={snapshot.activeCommand === 'goal' ? 'target' : 'compress'} size={15} />
-            {t(snapshot.activeCommand === 'goal' ? 'agy.goalRunning' : 'agy.compacting')}
+          {!connected && !error ? <Spinner label={t('agy.reconnecting')} /> : null}
+          {goal ? <div className="goal-bar" role="group" aria-label={t('agy.goalMode')}>
+            <Icon name="target" size={16} />
+            <div className="goal-bar-info" role="status">
+              <strong>{t(`agy.goalStatus.${goal.status}`)}</strong>
+              <span className="goal-bar-objective" title={goal.objective}>{goal.objective}</span>
+            </div>
+            <div className="goal-bar-actions">
+              {goal.status === 'active' ? (
+                <button type="button" className="btn ghost icon" aria-label={t('agy.goalStop')} title={t('agy.goalStop')}
+                  disabled={!connected || working || !snapshot.busy || snapshot.cancelling} onClick={() => void perform('cancel')}>
+                  <Icon name="stop" size={16} />
+                </button>
+              ) : <>
+                {goal.status !== 'complete' ? (
+                  <button type="button" className="btn ghost icon" aria-label={t('goal.resume')} title={t('goal.resume')}
+                    disabled={!goalAvailable || !commandReady} onClick={() => void runGoal(goal.objective)}>
+                    <Icon name="playCircle" size={17} />
+                  </button>
+                ) : null}
+                <button type="button" className="btn ghost icon" aria-label={t('goal.edit')} title={t('goal.edit')}
+                  disabled={!goalAvailable || !commandReady} onClick={() => setGoalDraft(goal.objective)}>
+                  <Icon name="edit" size={16} />
+                </button>
+              </>}
+            </div>
+          </div> : null}
+          {snapshot.activeCommand === 'compact' ? <div className="agy-command-status" role="status">
+            <Icon name="compress" size={15} />
+            {t('agy.compacting')}
           </div> : null}
           <ErrorAlert error={localError} />
           {snapshot.permissions.map(permission => <div className="approval agy-approval" key={permission.id}>
@@ -315,14 +382,21 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onGatewayErr
                 label: '/' + command.name,
                 onSelect: () => draftCommand(command.name),
               }))} /> : null}
-              {snapshot.configOptions.filter(option => option.type === 'select' && Array.isArray(option.options)).map(option =>
-                <select key={option.id} title={option.name} aria-label={option.name} value={option.currentValue}
+              {goalAvailable ? <button type="button" className="btn small" aria-label={t('agy.goalMode')} title={t('agy.goalMode')}
+                disabled={!commandReady} onClick={() => setGoalDraft('')}>
+                <Icon name="target" size={15} />{t('agy.goalMode')}
+              </button> : null}
+              {composerOptions.map(option => <Fragment key={option.id}>
+                <select title={option.name} aria-label={option.name} value={option.currentValue}
                   disabled={!connected || snapshot.busy || snapshot.configuring || working}
                   onChange={event => void perform('config', { configId: option.id, value: event.target.value })}>
                   {option.options.map(value => 'options' in value
                     ? <optgroup key={value.name} label={value.name}>{value.options.map(item => <option key={item.value} value={item.value}>{item.name}</option>)}</optgroup>
                     : <option key={value.value} value={value.value}>{value.name}</option>)}
-                </select>)}
+                </select>
+                {option === mode ? <AgySecurityPresetButton composer onGatewayError={onGatewayError} /> : null}
+              </Fragment>)}
+              {!mode ? <AgySecurityPresetButton composer onGatewayError={onGatewayError} /> : null}
               {snapshot.usage ? <ContextWindowMeter usage={{ usedTokens: snapshot.usage.used, maxTokens: snapshot.usage.size }} /> : null}
               {attaching ? <Spinner /> : null}
               <span className="spacer" />
@@ -351,21 +425,31 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onGatewayErr
           void perform('metadata', { archived: !snapshot.web?.archived });
         }}>{t(snapshot.web?.archived ? 'session.unarchive' : 'session.archive')}</button>
         <button className="btn" type="button" disabled={!snapshot.messages.length} onClick={exportConversation}>{t('session.export')}</button>
-        {agentCommands.some(command => command.name === 'goal') ? <button className="btn" type="button" disabled={!commandReady}
+        <button className="btn danger" type="button" disabled={!commandReady} onClick={() => {
+          setActions(false);
+          setDeleting(true);
+        }}>{t('session.delete')}</button>
+        {goalAvailable ? <button className="btn" type="button" disabled={!commandReady}
           onClick={() => { setActions(false); setGoalDraft(''); }}>{t('session.goal')}</button> : null}
         {agentCommands.some(command => command.name === 'compact') ? <button className="btn" type="button" disabled={!commandReady}
           onClick={() => { setActions(false); void perform('prompt', { prompt: '/compact' }); }}>{t('session.compact')}</button> : null}
       </div>
     </Modal> : null}
-    {goalDraft !== null ? <Modal title={t('session.goal')} onClose={() => setGoalDraft(null)}>
+    {deleting ? <ConfirmDialog title={t('session.delete')} message={t('agy.deleteConfirm', { title })}
+      confirmLabel={t('common.delete')} danger onClose={() => setDeleting(false)} onConfirm={async () => {
+        await agyRequest(agySessionPath(id, 'delete'), {});
+        try { sessionStorage.removeItem(draftKey); } catch { /* unavailable storage */ }
+        onDeleted(id);
+      }} /> : null}
+    {goalDraft !== null ? <Modal title={t('agy.goalMode')} onClose={() => setGoalDraft(null)}>
       <form className="agy-form" onSubmit={event => {
         event.preventDefault();
         if (!commandReady || !goalDraft.trim()) return;
-        void perform('prompt', { prompt: '/goal ' + goalDraft.trim() }).then(ok => { if (ok) setGoalDraft(null); });
+        void runGoal(goalDraft).then(ok => { if (ok) setGoalDraft(null); });
       }}>
         <textarea aria-label={t('agy.goalObjective')} value={goalDraft} maxLength={10000}
           onChange={event => setGoalDraft(event.target.value)} />
-        <button className="btn primary" type="submit" disabled={!commandReady || !goalDraft.trim()}>{t('composer.run')}</button>
+        <button className="btn primary" type="submit" disabled={!commandReady || !goalDraft.trim()}>{t('agy.goalStart')}</button>
         <ErrorAlert error={localError} />
       </form>
     </Modal> : null}

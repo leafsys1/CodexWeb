@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import type { ConsoleProject, DshIntegrationStatus } from '../../../shared/api.js';
 import { get } from '../api';
 import { ErrorAlert, Spinner } from '../components/ui';
 import { useI18n } from '../i18n';
 import { Icon } from '../icons';
 import { useNavigate, useLocation } from '../router';
+import { openDshControl, type DshControl } from './dshControls';
 
 function dshSessionId(path: string) {
   return /^\/dsh\/s\/([\w-]{1,200})$/.exec(path)?.[1] ?? null;
 }
 
-export function DshPage({ active }: { active: boolean }) {
+export type DshPageHandle = { openControl: (control: DshControl) => Promise<void> };
+
+export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHandle> }) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const location = useLocation();
@@ -22,13 +25,38 @@ export function DshPage({ active }: { active: boolean }) {
   const [bridge, setBridge] = useState(false);
   const [bridgeDelayed, setBridgeDelayed] = useState(false);
   const [openingProject, setOpeningProject] = useState(false);
-  const [notice, setNotice] = useState<'missingSession' | 'projectError' | null>(null);
+  const [notice, setNotice] = useState<'missingSession' | 'projectError' | 'controlsUnavailable' | null>(null);
   const [project, setProject] = useState<{ id: string; name: string; cwd: string } | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
+  const controlRequest = useRef<AbortController | null>(null);
   const pending = useRef<string | null>(null);
   const selected = useRef<string | null>(null);
   const last = useRef({ active, session, projectId });
   last.current = { active, session, projectId };
+
+  useImperativeHandle(ref, () => ({
+    async openControl(control) {
+      if (!active || controlRequest.current) return;
+      if (!frame.current) {
+        setNotice('controlsUnavailable');
+        return;
+      }
+      if (notice === 'controlsUnavailable') setNotice(null);
+      const request = new AbortController();
+      controlRequest.current = request;
+      try {
+        if (!await openDshControl(frame.current, control, request.signal) && !request.signal.aborted) {
+          setNotice('controlsUnavailable');
+        }
+      } finally {
+        if (controlRequest.current === request) controlRequest.current = null;
+      }
+    },
+  }), [active, notice]);
+  useEffect(() => () => {
+    controlRequest.current?.abort();
+    controlRequest.current = null;
+  }, [active]);
 
   const send = useCallback((action: string, value?: string) => {
     frame.current?.contentWindow?.postMessage({ source: 'codexweb', action, value }, window.location.origin);
@@ -109,7 +137,7 @@ export function DshPage({ active }: { active: boolean }) {
   }, [bridge, frameUrl]);
   const bridgeUnavailable = bridgeDelayed && !bridge && (session || projectId);
   return <main className="dsh-page">
-    {frameUrl && (notice || bridgeUnavailable || (projectId && project?.id === projectId)) ? <div className="dsh-launch">
+    {(notice || (frameUrl && (bridgeUnavailable || (projectId && project?.id === projectId)))) ? <div className="dsh-launch">
       {notice ? <span role="status">{t(`dsh.${notice}`)}</span> : null}
       {bridgeUnavailable ? <span role="status">{t('dsh.bridgeUnavailable')}</span> : null}
       {projectId && project?.id === projectId ? <button type="button" className="btn primary small"

@@ -1,10 +1,11 @@
 import path from 'node:path';
 import { realpath, stat, readdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { availableValues, configOptions, RpcError } from './acp.mjs';
 
 export class HttpError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, code) { super(message); this.status = status; this.code = code; }
 }
 
 export async function workspacePath(root, requested = '.') {
@@ -17,6 +18,34 @@ export async function workspacePath(root, requested = '.') {
     throw new HttpError(403, 'Workspace outside configured root');
   if (!(await stat(resolved)).isDirectory()) throw new HttpError(400, 'Workspace must be a directory');
   return resolved;
+}
+
+function decodeNativeWorkspacePath(value) {
+  try {
+    if (value.startsWith('file:')) return fileURLToPath(value);
+    if (!path.isAbsolute(value) || !value.includes('%')) return null;
+    const parts = value.split('/');
+    const decoded = parts.map(part => decodeURIComponent(part));
+    if (decoded.some((part, i) => /[/\\\0]/.test(part) ||
+        (part !== parts[i] && (part === '.' || part === '..')))) return null;
+    return decoded.join('/');
+  } catch {
+    return null;
+  }
+}
+
+/** Older ACP releases return URI pathnames for some saved workspace folders. */
+export async function nativeWorkspacePath(root, reported, createdCwd) {
+  if (typeof reported !== 'string' || reported.length > 4096) throw new HttpError(400, 'Invalid workspace path');
+  const decoded = decodeNativeWorkspacePath(reported);
+  const candidates = reported.startsWith('file:') ? [decoded] : [reported, decoded];
+  if (createdCwd === decoded && decoded !== reported) candidates.reverse();
+  for (const candidate of new Set(candidates)) {
+    if (candidate === null) continue;
+    try { return await workspacePath(root, candidate); }
+    catch (error) { if (!(error instanceof HttpError)) throw error; }
+  }
+  throw new HttpError(400, 'Conversation workspace directory unavailable');
 }
 
 export async function workspaceChildren(root, requested) {
@@ -74,8 +103,19 @@ function newState(sessionId, cwd, title = '') {
     configOptions: [], permissions: [], busy: false, loaded: false, loading: false, configuring: false,
     error: null, stopReason: null, activeCommand: null, streams: new Set(), timer: null, lastMessage: null,
     commands: [], usage: null, queue: [], queuePaused: false, cancelling: false, revision: 0, web: {},
+    goal: null,
     images: new Map(), imageBytes: 0
   };
+}
+
+function publicMetadata(value) {
+  const { title, pinned, archived } = value || {};
+  return { title, pinned, archived };
+}
+
+function sessionTitle(value) {
+  if (typeof value !== 'string' || value.length > 200) throw new HttpError(400, 'Invalid session title');
+  return value.trim();
 }
 
 const IMAGE_TYPES = new Map([
@@ -144,7 +184,9 @@ export class SessionManager {
   states = new Map();
   history = new Map();
   #permissions = new Map();
+  #deleting = new Set();
   #operations = 0;
+  #changingSecurityPreset = false;
   #creating = 0;
   #initialUpdates = new Map();
   constructor({ acp, root, metadata }) {
@@ -174,7 +216,13 @@ export class SessionManager {
     });
   }
   active() {
-    return this.#operations > 0 || [...this.states.values()].some(state => state.busy || state.loading || state.configuring);
+    return this.#changingSecurityPreset || this.#operations > 0 ||
+      [...this.states.values()].some(state => state.busy || state.loading || state.configuring);
+  }
+  async changeSecurityPreset(change) {
+    if (this.active()) throw new HttpError(409, 'Wait for active conversations before changing the security preset');
+    this.#changingSecurityPreset = true;
+    try { await change(); } finally { this.#changingSecurityPreset = false; }
   }
   reset() {
     if (this.active()) throw new HttpError(409, 'Wait for active conversations before changing login');
@@ -189,6 +237,7 @@ export class SessionManager {
     this.acp.stop();
   }
   async operation(fn) {
+    if (this.#changingSecurityPreset) throw new HttpError(409, 'Antigravity is changing its security preset');
     this.#operations++;
     try { return await fn(); } finally { this.#operations--; }
   }
@@ -199,6 +248,7 @@ export class SessionManager {
       permissions: state.permissions, busy: state.busy, loading: state.loading,
       loaded: state.loaded, configuring: state.configuring, error: state.error, stopReason: state.stopReason, activeCommand: state.activeCommand,
       commands: state.commands, usage: state.usage, web: state.web, revision: state.revision,
+      goal: state.goal,
       cancelling: state.cancelling, queuePaused: state.queuePaused,
       queue: state.queue.map(({ id, content, attachments }) => ({ id, text: content, imageCount: attachments.length }))
     };
@@ -236,26 +286,29 @@ export class SessionManager {
     await this.acp.start();
     const metadata = await this.metadata.all();
     const history = new Map();
+    const listed = new Set();
     let cursor;
     const seenCursors = new Set();
     do {
       const result = await this.acp.request('session/list', cursor ? { cursor } : {}, 15000);
       for (const item of result?.sessions || []) {
-        if (typeof item.sessionId !== 'string' || typeof item.cwd !== 'string') continue;
+        if (typeof item.sessionId !== 'string') continue;
+        listed.add(item.sessionId);
+        if (typeof item.cwd !== 'string' || metadata.get(item.sessionId)?.deletedAt) continue;
         let cwd;
-        try { cwd = await workspacePath(this.root, item.cwd); }
+        try { cwd = await nativeWorkspacePath(this.root, item.cwd, metadata.get(item.sessionId)?.createdCwd); }
         catch { continue; }
         const additional = item.additionalDirectories || [];
         let allowed = true;
         for (const dir of additional) {
-          try { await workspacePath(this.root, dir); }
+          try { await nativeWorkspacePath(this.root, dir); }
           catch { allowed = false; break; }
         }
         if (!allowed) continue;
         const state = this.states.get(item.sessionId);
         history.set(item.sessionId, {
           sessionId: item.sessionId, cwd, title: shortText(item.title || state?.title || '对话', 4000),
-          updatedAt: item.updatedAt || state?.updatedAt || null, web: metadata.get(item.sessionId) || {},
+          updatedAt: item.updatedAt || state?.updatedAt || null, web: publicMetadata(metadata.get(item.sessionId)),
           running: state?.busy === true, needsApproval: Boolean(state?.permissions.length)
         });
       }
@@ -264,11 +317,28 @@ export class SessionManager {
       seenCursors.add(next);
       cursor = next;
     } while (cursor);
-    for (const state of this.states.values()) {
-      if (state.loaded && !history.has(state.sessionId)) history.set(state.sessionId, {
-      sessionId: state.sessionId, cwd: state.cwd, title: state.title, updatedAt: state.updatedAt || null,
-      web: metadata.get(state.sessionId) || {}, running: state.busy, needsApproval: Boolean(state.permissions.length)
+    // Some CLI versions omit newly created conversations until their first turn.
+    // A binding recorded at creation lets those conversations survive reconnects.
+    for (const [sessionId, record] of metadata) {
+      if (listed.has(sessionId) || record?.deletedAt || typeof record?.createdCwd !== 'string') continue;
+      let cwd;
+      try { cwd = await workspacePath(this.root, record.createdCwd); }
+      catch { continue; }
+      const state = this.states.get(sessionId);
+      history.set(sessionId, {
+        sessionId, cwd, title: state?.title || '新对话', updatedAt: state?.updatedAt || record.createdAt || null,
+        web: publicMetadata(record), running: state?.busy === true, needsApproval: Boolean(state?.permissions.length),
       });
+    }
+    for (const state of this.states.values()) {
+      if (state.loaded && !listed.has(state.sessionId) && !history.has(state.sessionId)) history.set(state.sessionId, {
+      sessionId: state.sessionId, cwd: state.cwd, title: state.title, updatedAt: state.updatedAt || null,
+      web: publicMetadata(metadata.get(state.sessionId)), running: state.busy, needsApproval: Boolean(state.permissions.length)
+      });
+    }
+    const currentMetadata = await this.metadata.all();
+    for (const id of history.keys()) {
+      if (currentMetadata.get(id)?.deletedAt || this.#deleting.has(id)) history.delete(id);
     }
     this.history = history;
     return [...history.values()];
@@ -288,8 +358,9 @@ export class SessionManager {
   supportsImages() {
     return this.acp.initialized?.agentCapabilities?.promptCapabilities?.image === true;
   }
-  create(requested) { return this.operation(() => this.#create(requested)); }
-  async #create(requested) {
+  create(requested, requestedTitle) { return this.operation(() => this.#create(requested, requestedTitle)); }
+  async #create(requested, requestedTitle) {
+    const title = requestedTitle === undefined ? '' : sessionTitle(requestedTitle);
     const cwd = await workspacePath(this.root, requested);
     await this.acp.start();
     this.#creating++;
@@ -298,8 +369,13 @@ export class SessionManager {
       if (typeof result?.sessionId !== 'string') throw new Error('Invalid ACP session response');
       const state = newState(result.sessionId, cwd);
       state.configOptions = configOptions(result);
-      state.loaded = true;
       this.states.set(state.sessionId, state);
+      const createdAt = new Date().toISOString();
+      state.web = publicMetadata(await this.metadata.update(state.sessionId, {
+        createdCwd: cwd, createdAt, ...(title ? { title } : {}),
+      }));
+      state.updatedAt = createdAt;
+      state.loaded = true;
       for (const update of this.#initialUpdates.get(state.sessionId) || []) this.#update(update);
       this.#initialUpdates.delete(state.sessionId);
       return this.snapshot(state);
@@ -309,13 +385,15 @@ export class SessionManager {
   }
   open(id) { return this.operation(() => this.#open(id)); }
   async #open(id) {
+    if (this.#deleting.has(id)) throw new HttpError(404, 'Conversation unavailable in this workspace', 'session_not_found');
     let state = this.states.get(id);
     if (state?.loaded || state?.loading) return this.snapshot(state);
     await this.#list();
+    if (this.#deleting.has(id)) throw new HttpError(404, 'Conversation unavailable in this workspace', 'session_not_found');
     state = this.states.get(id);
     if (state?.loaded || state?.loading) return this.snapshot(state);
     const item = this.history.get(id);
-    if (!item) throw new HttpError(404, 'Conversation unavailable in this workspace');
+    if (!item) throw new HttpError(404, 'Conversation unavailable in this workspace', 'session_not_found');
     if (!state) {
       state = newState(id, item.cwd, item.title);
       this.states.set(id, state);
@@ -333,6 +411,11 @@ export class SessionManager {
     state.loading = true;
     state.error = null;
     try {
+      const savedGoal = (await this.metadata.all()).get(id)?.goal;
+      if (savedGoal?.status === 'active') {
+        state.goal = { ...savedGoal, status: 'stopped' };
+        await this.#saveGoal(state);
+      } else state.goal = savedGoal || null;
       const result = await this.acp.request('session/load', { sessionId: id, cwd: item.cwd, mcpServers: [] });
       state.configOptions = configOptions(result);
       state.loaded = true;
@@ -347,9 +430,32 @@ export class SessionManager {
     return this.snapshot(state);
   }
   get(id) {
-    const state = this.states.get(id);
+    const state = this.#deleting.has(id) ? undefined : this.states.get(id);
     if (!state) throw new HttpError(404, 'Conversation is not loaded');
     return state;
+  }
+  remove(id) { return this.operation(() => this.#remove(id)); }
+  async #remove(id) {
+    if ((await this.metadata.all()).get(id)?.deletedAt) return { deleted: id };
+    await this.#list();
+    if (!this.history.has(id)) throw new HttpError(404, 'Conversation unavailable in this workspace', 'session_not_found');
+    const state = this.states.get(id);
+    if (this.#deleting.has(id) || state?.busy || state?.loading || state?.configuring || state?.queue.length)
+      throw new HttpError(409, 'Wait for the turn and queued messages before deleting the conversation');
+    this.#deleting.add(id);
+    try {
+      await this.metadata.update(id, { deletedAt: new Date().toISOString() });
+      if (state) {
+        clearTimeout(state.timer);
+        for (const stream of state.streams) stream.end();
+        state.streams.clear();
+        this.states.delete(id);
+      }
+      this.history.delete(id);
+      return { deleted: id };
+    } finally {
+      this.#deleting.delete(id);
+    }
   }
   setConfig(state, configId, value) { return this.operation(() => this.#setConfig(state, configId, value)); }
   async #setConfig(state, configId, value) {
@@ -380,9 +486,8 @@ export class SessionManager {
   async setMetadata(state, input) {
     const patch = {};
     if (Object.hasOwn(input, 'title')) {
-      if (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 200)
-        throw new HttpError(400, 'Invalid session title');
-      patch.title = input.title.trim();
+      patch.title = sessionTitle(input.title);
+      if (!patch.title) throw new HttpError(400, 'Invalid session title');
     }
     for (const flag of ['pinned', 'archived']) {
       if (!Object.hasOwn(input, flag)) continue;
@@ -390,12 +495,13 @@ export class SessionManager {
       patch[flag] = input[flag];
     }
     if (!Object.keys(patch).length) throw new HttpError(400, 'No session options supplied');
-    state.web = await this.metadata.update(state.sessionId, patch);
+    state.web = publicMetadata(await this.metadata.update(state.sessionId, patch));
     this.changed(state);
     return this.snapshot(state);
   }
   prompt(state, content, images = [], enqueue = false) {
-    if (!state.loaded || state.loading || state.configuring) throw new HttpError(409, 'Conversation unavailable');
+    if (!state.loaded || state.loading || state.configuring || this.#changingSecurityPreset)
+      throw new HttpError(409, 'Conversation unavailable');
     const payload = promptPayload(content, images, this.supportsImages());
     if (state.busy || state.queue.length) {
       if (enqueue !== true) throw new HttpError(409, 'Conversation already running or next turns queued');
@@ -422,6 +528,13 @@ export class SessionManager {
     state.busy = true;
     state.cancelling = false;
     state.activeCommand = /^\/([\w:/.-]+)(?=\s|$)/.exec(content)?.[1] || null;
+    const objective = state.activeCommand === 'goal' && state.commands.some(command => command.name === 'goal')
+      ? content.slice('/goal'.length).trim() : '';
+    const goal = objective ? { objective, status: 'active' } : null;
+    if (goal) {
+      state.goal = goal;
+      void this.#saveGoal(state);
+    }
     state.stopReason = null;
     state.error = null;
     this.changed(state);
@@ -430,8 +543,15 @@ export class SessionManager {
       sessionId: state.sessionId, prompt
     }, 0).then(result => { state.stopReason = result?.stopReason || 'complete'; }).catch(err => {
       state.error = publicRpcError(err);
-    }).finally(() => {
+    }).finally(async () => {
       this.#cancelPermissions(state);
+      if (goal && state.goal === goal) {
+        let status = 'stopped';
+        if (!state.cancelling && state.error) status = 'failed';
+        else if (!state.cancelling && state.stopReason === 'end_turn') status = 'complete';
+        state.goal = { ...goal, status };
+        await this.#saveGoal(state);
+      }
       state.busy = false;
       state.activeCommand = null;
       if (state.error || state.cancelling || state.stopReason !== 'end_turn') state.queuePaused = state.queue.length > 0;
@@ -441,13 +561,18 @@ export class SessionManager {
       this.#advanceQueue(state);
     });
   }
+  async #saveGoal(state) {
+    try { await this.metadata.update(state.sessionId, { goal: state.goal }); }
+    catch { console.warn('Antigravity could not save the goal state'); }
+  }
   #advanceQueue(state) {
     if (state.loaded && !state.busy && !state.configuring && !state.queuePaused && state.queue.length)
       this.#startPrompt(state, state.queue.shift());
   }
   updateQueue(state, { action, id, text }) {
     if (action === 'resume') {
-      if (!state.loaded || state.busy || state.configuring) throw new HttpError(409, 'Message queue cannot resume yet');
+      if (!state.loaded || state.busy || state.configuring || this.#changingSecurityPreset)
+        throw new HttpError(409, 'Message queue cannot resume yet');
       state.queuePaused = false;
       this.#advanceQueue(state);
     } else {

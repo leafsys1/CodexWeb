@@ -219,8 +219,7 @@ export async function buildPublicApi(deps: AppDeps, opts: { logger?: FastifyServ
           const rel = workspace.relOf(String(c.path));
           files.push({ path: (rel !== null ? relToKey(k, rel) : null) ?? path.basename(String(c.path)), kind: String(c.kind?.type ?? 'update') });
         }
-      } else if (e.kind === 'media') mediaRefs = mediaRefs.concat(e.data.files ?? []);
-      else if (e.kind === 'turnEnd') diff = e.data?.diff ?? null;
+      } else if (e.kind === 'turnEnd') diff = e.data?.diff ?? null;
       if (Array.isArray(e.data?.media)) mediaRefs = mediaRefs.concat(e.data.media);
     }
     const running = row.status === 'running';

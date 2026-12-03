@@ -260,6 +260,24 @@ curl -N "$BASE/sessions/$SID/events" -H "$AUTH"
 - 之后是：`turn_started`、`item_started`、`item_delta`（流式文本和命令输出）、`item_progress`（MCP 工具进度）、`item_completed`、`plan`、`diff`、`usage`、`status`、`approval_requested` / `approval_resolved`、`question_requested` / `question_resolved`、`goal_updated`、`transcript_changed`、`turn_completed`、`session_updated`。
 - 每个事件的 `data` 是带 `type` 字段的 JSON。注释行（`: ping`）每 15 秒发送一次以保持连接。
 
+### CodexWeb 会话批量派发
+
+在 CodexWeb 的网页服务上调用 `POST /api/sessions/dispatch`。沿用网页登录 Cookie，发送 JSON 时也要带 `X-Codex-Console: 1`。
+
+```json
+{
+  "dispatchId": "9f7c615e-5406-47a1-87e8-50f5ad676606",
+  "items": [
+    { "sessionId": "ses_example01", "text": "从已有检查点继续任务 A。" },
+    { "sessionId": "ses_example02", "text": "从已有检查点继续任务 B。" }
+  ]
+}
+```
+
+每批最多 20 个已存在且可写的未归档会话，每个会话一条消息，并计入当前密钥的提示词速率和并发限制。所有目标和输入通过检查后才入队。返回 `202` 和各会话的 `queueId` 时，表示消息已入队。查看会话的 `/api/sessions/:id/events` 或打开网页，可跟踪执行、审批及结果。
+
+同一密钥在服务进程仍运行的 10 分钟内用同一 `dispatchId` 和相同内容重试，可取回原回执。队列和回执随服务重启清空，遇到重启或超过重试窗口时，先核对会话历史再决定是否重发。
+
 ## 斜杠命令
 
 `POST /sessions/:id/command` 接受与控制台输入框相同的命令：

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -10,12 +11,15 @@ import {
   type ApprovalDecision,
   type CodexStatusInfo,
   type CodexThreadSummary,
+  type PromptHistoryPage,
+  type QueuedPrompt,
   type ServerEvent,
 } from '../../../shared/api.js';
-import { TESTED_CODEX_VERSION, type UserInput } from '../../../shared/codex.js';
+import { TESTED_CODEX_VERSION, type Thread, type UserInput } from '../../../shared/codex.js';
 import type { SessionRow } from '../../services/sessions.js';
 import { runCommand } from '../../codex/commands.js';
 import { RpcError } from '../../codex/rpc.js';
+import { planThreadDeletion } from '../../codex/threadDeletion.js';
 import { SubagentBrowser } from '../../codex/subagents.js';
 import { TurnManager, type Attachment } from '../../codex/turns.js';
 import { promptBucket, type ApiKey } from '../../auth/apiKeys.js';
@@ -31,6 +35,7 @@ export { defaultFolderName };
 const idParam = z.object({ id: z.string().min(1).max(100) });
 const SSE_PING_MS = 15_000;
 const SSE_AUTH_RECHECK_MS = 30_000;
+const DISPATCH_RETRY_MS = 10 * 60_000;
 
 export const goalBody = z.object({
   objective: z.string().min(1).max(4000),
@@ -156,6 +161,11 @@ export async function buildPromptInput(
 export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void {
   const { sessions, turns, bridge, workspace, config, limiter, requests, audit, media, keys, logins, ops, mcp, queue } = deps;
   const scopeOf = (req: FastifyRequest) => ConsoleScope.of(deps, req);
+  const dispatchReceipts = new Map<string, {
+    hash: string;
+    expiresAt: number;
+    queued: Array<{ sessionId: string; queueId: QueuedPrompt['id'] }>;
+  }>();
   const subagents = new SubagentBrowser(bridge, sessions, turns);
   // Hijacked SSE responses outlive normal requests. End them before Fastify waits
   // for HTTP connections to drain, while the audit store is still available.
@@ -166,10 +176,8 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
 
   /** Sending a prompt to an archived session brings it (and its Codex thread) back. */
   const unarchive = async (s: SessionRow) => {
-    sessions.setArchived(s.id, false);
+    await ops.archive(s, false);
     s.archived_at = null;
-    if (s.thread_id) await bridge.request('thread/unarchive', { threadId: s.thread_id }).catch(() => undefined);
-    turns.emitSessionUpdated(s.id);
   };
 
   const newConsoleSession = async (scope: ConsoleScope, title: string, folder?: string) => {
@@ -182,8 +190,8 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
   };
 
   /** One prompt budget per key, shared by prompts sent now, queued prompts and the public API. */
-  const takePromptBudget = (req: FastifyRequest, key: ApiKey) => {
-    const limited = limiter.consume(promptBucket(key), Math.min(key.limits.promptsPerMinute, config.limits.promptsPerMinute), 60_000);
+  const takePromptBudget = (req: FastifyRequest, key: ApiKey, count = 1) => {
+    const limited = limiter.consume(promptBucket(key), Math.min(key.limits.promptsPerMinute, config.limits.promptsPerMinute), 60_000, count);
     if (limited.ok) return;
     audit.security('rate_limited', eventCtx(req), { scope: 'prompt' });
     throw new ApiError(429, 'rate_limited', undefined, Math.ceil(limited.retryAfterMs / 1000));
@@ -317,30 +325,78 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
     return { session: scope.info(row), effective: ops.effective(row, scope.caps) };
   });
 
-  // ---- queue: prompts sent while Codex is busy ----
+  // ---- queue: prompts sent while Codex is busy, or in a batch ----
+
+  const promptBody = z.object({
+    text: z.string().max(config.limits.maxPromptChars * 4),
+    attachments: z.array(z.string().max(4096)).max(20).default([]),
+    mentions: z.array(z.string().max(4096)).max(20).default([]),
+    skills: z.array(z.string().max(200)).max(10).default([]),
+    imageUrls: z.array(z.string().max(4096)).max(10).default([]),
+  }).strict();
+  const validatePrompt = (scope: ConsoleScope, body: z.infer<typeof promptBody>) => {
+    if (!body.text.trim() && body.attachments.length + body.mentions.length + body.skills.length + body.imageUrls.length === 0) throw new ApiError(400, 'prompt_empty');
+    if ([...body.text].length > config.limits.maxPromptChars) throw new ApiError(413, 'prompt_too_long');
+    checkImageLinks(scope, body.imageUrls);
+  };
+  const prepareQueuedPrompt = async (req: FastifyRequest, scope: ConsoleScope, s: SessionRow, body: z.infer<typeof promptBody>) => {
+    const { attachments, extra } = await buildPromptInput(await scope.workspace(), body);
+    extra.push(...(await ops.skillInputs(s.cwd, body.skills)));
+    return { text: body.text, attachments, extraInput: extra, keyId: scope.key.id, channel: 'console' as const, ctx: eventCtx(req) };
+  };
 
   app.get('/api/sessions/:id/queue', async (req) => queue.list(scopeOf(req).session(idParam.parse(req.params).id).id));
 
   app.post('/api/sessions/:id/queue', async (req) => {
     const scope = scopeOf(req);
     const s = scope.actSession(idParam.parse(req.params).id);
-    const body = z
-      .object({
-        text: z.string().max(config.limits.maxPromptChars * 4),
-        attachments: z.array(z.string().max(4096)).max(20).default([]),
-        mentions: z.array(z.string().max(4096)).max(20).default([]),
-        skills: z.array(z.string().max(200)).max(10).default([]),
-        imageUrls: z.array(z.string().max(4096)).max(10).default([]),
-      })
-      .strict()
-      .parse(req.body);
-    if (!body.text.trim() && body.attachments.length + body.mentions.length + body.skills.length + body.imageUrls.length === 0) throw new ApiError(400, 'prompt_empty');
-    if ([...body.text].length > config.limits.maxPromptChars) throw new ApiError(413, 'prompt_too_long');
-    checkImageLinks(scope, body.imageUrls);
+    const body = promptBody.parse(req.body);
+    validatePrompt(scope, body);
     takePromptBudget(req, scope.key);
-    const { attachments, extra } = await buildPromptInput(await scope.workspace(), body);
-    extra.push(...(await ops.skillInputs(s.cwd, body.skills)));
-    return { queued: queue.add(s.id, { text: body.text, attachments, extraInput: extra, keyId: scope.key.id, channel: 'console', ctx: eventCtx(req) }) };
+    return { queued: queue.add(s.id, await prepareQueuedPrompt(req, scope, s, body)) };
+  });
+
+  app.post('/api/sessions/dispatch', async (req, reply) => {
+    const scope = scopeOf(req);
+    const body = z.object({
+      dispatchId: z.uuid(),
+      items: z.array(promptBody.extend({ sessionId: idParam.shape.id })).min(1).max(20),
+    }).strict().parse(req.body);
+    const targets = body.items.map(({ sessionId }) => scope.actSession(sessionId));
+    if (new Set(targets.map(s => s.id)).size !== targets.length) throw new ApiError(400, 'bad_request', 'Use one prompt per session in each batch.');
+    const receiptKey = scope.key.id + ':' + body.dispatchId;
+    const hash = createHash('sha256').update(JSON.stringify(body.items)).digest('hex');
+    const findReceipt = () => {
+      const prior = dispatchReceipts.get(receiptKey);
+      if (!prior) return;
+      if (hash !== prior.hash) throw new ApiError(409, 'bad_request', 'This dispatch ID was used for different prompts.');
+      return prior.queued;
+    };
+    const now = Date.now();
+    for (const [key, value] of dispatchReceipts) {
+      if (value.expiresAt <= now) dispatchReceipts.delete(key);
+      else break;
+    }
+    const retained = findReceipt();
+    if (retained) return reply.code(202).send({ dispatchId: body.dispatchId, queued: retained });
+
+    for (const item of body.items) validatePrompt(scope, item);
+    const prepared = await Promise.all(body.items.map(async (item, i) => ({
+      sessionId: item.sessionId,
+      prompt: await prepareQueuedPrompt(req, scope, targets[i]!, item),
+    })));
+    // Two identical requests may prepare at the same time. Check again before changing the queue.
+    const concurrent = findReceipt();
+    if (concurrent) return reply.code(202).send({ dispatchId: body.dispatchId, queued: concurrent });
+    for (const target of targets) {
+      const latest = scope.actSession(target.id);
+      if (latest.archived_at !== null) throw new ApiError(409, 'bad_request', 'Restore the archived session before dispatching: ' + latest.id);
+      queue.assertCanAdd(latest.id);
+    }
+    takePromptBudget(req, scope.key, prepared.length);
+    const queued = prepared.map(({ sessionId, prompt }) => ({ sessionId, queueId: queue.add(sessionId, prompt).id }));
+    dispatchReceipts.set(receiptKey, { hash, queued, expiresAt: Date.now() + DISPATCH_RETRY_MS });
+    return reply.code(202).send({ dispatchId: body.dispatchId, queued });
   });
 
   app.delete('/api/sessions/:id/queue/:itemId', async (req) => {
@@ -390,32 +446,90 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
 
   app.get('/api/codex/prompts', async () => ({ prompts: await ops.savedPrompts() }));
 
+  const deletionPlan = async (scope: ConsoleScope, session: SessionRow) => {
+    if (!session.thread_id) throw new ApiError(404, 'thread_not_found');
+    const plan = await planThreadDeletion(bridge.codexHome, session.thread_id);
+    const ws = await scope.workspace();
+    for (const thread of plan.order) {
+      const row = sessions.getByThread(thread.id);
+      if (row) scope.actSession(row.id);
+      else if (!scope.full || scope.caps) throw new ApiError(403, 'setting_not_allowed');
+      const rel = path.isAbsolute(thread.cwd) ? ws.relOf(thread.cwd) : null;
+      if (rel === null) throw new ApiError(403, 'path_outside_workspace');
+      await ws.resolve(rel);
+    }
+    return plan;
+  };
+
+  const deleteNativeThread = async (threadId: string) => {
+    try {
+      await bridge.request('thread/delete', { threadId });
+    } catch (err) {
+      // A retry can find the rollout already removed while the local row still exists.
+      const gone = err instanceof RpcError && err.code === -32600 && err.message === `no rollout found for thread id ${threadId}`;
+      if (!gone) throw new ApiError(502, 'codex_error', (err as Error).message);
+    }
+    bridge.markThreadUnloaded(threadId);
+  };
+
+  const removeConsoleSession = async (id: string) => {
+    await media.removeSession(id);
+    queue.clear(id);
+    sessions.delete(id);
+  };
+
+  app.get('/api/sessions/:id/delete-plan', async req => {
+    const scope = scopeOf(req);
+    return (await deletionPlan(scope, scope.actSession(idParam.parse(req.params).id))).preview;
+  });
+
   app.delete('/api/sessions/:id', async (req) => {
     const scope = scopeOf(req);
     const session = scope.actSession(idParam.parse(req.params).id);
-    const { archiveThread, deleteThread, sideChatParentId } = z.object({
+    const { archiveThread, deleteThread, sideChatParentId, deletePlan } = z.object({
       archiveThread: z.enum(['0', '1']).optional(), deleteThread: z.enum(['0', '1']).optional(), sideChatParentId: idParam.shape.id.optional(),
+      deletePlan: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     }).parse(req.query);
+    if (deletePlan) {
+      if (deleteThread !== '1' || archiveThread === '1' || sideChatParentId) throw new ApiError(400, 'bad_request');
+      const plan = await deletionPlan(scope, session);
+      if (plan.preview.token !== deletePlan) throw new ApiError(409, 'thread_delete_plan_changed');
+      for (const thread of plan.order) {
+        const { thread: native } = await bridge.request<{ thread: Thread }>('thread/read', { threadId: thread.id, includeTurns: false });
+        if (native.status?.type === 'active') throw new ApiError(409, 'turn_in_progress');
+      }
+      const bound = new Map(plan.order.flatMap(thread => {
+        const row = sessions.getByThread(thread.id);
+        return row ? [[thread.id, row] as const] : [];
+      }));
+      const rows = [...bound.values()].sort((a, b) => a.id.localeCompare(b.id));
+      const remove = async (index: number): Promise<void> => {
+        const row = rows[index];
+        if (row) {
+          return ops.withSessionSettings(row, current => turns.withIdleConfiguration(current.id, async () => {
+            if (current.thread_id !== row.thread_id) throw new ApiError(409, 'thread_delete_plan_changed');
+            await remove(index + 1);
+          }));
+        }
+        for (const thread of plan.order) {
+          await deleteNativeThread(thread.id);
+          const record = bound.get(thread.id);
+          if (record) await removeConsoleSession(record.id);
+        }
+      };
+      await remove(0);
+      return { ok: true };
+    }
     await ops.withSessionSettings(session, (row) => turns.withIdleConfiguration(row.id, async () => {
       if (sideChatParentId && (row.side_chat_parent_id !== sideChatParentId || row.api_key_id !== scope.key.id)) {
         throw new ApiError(404, 'session_not_found');
       }
       if (deleteThread === '1' && row.thread_id) {
-        const threadId = row.thread_id;
-        try {
-          await bridge.request('thread/delete', { threadId });
-        } catch (err) {
-          // A retry can find the rollout already removed while the local row still exists.
-          const alreadyDeleted = err instanceof RpcError && err.code === -32600 && err.message === `no rollout found for thread id ${threadId}`;
-          if (!alreadyDeleted) throw new ApiError(502, 'codex_error', (err as Error).message);
-        }
-        bridge.markThreadUnloaded(threadId);
+        await deleteNativeThread(row.thread_id);
       } else if (archiveThread === '1' && row.thread_id) {
-        await turns.archiveThread(row.thread_id).catch(() => undefined);
+        if (row.archived_at === null) await turns.setThreadArchived(row.thread_id, true);
       }
-      await media.removeSession(row.id);
-      queue.clear(row.id);
-      sessions.delete(row.id);
+      await removeConsoleSession(row.id);
     }));
     return { ok: true };
   });
@@ -445,12 +559,35 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
     return scope.paths(sessions.history(s.id, { beforeId: q.before, limit: q.limit }));
   });
 
+  app.get('/api/sessions/:id/prompt-history', async (req): Promise<PromptHistoryPage> => {
+    const session = scopeOf(req).session(idParam.parse(req.params).id);
+    const q = z.object({
+      before: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(30),
+    }).parse(req.query);
+    const { entries, nextBefore } = sessions.promptHistory(session.id, q.before ?? Number.MAX_SAFE_INTEGER, q.limit);
+    const live = q.before === undefined ? turns.snapshot(session.id) : null;
+    if (live?.kind === 'prompt' && live.prompt.trim()) {
+      const index = entries.findIndex(entry => entry.source === 'prompt' && entry.requestId === live.requestId);
+      if (index >= 0) entries[index]!.text = live.prompt;
+      else {
+        // A turn can already be accepted while its first user item has yet to reach the transcript.
+        const older = entries.findIndex(entry => entry.requestId !== live.requestId);
+        entries.splice(older < 0 ? entries.length : older, 0, {
+          id: Number.MAX_SAFE_INTEGER, requestId: live.requestId, text: live.prompt, source: 'prompt',
+        });
+      }
+    }
+    return { prompts: entries.map(entry => entry.text).filter(text => text.trim()), nextBefore };
+  });
+
   app.post('/api/sessions/:id/sync', async (req) => {
     const s = scopeOf(req).session(idParam.parse(req.params).id);
     if (turns.isRunning(s.id)) throw new ApiError(409, 'turn_in_progress');
     const imported = await turns.syncHistory(s).catch((err) => {
       throw new ApiError(502, 'codex_error', (err as Error).message);
     });
+    if (imported > 0) turns.emitTranscriptChanged(s.id);
     return { imported };
   });
 
@@ -729,8 +866,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
     };
     res.write('retry: 3000\n\n');
     send(turns.snapshotEvent(s));
-    const queued = queue.list(s.id);
-    if (queued.queue.length) send({ type: 'queue_updated', ...queued });
+    send({ type: 'queue_updated', ...queue.list(s.id) });
     const listener = (sessionId: string, ev: ServerEvent) => {
       if (sessionId === s.id) send(ev);
     };

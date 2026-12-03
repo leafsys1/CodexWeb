@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type FormEvent, type CSSProperties } from 'react';
 import type { FileEntry } from '../../../../shared/api.js';
 import { fileUrl, get, post, qs, uploadFiles } from '../../api';
 import { ConfirmDialog, ErrorAlert, Modal, Spinner } from '../../components/ui';
@@ -10,6 +10,7 @@ import { usePanelWidth } from '../../components/panelSizing';
 import { TextEditorDialog, canEditText } from './TextEditorDialog';
 import { FilePreviewDialog } from '../../components/FilePreviewDialog';
 import { isHtmlFile } from '../../components/HtmlPreviewDialog';
+import { canPreviewText, InlineFilePreview } from './InlineFilePreview';
 
 
 function iconFor(e: FileEntry): IconName {
@@ -31,10 +32,14 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
   const { t, lang } = useI18n();
   const [dir, setDir] = useState(startPath);
   const [entries, setEntries] = useState<FileEntry[] | null>(null);
+  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState<{ dir: string; query: string; entries: FileEntry[]; truncated: boolean; error?: unknown } | null>(null);
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [preview, setPreview] = useState<FileEntry | null>(null);
+  const [inline, setInline] = useState<FileEntry | null>(null);
+  const [inlineRevision, setInlineRevision] = useState(0);
   const [editor, setEditor] = useState<FileEntry | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [supportsTextEdit, setSupportsTextEdit] = useState(false);
@@ -46,24 +51,31 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
   const [mkdirOpen, setMkdirOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const listScroll = useRef(0);
+  const listRequest = useRef(0);
 
   useEffect(() => {
     if (matchMedia('(max-width: 600px)').matches) backButton.current?.focus({ preventScroll: true });
   }, []);
 
-  useEffect(() => { setDir(startPath); setSelected(null); }, [startPath]);
-  useEffect(() => { setSelected(null); setContext(null); }, [dir]);
+  useEffect(() => { setDir(startPath); setSelected(null); setInline(null); setQuery(''); }, [startPath, sessionId]);
+  useEffect(() => { setSelected(null); setContext(null); setQuery(''); listScroll.current = 0; }, [dir]);
+  useLayoutEffect(() => { if (!inline && list.current) list.current.scrollTop = listScroll.current; }, [inline]);
   useEffect(() => { if(context) document.querySelector<HTMLElement>('.file-context-menu [role=menuitem]')?.focus(); },[context]);
   useEffect(() => { if(!context)return; const close=()=>setContext(null); const key=(e:KeyboardEvent)=>{if(e.key==='Escape')close();}; window.addEventListener('click',close);window.addEventListener('keydown',key); return()=>{window.removeEventListener('click',close);window.removeEventListener('keydown',key);}; },[context]);
 
   const load = useCallback(async () => {
+    const request = ++listRequest.current;
     setError(null);
     try {
       const res = await get<{ path: string; entries: FileEntry[]; truncated: boolean; supportsTextEdit?: boolean }>(`/api/files${qs({ path: dir })}`);
+      if (request !== listRequest.current) return;
       setEntries(res.entries);
       setSupportsTextEdit(res.supportsTextEdit===true);
       setTruncated(res.truncated);
     } catch (err) {
+      if (request !== listRequest.current) return;
       setError(err);
       setEntries([]);
     }
@@ -72,7 +84,30 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
   useEffect(() => {
     setEntries(null);
     void load();
+    return () => { listRequest.current++; };
   }, [load]);
+
+  const searchQuery = query.trim();
+  useEffect(() => {
+    setSearch(null);
+    if (!searchQuery) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void get<{ entries: FileEntry[]; truncated: boolean }>('/api/files/search' + qs({ path: dir, q: searchQuery }), controller.signal)
+        .then(result => {
+          if (!controller.signal.aborted) setSearch({ dir, query: searchQuery, ...result });
+        })
+        .catch(error => {
+          if (!controller.signal.aborted) setSearch({ dir, query: searchQuery, entries: [], truncated: false, error });
+        });
+    }, 225);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [dir, searchQuery, entries]);
+
+  const activeSearch = search?.dir === dir && search.query === searchQuery ? search : null;
+  const shownEntries = searchQuery ? activeSearch?.entries ?? null : entries;
+  const browseError = searchQuery ? activeSearch?.error : error;
+  const listTruncated = searchQuery ? activeSearch?.truncated : truncated;
 
   const upload = async (files: File[]) => {
     if (files.length === 0) return;
@@ -97,11 +132,15 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
   };
 
   const segments = dir ? dir.split('/') : [];
+  const previewInline = (entry: FileEntry) => {
+    if (list.current) listScroll.current = list.current.scrollTop;
+    setInline(entry);
+  };
   const open = (entry: FileEntry) => {
     setContext(null);
     if(entry.type==='dir') setDir(entry.path);
     else if(entry.type==='file') {
-      if(supportsTextEdit && canEditText(entry)) setEditor(entry);
+      if(canPreviewText(entry)) previewInline(entry);
       else setPreview(entry);
     }
   };
@@ -146,14 +185,17 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
         <button type="button" className="btn ghost icon small" onClick={() => setMkdirOpen(true)} aria-label={t('files.newFolder')} title={t('files.newFolder')}>
           <Icon name="plus" size={16} />
         </button>
-        <button type="button" className="btn ghost icon small" onClick={() => void load()} aria-label={t('common.refresh')} title={t('common.refresh')}>
+        <button type="button" className="btn ghost icon small" onClick={() => {
+          if (inline) setInlineRevision(value => value + 1);
+          else void load();
+        }} aria-label={t('common.refresh')} title={t('common.refresh')}>
           <Icon name="refresh" size={16} />
         </button>
         <button type="button" className="btn ghost icon small files-close" onClick={onClose} aria-label={t('common.close')}>
           <Icon name="x" size={16} />
         </button>
       </div>
-      <nav className="crumbs" aria-label={t('files.title')}>
+      {!inline ? <nav className="crumbs" aria-label={t('files.title')}>
         <button type="button" onClick={() => setDir('')}>
           {t('files.root')}
         </button>
@@ -165,33 +207,39 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
             </button>
           </span>
         ))}
-      </nav>
+      </nav> : null}
       {progress !== null ? (
         <div className="progress" style={{ margin: '6px 10px' }}>
           <div style={{ width: `${Math.round(progress * 100)}%` }} />
         </div>
       ) : null}
       {notice ? <div className="alert" style={{ margin: '6px 10px' }} role="status"><Icon name="check" />{notice}</div> : null}
-      {error ? <div style={{ margin: '6px 10px' }}><ErrorAlert error={error} /></div> : null}
-      {entries === null ? (
+      {inline ? <InlineFilePreview key={inline.path + ':' + inlineRevision} entry={inline} sessionId={sessionId}
+        onBack={() => setInline(null)} onExpand={() => setPreview(inline)}
+        onEdit={supportsTextEdit && canEditText(inline) ? () => { setEditor(inline); setInline(null); } : undefined} /> : <>
+      <div className="file-panel-search">
+        <Icon name="search" size={16} />
+        <input type="search" aria-label={t('files.searchName')} placeholder={t('files.searchName')} value={query}
+          maxLength={200} onChange={event => setQuery(event.target.value)} />
+      </div>
+      {browseError ? <div style={{ margin: '6px 10px' }}><ErrorAlert error={browseError} /></div> : null}
+      {shownEntries === null ? (
         <div style={{ padding: 16 }}>
           <Spinner />
         </div>
-      ) : entries.length === 0 && !error ? (
-        <p className="empty">{dragging ? t('files.dropHere') : t('files.empty')}</p>
+      ) : shownEntries.length === 0 && !browseError ? (
+        <p className="empty">{searchQuery ? t('files.searchEmpty') : dragging ? t('files.dropHere') : t('files.empty')}</p>
       ) : (
-        <ul className="file-list">
-          {entries.map((e) => (
+        <ul className="file-list" ref={list}>
+          {shownEntries.map((e) => (
             <li key={e.path} className={'file-row'+(selected===e.path?' selected':'')} onContextMenu={event=>{event.preventDefault();openMenu(e,event.clientX,event.clientY);}}>
               <Icon name={iconFor(e)} />
-              <button type="button" className="name" onClick={event=>{
+              <button type="button" className="name" onClick={event => {
                 setSelected(e.path);
                 const touch = (event.nativeEvent as PointerEvent).pointerType === 'touch' || matchMedia('(pointer: coarse)').matches;
-                if (!touch) return;
-                if (e.type === 'dir') open(e);
-                if (e.type === 'file') setPreview(e);
-              }} onDoubleClick={event=>{
-                if ((event.nativeEvent as PointerEvent).pointerType !== 'touch' && !matchMedia('(pointer: coarse)').matches) open(e);
+                if (canPreviewText(e) || touch) open(e);
+              }} onDoubleClick={event => {
+                if (!canPreviewText(e) && (event.nativeEvent as PointerEvent).pointerType !== 'touch' && !matchMedia('(pointer: coarse)').matches) open(e);
               }}
                 aria-pressed={selected===e.path} title={e.type==='link'?t('files.link'):e.name}
                 onKeyDown={event=>{
@@ -201,7 +249,9 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
                   else if(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10')){event.preventDefault();const r=event.currentTarget.getBoundingClientRect();openMenu(e,r.left,r.bottom);}
                 }}>
                 <span>{e.name}</span>
-                <small>{e.type==='file'?fmtBytes(t,e.size)+' · ':''}{fmtRelative(lang,t,e.mtime)}</small>
+                <small title={searchQuery ? e.path : undefined}>
+                  {searchQuery ? e.path : <>{e.type==='file'?fmtBytes(t,e.size)+' · ':''}{fmtRelative(lang,t,e.mtime)}</>}
+                </small>
               </button>
               <span className="actions">
                 {onReference && (e.type==='file'||e.type==='dir') ? <button type="button" className="btn ghost icon small" onClick={()=>reference(e)} aria-label={t('files.reference')+': '+e.name} title={t('files.reference')}><Icon name="link" size={15}/></button> : null}
@@ -211,11 +261,13 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
           ))}
         </ul>
       )}
-      {truncated ? <p className="muted" style={{ padding: '0 10px', fontSize: 12 }}>{t('files.truncated', { count: entries?.length ?? 0 })}</p> : null}
+      {listTruncated ? <p className="muted file-list-limit">{searchQuery ? t('files.searchTruncated') : t('files.truncated', { count: shownEntries?.length ?? 0 })}</p> : null}
+      </>}
       {context ? <div className="file-context-menu" role="menu" style={{left:context.x,top:context.y}} onClick={e=>e.stopPropagation()}
         onKeyDown={event=>{if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();const items=[...event.currentTarget.querySelectorAll<HTMLElement>('[role=menuitem]')];const at=items.indexOf(document.activeElement as HTMLElement);items[(at+(event.key==='ArrowDown'?1:items.length-1))%items.length]?.focus();}}}>
-        {(context.entry.type==='dir'||context.entry.type==='file') ? <button type="button" role="menuitem" onClick={()=>open(context.entry)}>{context.entry.type==='dir'?t('files.open'):supportsTextEdit&&canEditText(context.entry)?t('files.edit'):t('files.preview')}</button> : null}
-        {context.entry.type==='file' && supportsTextEdit && canEditText(context.entry) ? <button type="button" role="menuitem" onClick={()=>{setPreview(context.entry);setContext(null);}}>{t(isHtmlFile(context.entry.name)?'files.previewHtml':'files.preview')}</button> : null}
+        {(context.entry.type==='dir'||context.entry.type==='file') ? <button type="button" role="menuitem" onClick={()=>open(context.entry)}>{t(context.entry.type==='dir'?'files.open':'files.preview')}</button> : null}
+        {context.entry.type==='file' && supportsTextEdit && canEditText(context.entry) ? <button type="button" role="menuitem" onClick={()=>{setEditor(context.entry);setContext(null);}}>{t('files.edit')}</button> : null}
+        {context.entry.type==='file' && isHtmlFile(context.entry.name) ? <button type="button" role="menuitem" onClick={()=>{setPreview(context.entry);setContext(null);}}>{t('files.previewHtml')}</button> : null}
         {onReference && (context.entry.type==='dir'||context.entry.type==='file') ? <button type="button" role="menuitem" onClick={()=>reference(context.entry)}>{t('files.reference')}</button> : null}
         {onAttach && context.entry.type==='file' ? <button type="button" role="menuitem" onClick={()=>{onAttach(context.entry);setContext(null);}}>{t('files.attach')}</button> : null}
         <button type="button" role="menuitem" onClick={()=>{void navigator.clipboard?.writeText(context.entry.path);setContext(null);}}>{t('files.copyPath')}</button>

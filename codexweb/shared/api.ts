@@ -290,6 +290,12 @@ export interface TranscriptPage {
   latestId?: number;
 }
 
+/** User-submitted text, newest first. The cursor addresses only stored entries. */
+export interface PromptHistoryPage {
+  prompts: string[];
+  nextBefore: number | null;
+}
+
 /** Native agents spawned beneath a console session (read-only). */
 export type SubagentStatus = 'running' | 'completed' | 'interrupted' | 'failed' | 'idle' | 'unknown';
 
@@ -400,6 +406,12 @@ export interface QueuedPrompt {
   createdAt: number;
 }
 
+export interface PromptQueueState {
+  queue: QueuedPrompt[];
+  paused: boolean;
+  blocked?: 'thread_in_use' | 'codex_unavailable' | 'codex_not_signed_in';
+}
+
 /** Codex's automatic reviewer looking at an approval request. */
 export interface AutoReview {
   reviewId: string;
@@ -485,7 +497,7 @@ export type ServerEvent =
   | { type: 'item_progress'; turnId: string; itemId: string; message: string }
   | { type: 'goal_updated'; goal: ThreadGoal | null }
   | { type: 'transcript_changed' }
-  | { type: 'queue_updated'; queue: QueuedPrompt[]; paused: boolean }
+  | ({ type: 'queue_updated' } & PromptQueueState)
   | { type: 'auto_review'; review: AutoReview };
 
 export type GoalUpdate =
@@ -537,6 +549,12 @@ export interface FileEntry {
   mtime: number | null;
   mime: string | null;
   media: 'image' | 'video' | 'audio' | null;
+}
+
+export interface SessionDeletePlan {
+  token: string;
+  branches: number;
+  archivedBranches: number;
 }
 
 export interface CodexThreadSummary {

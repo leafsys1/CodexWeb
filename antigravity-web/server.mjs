@@ -7,6 +7,7 @@ import { AcpClient, RpcError } from './acp.mjs';
 import { GoogleLogin } from './login.mjs';
 import { HttpError, SessionManager, workspaceChildren, publicRpcError } from './sessions.mjs';
 import { SessionMetadata } from './session-metadata.mjs';
+import { defaultSecurityPreset, isSecurityPreset, securityPresetArgs } from './security-presets.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -46,7 +47,7 @@ async function readJson(req) {
   } catch { throw new HttpError(400, 'Invalid JSON body'); }
 }
 function sessionRoute(pathname) {
-  const match = pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(?:(open|stream|prompt|config|cancel|permission|metadata|queue)|image\/([a-f0-9-]{36})))?$/);
+  const match = pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(?:(open|stream|prompt|config|cancel|permission|metadata|queue|delete)|image\/([a-f0-9-]{36})))?$/);
   if (!match) return null;
   try { return { id: decodeURIComponent(match[1]), action: match[2] || (match[3] ? 'image' : 'view'), imageId: match[3] }; }
   catch { throw new HttpError(400, 'Invalid session id'); }
@@ -58,7 +59,10 @@ export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpAr
   const secret = Buffer.from((await readFile(gatewayFile, 'utf8')).trim());
   if (secret.length < 32) throw new Error('Gateway secret must be at least 32 bytes');
   expectedOrigin = new URL(expectedOrigin).origin;
-  const acp = new AcpClient({ bin, args: acpArgs, root });
+  const security = new SessionMetadata(path.join(path.dirname(gatewayFile), 'security-web.json'));
+  const savedPreset = (await security.all()).get('global')?.preset;
+  let securityPreset = isSecurityPreset(savedPreset) ? savedPreset : defaultSecurityPreset;
+  const acp = new AcpClient({ bin, args: securityPresetArgs(securityPreset, acpArgs), root });
   const metadata = new SessionMetadata(path.join(path.dirname(gatewayFile), 'sessions-web.json'));
   const sessions = new SessionManager({ acp, root, metadata });
   const login = new GoogleLogin({ bin, root, helperPath: loginHelper, python, onSuccess: () => acp.stop() });
@@ -93,6 +97,7 @@ export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpAr
           return json(res, 200, { ...(await sessions.status()), login: pending });
         }
         if (url.pathname === '/api/login') return json(res, 200, login.snapshot());
+        if (url.pathname === '/api/security-preset') return json(res, 200, { preset: securityPreset });
         if (url.pathname === '/api/workspaces')
           return json(res, 200, await workspaceChildren(root, url.searchParams.get('path') || '.'));
         if (url.pathname === '/api/sessions') {
@@ -122,8 +127,21 @@ export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpAr
         if (url.pathname === '/api/login/cancel') return json(res, 200, login.cancel());
         if (['starting', 'awaiting_code', 'verifying'].includes(login.state))
           throw new HttpError(409, 'Complete Google sign-in first');
-        if (url.pathname === '/api/sessions') return json(res, 201, await sessions.create(body.cwd));
+        if (url.pathname === '/api/security-preset') {
+          if (!isSecurityPreset(body.preset)) throw new HttpError(400, 'Invalid Antigravity security preset');
+          if (body.preset !== securityPreset) {
+            await sessions.changeSecurityPreset(async () => {
+              await security.update('global', { preset: body.preset });
+              securityPreset = body.preset;
+              acp.args = securityPresetArgs(securityPreset, acpArgs);
+              acp.stop();
+            });
+          }
+          return json(res, 200, { preset: securityPreset });
+        }
+        if (url.pathname === '/api/sessions') return json(res, 201, await sessions.create(body.cwd, body.title));
         if (route?.action === 'open') return json(res, 200, await sessions.open(route.id));
+        if (route?.action === 'delete') return json(res, 200, await sessions.remove(route.id));
         if (route?.action === 'config') return json(res, 200, await sessions.setConfig(sessions.get(route.id), body.configId, body.value));
         if (route?.action === 'prompt') return json(res, 202, sessions.prompt(sessions.get(route.id), body.prompt, body.images, body.enqueue));
         if (route?.action === 'cancel') return json(res, 200, sessions.cancel(sessions.get(route.id)));
@@ -133,7 +151,7 @@ export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpAr
       }
       return json(res, 404, { error: 'Not found' });
     } catch (err) {
-      if (err instanceof HttpError) return json(res, err.status, { error: err.message });
+      if (err instanceof HttpError) return json(res, err.status, { error: err.code ? { code: err.code } : err.message });
       if (err instanceof RpcError) {
         if (err.code === -32000) return json(res, 409, { error: 'Google authentication required', authRequired: true });
         return json(res, 502, { error: publicRpcError(err) });

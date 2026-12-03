@@ -29,7 +29,7 @@ async function parseFailure(res: Response): Promise<ApiFailure> {
   return new ApiFailure(res.status, code, body.error?.detail, retry);
 }
 
-export async function api<T>(method: string, url: string, body?: unknown): Promise<T> {
+export async function api<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, {
@@ -40,6 +40,7 @@ export async function api<T>(method: string, url: string, body?: unknown): Promi
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal,
     });
   } catch {
     throw new ApiFailure(0, 'network');
@@ -48,7 +49,7 @@ export async function api<T>(method: string, url: string, body?: unknown): Promi
   return (await res.json()) as T;
 }
 
-export const get = <T>(url: string) => api<T>('GET', url);
+export const get = <T>(url: string, signal?: AbortSignal) => api<T>('GET', url, undefined, signal);
 export const post = <T>(url: string, body: unknown = {}) => api<T>('POST', url, body);
 export const patch = <T>(url: string, body: unknown) => api<T>('PATCH', url, body);
 export const put = <T>(url: string, body: unknown) => api<T>('PUT', url, body);

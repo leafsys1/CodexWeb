@@ -38,6 +38,7 @@ export class AcpClient extends EventEmitter {
   initialized = null;
   #sequence = 0;
   #pending = new Map();
+  #closing = null;
   constructor({ bin, args = ['acp', '--sandbox'], root, env = agentEnv() }) {
     super();
     this.bin = bin;
@@ -52,6 +53,7 @@ export class AcpClient extends EventEmitter {
     try { return await this.starting; } finally { this.starting = null; }
   }
   async #start() {
+    if (this.#closing) await this.#closing;
     const child = spawn(this.bin, this.args, {
       cwd: this.root,
       env: this.env,
@@ -128,6 +130,9 @@ export class AcpClient extends EventEmitter {
   stop(error = new Error('Antigravity connection closed')) {
     const child = this.process;
     if (!child) return;
+    const closing = new Promise(resolve => child.once('close', resolve));
+    this.#closing = closing;
+    void closing.then(() => { if (this.#closing === closing) this.#closing = null; });
     this.#dead(child, error);
     child.kill('SIGTERM');
     setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); }, 2500).unref();
