@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiFailure } from '../../api';
 import { ErrorAlert } from '../../components/ui';
 import { useI18n } from '../../i18n';
@@ -14,6 +14,9 @@ export function AgyLogin({ initial, onDone, onBack, onError }: {
   const [code, setCode] = useState('');
   const [error, setError] = useState<unknown>(null);
   const [requesting, setRequesting] = useState(false);
+  const pendingTab = useRef<Window | null>(null);
+
+  useEffect(() => () => pendingTab.current?.close(), []);
 
   useEffect(() => {
     if (!pending(login.state)) return;
@@ -42,7 +45,14 @@ export function AgyLogin({ initial, onDone, onBack, onError }: {
       setLogin(await agyRequest<LoginState>('/login/' + action, body));
       if (action === 'cancel') onBack?.();
     }
-    catch (cause) { onError(cause); setError(cause); }
+    catch (cause) {
+      if (action === 'start') {
+        pendingTab.current?.close();
+        pendingTab.current = null;
+      }
+      onError(cause);
+      setError(cause);
+    }
     finally { setRequesting(false); }
   }
 
@@ -52,17 +62,44 @@ export function AgyLogin({ initial, onDone, onBack, onError }: {
     if (url.origin === 'https://accounts.google.com' && url.pathname.startsWith('/o/oauth2/')) authorizationUrl = url.href;
   } catch { /* No valid URL has been issued. */ }
 
+  useEffect(() => {
+    const tab = pendingTab.current;
+    if (!tab || login.state === 'starting') return;
+    pendingTab.current = null;
+    if (login.state === 'awaiting_code' && authorizationUrl && !tab.closed) {
+      try { tab.location.replace(authorizationUrl); }
+      catch { /* The authorization link remains available in the original tab. */ }
+    } else tab.close();
+  }, [login.state, authorizationUrl]);
+
+  function start() {
+    // Reserve the tab in the click handler so the browser allows navigation
+    // after the native CLI asynchronously produces the OAuth URL.
+    const tab = window.open('about:blank', '_blank');
+    if (tab) {
+      tab.opener = null;
+      tab.document.title = t('agy.googleSignIn');
+      tab.document.body.textContent = t('agy.googleSignInPreparing');
+      pendingTab.current = tab;
+    }
+    void command('start');
+  }
+
   return <main className="center-page">
     <section className="card auth-card agy-login">
       <h1>{t('agy.googleSignIn')}</h1>
       <p className="muted">{t('agy.googleSignInHelp')}</p>
       <ErrorAlert error={error} />
       {login.state === 'failed' && !error ? <p role="status">{t('agy.googleSignInFailed')}</p> : null}
+      {login.state === 'expired' ? <p role="status">{t('agy.googleSignInExpired')}</p> : null}
+      {login.state === 'starting' ? <p role="status">{t('agy.googleSignInPreparing')}</p> : null}
+      {login.state === 'verifying' ? <p role="status">{t('agy.googleSignInVerifying')}</p> : null}
       {login.message ? <p role="status">{login.message}</p> : null}
       {!pending(login.state) ? <button type="button" className="btn primary" disabled={requesting}
-        onClick={() => void command('start')}>{t('agy.googleSignIn')}</button> : null}
+        onClick={start}>{t('agy.googleSignIn')}</button> : null}
       {login.state === 'awaiting_code' ? <>
         {authorizationUrl ? <a className="btn" href={authorizationUrl} target="_blank" rel="noopener noreferrer">{t('agy.openGoogle')}</a> : null}
+        <p className="muted">{t('agy.googleSignInCodeHelp')}</p>
         <form onSubmit={event => { event.preventDefault(); const value = code.trim(); setCode(''); void command('code', { code: value }); }}>
           <label htmlFor="agy-google-code">{t('agy.authorizationCode')}</label>
           <input id="agy-google-code" value={code} onChange={event => setCode(event.target.value)} autoComplete="off" />

@@ -2,7 +2,7 @@ import type { MainDraft } from './mainChatDraft';
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ReadableImage } from '../../components/ImageViewer';
 import { ConversationMarkdown } from '../../components/ConversationMarkdown';
-import type { ApprovalDecision, ApprovalInfo, AutoReview, MediaRef, PendingQuestion, SessionInfo, TranscriptEntry, TurnEndData, TurnKind } from '../../../../shared/api.js';
+import type { ApprovalDecision, ApprovalInfo, AutoReview, ConversationOutlineItem, MediaRef, PendingQuestion, SessionInfo, TranscriptEntry, TurnEndData, TurnKind } from '../../../../shared/api.js';
 import type { FileUpdateChange, ThreadItem, TurnPlanStep, UserInput } from '../../../../shared/codex.js';
 import { fileUrl, post } from '../../api';
 import { ErrorAlert, Spinner } from '../../components/ui';
@@ -16,6 +16,7 @@ import { asyncQuestions } from './asyncQuestions';
 import { entryTurnKey, groupLiveProcessItems, groupProcessEntries, latestReasoningSummary, liveProcessSummary, omitLiveDuplicates, processFailureCount, reasoningSummaryText, reasoningText } from './transcriptProcess';
 import { messageStamp, storedMessageStamp, turnEndStamp, type MessageStamp } from './messageTimes';
 import type { LiveTurn } from './useSessionStream';
+import { isProcessOpen, saveProcessOpen } from './conversationViewState';
 
 export interface TurnActions {
   fork: (turnId: string) => void;
@@ -32,7 +33,7 @@ export interface ViewContext {
   actions?: TurnActions | null;
   answerAsync?: (text: string) => Promise<void>;
   liveAsyncItemIds?: ReadonlySet<string>;
-  endedTurnKeys?: ReadonlySet<string>;
+  turnOutline?: ReadonlyMap<string, Pick<ConversationOutlineItem, 'ended' | 'entryId'>>;
 }
 
 /** Workspace-relative path of an absolute path, if it is inside the workspace. */
@@ -80,11 +81,22 @@ function CopyText({ text }: { text: string }) {
   );
 }
 
-function MessageActions({ text, stamp, showTime = true, onEdit, editDisabled }: { text: string; stamp?: MessageStamp | null; showTime?: boolean; onEdit?:()=>void; editDisabled?:boolean }) {
+function MessageActions({ text, stamp, showTime = true, onEdit, editReason }: {
+  text: string;
+  stamp?: MessageStamp | null;
+  showTime?: boolean;
+  onEdit?: () => void;
+  editReason?: string;
+}) {
   const {t}=useI18n();
   return <div className="message-actions">
     <CopyText text={text} />
-    {onEdit?<button type="button" className="btn ghost icon small msg-edit" aria-label={t('turn.editMessage')} title={t('turn.editMessage')} disabled={editDisabled} onClick={onEdit}><Icon name="edit" size={15}/></button>:null}
+    {onEdit || editReason ? (
+      <button type="button" className="btn ghost icon small msg-edit" aria-label={editReason ?? t('turn.editMessage')}
+        title={editReason ?? t('turn.editMessage')} aria-disabled={Boolean(editReason)} onClick={editReason ? undefined : onEdit}>
+        <Icon name="edit" size={15} />
+      </button>
+    ) : null}
     {showTime ? <MessageTime stamp={stamp} /> : null}
   </div>;
 }
@@ -173,7 +185,14 @@ function Collapsible({ head, children, open }: { head: React.ReactNode; children
   );
 }
 
-export function UserBubble({ content, prompt, ctx, stamp, editTurnId }: { content?: UserInput[]; prompt?: string; ctx: ViewContext; stamp?: MessageStamp | null; editTurnId?:string }) {
+export function UserBubble({ content, prompt, ctx, stamp, editTurnId, awaitingTurnEnd }: {
+  content?: UserInput[];
+  prompt?: string;
+  ctx: ViewContext;
+  stamp?: MessageStamp | null;
+  editTurnId?: string;
+  awaitingTurnEnd?: boolean;
+}) {
   const { t } = useI18n();
   const texts = content?.filter((c) => c.type === 'text').map((c) => (c as { text: string }).text) ?? [];
   const images = content?.filter((c) => c.type === 'localImage').map((c) => (c as { path: string }).path) ?? [];
@@ -197,6 +216,11 @@ export function UserBubble({ content, prompt, ctx, stamp, editTurnId }: { conten
     const imageUrls=input.filter(c=>c.type==='image'&&typeof c.url==='string').map(c=>c.url as string);
     ctx.actions?.edit?.(editTurnId,{text,attachments:paths.map(path=>({path,name:path.split('/').pop()||path,size:0})),mentions,skills,imageUrls});
   }:undefined;
+  let editReason: string | undefined;
+  if (ctx.actions?.edit && (edit || awaitingTurnEnd)) {
+    if (ctx.actions.busy) editReason = t('turn.editWhileRunning');
+    else if (awaitingTurnEnd) editReason = t('turn.editUntilHistoryComplete');
+  }
   return (
     <div className="msg-user-block">
     <div className="msg-user">
@@ -224,7 +248,7 @@ export function UserBubble({ content, prompt, ctx, stamp, editTurnId }: { conten
         </div>
       ) : null}
     </div>
-    <MessageActions text={text} stamp={stamp} onEdit={edit} editDisabled={ctx.actions?.busy}/>
+    <MessageActions text={text} stamp={stamp} onEdit={edit} editReason={editReason} />
     </div>
   );
 }
@@ -239,6 +263,7 @@ export const ItemView = memo(function ItemView({
   stamp,
   final = false,
   editTurnId,
+  awaitingTurnEnd,
   ctx,
 }: {
   item: ThreadItem & Record<string, any>;
@@ -250,12 +275,13 @@ export const ItemView = memo(function ItemView({
   stamp?: MessageStamp | null;
   final?: boolean;
   editTurnId?: string;
+  awaitingTurnEnd?: boolean;
   ctx: ViewContext;
 }) {
   const { t } = useI18n();
   switch (item.type) {
     case 'userMessage':
-      return <UserBubble content={item.content as UserInput[]} ctx={ctx} stamp={stamp} editTurnId={editTurnId}/>;
+      return <UserBubble content={item.content as UserInput[]} ctx={ctx} stamp={stamp} editTurnId={editTurnId} awaitingTurnEnd={awaitingTurnEnd} />;
     case 'agentMessage': {
       const questions = asyncQuestions(item);
       if (questions.length) return <div className="msg-agent">{ctx.readOnly ? <div className="approval question">
@@ -594,11 +620,18 @@ function groupTurns(entries: TranscriptEntry[]): TurnGroup[] {
   return groups;
 }
 
-function ProcessDetails({ count, active = 0, failures, children }: { count: number; active?: number; failures: number; children: React.ReactNode }) {
+function ProcessDetails({ count, active = 0, failures, children, sessionId, blockId, entryId }: {
+  count: number; active?: number; failures: number; children: React.ReactNode;
+  sessionId: string; blockId: string; entryId?: number;
+}) {
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
-  return <details className="turn-process" open={open} data-process-count={count}
-    onToggle={event => setOpen(event.currentTarget.open)}>
+  const [open, setOpen] = useState(() => isProcessOpen(sessionId, blockId));
+  return <details className="turn-process" open={open} data-process-count={count} data-entry-id={entryId}
+    onToggle={event => {
+      const next = event.currentTarget.open;
+      setOpen(next);
+      saveProcessOpen(sessionId, blockId, next);
+    }}>
     <summary><Icon name="chevronRight" size={14} className="chev" />
       <span>{t('turn.process', { count })}</span>
       {active ? <span className="working"><span className="spinner" />{t('turn.processActive', { count: active })}</span> : null}
@@ -618,9 +651,7 @@ export function useHistoryWithoutLiveItems(entries: TranscriptEntry[], live: Liv
 /** Completed turns from the stored transcript. Memoised: text deltas do not re-render it. */
 export const History = memo(function History({ entries, ctx, highlightEntryId }: { entries: TranscriptEntry[]; ctx: ViewContext; highlightEntryId?: number }) {
   const groups = useMemo(() => groupTurns(entries), [entries]);
-  const endedKeys = useMemo(() => new Set([
-    ...(ctx.endedTurnKeys ?? []), ...entries.filter(entry => entry.kind === 'turnEnd').map(entryTurnKey),
-  ]), [entries, ctx.endedTurnKeys]);
+  const endedKeys = useMemo(() => new Set(entries.filter(entry => entry.kind === 'turnEnd').map(entryTurnKey)), [entries]);
   return (
     <>
       {groups.map((g) => {
@@ -632,6 +663,10 @@ export const History = memo(function History({ entries, ctx, highlightEntryId }:
         // Codex may echo steering input as a user message; show it once.
         const echoed = new Set(users.slice(1).map((e) => userText(e.data.item)));
         const turnId = g.entries.find((e) => e.turnId)?.turnId ?? null;
+        const key = entryTurnKey(g.entries[0]!);
+        const outline = ctx.turnOutline?.get(key);
+        const hasEnded = outline?.ended || endedKeys.has(key);
+        const firstUserId = outline?.entryId ?? users[0]?.id;
         const endOnlyAnchor = endEntry && !end?.prompt && !g.entries.some(e => e.kind === 'userMessage' || e.kind === 'agentMessage') ? endEntry.id : undefined;
         const renderEntry = (e: TranscriptEntry) => {
           if (e.kind === 'turnEnd') return null;
@@ -644,7 +679,11 @@ export const History = memo(function History({ entries, ctx, highlightEntryId }:
           if (ctx.liveAsyncItemIds?.has(e.data.item.id) && asyncQuestions(e.data.item).length) return null;
           const final = e.kind === 'agentMessage' && e.data.item.id === lastAgentId
             && e.data.item.phase !== 'commentary' && e.data.item.delivery !== 'async';
-          const item = <ItemView item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial} ctx={ctx} stamp={storedMessageStamp(e)} final={final} editTurnId={endEntry && turnId && users[0]?.id===e.id ? turnId : undefined}/>;
+          const firstUserMessage = e.kind === 'userMessage' && firstUserId === e.id && Boolean(turnId);
+          const editable = firstUserMessage && (endEntry || (outline && hasEnded));
+          const item = <ItemView item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial}
+            ctx={ctx} stamp={storedMessageStamp(e)} final={final} editTurnId={editable ? turnId! : undefined}
+            awaitingTurnEnd={firstUserMessage && !editable} />;
           return e.kind === 'userMessage' || e.kind === 'agentMessage' ? (
             <div key={e.id} data-entry-id={e.id} tabIndex={-1} className={`transcript-entry${e.id === highlightEntryId ? ' search-target' : ''}`}>{item}</div>
           ) : <ItemView key={e.id} item={e.data.item} media={e.data.media ?? []} done partial={e.data.partial} ctx={ctx} />;
@@ -652,9 +691,10 @@ export const History = memo(function History({ entries, ctx, highlightEntryId }:
         return (
           <section className="turn" key={g.key} data-outline-key={g.entries[0]?.turnId ? `t:${g.entries[0].turnId}` : g.entries[0]?.requestId ? `r:${g.entries[0].requestId}` : `e:${g.entries[0]?.id}`} data-entry-id={endOnlyAnchor} tabIndex={-1} data-outline-entry={g.entries.find(e => e.kind === 'userMessage' || e.kind === 'agentMessage' || e.kind === 'turnEnd')?.id}>
             {users.length === 0 && end?.prompt && endEntry ? <div data-entry-id={endEntry.id} tabIndex={-1}><UserBubble prompt={end.prompt} ctx={ctx} stamp={messageStamp({startedAt: end.startedAt})} editTurnId={turnId??undefined}/></div> : null}
-            {groupProcessEntries(g.entries, !!ctx.readOnly || endedKeys.has(entryTurnKey(g.entries[0]!))).map(block => block.kind === 'message'
+            {groupProcessEntries(g.entries, !!ctx.readOnly || hasEnded).map(block => block.kind === 'message'
               ? renderEntry(block.entry)
-              : <ProcessDetails key={`process-${block.entries[0]!.id}`} count={block.entries.length}
+              : <ProcessDetails key={`process-${block.entries[0]!.id}`} count={block.entries.length} sessionId={ctx.session.id}
+                blockId={block.entries[0]!.data.item?.id ?? `entry-${block.entries[0]!.id}`} entryId={block.entries[0]!.id}
                 active={ctx.readOnly ? block.entries.filter(e => e.data?.item?.status === 'inProgress').length : 0}
                 failures={processFailureCount(block.entries)}>{block.entries.map(renderEntry)}</ProcessDetails>)}
             {end && endEntry ? <TurnFooter end={end} turnId={turnId} ctx={ctx} stamp={turnEndStamp(endEntry)} /> : null}
@@ -754,9 +794,9 @@ export function LiveTurnView({ live, approvals, questions, reviews, ctx }: { liv
   return (
     <section className="turn" aria-live="polite" data-live-turn={live.requestId} tabIndex={-1}>
       {user ? (
-        <ItemView item={user.item as ThreadItem & Record<string, any>} media={user.media} done ctx={ctx} stamp={messageStamp(user.timing, live.startedAt)} />
+        <ItemView item={user.item as ThreadItem & Record<string, any>} media={user.media} done ctx={ctx} stamp={messageStamp(user.timing, live.startedAt)} awaitingTurnEnd />
       ) : live.prompt ? (
-        <UserBubble prompt={live.prompt} ctx={ctx} stamp={messageStamp(undefined, live.startedAt)} />
+        <UserBubble prompt={live.prompt} ctx={ctx} stamp={messageStamp(undefined, live.startedAt)} awaitingTurnEnd />
       ) : null}
       {live.kind !== 'prompt' ? (
         <div>
@@ -770,7 +810,8 @@ export function LiveTurnView({ live, approvals, questions, reviews, ctx }: { liv
         const includeDiff = diffInGroup && index === blocks.length - 1;
         const count = summary.count + (includeDiff ? 1 : 0);
         return count > 0 ? (
-          <ProcessDetails key={`process-${block.entries[0]!.item.id}`} count={count} active={summary.active} failures={summary.failures}>
+          <ProcessDetails key={`process-${block.entries[0]!.item.id}`} sessionId={ctx.session.id} blockId={block.entries[0]!.item.id}
+            count={count} active={summary.active} failures={summary.failures}>
             {block.entries.map(renderItem)}
             {includeDiff ? detailedDiff : null}
           </ProcessDetails>
@@ -791,7 +832,9 @@ export function LiveTurnView({ live, approvals, questions, reviews, ctx }: { liv
         <QuestionCard key={q.id} question={q} />
       ))}
       {!diffInGroup ? detailedDiff : null}
-      {latestSummary ? (
+      {approvals.length ? (
+        <div className="working" role="status">{t('turn.awaitingApproval')}</div>
+      ) : latestSummary ? (
         <div className="working live-reasoning-status" role="status">
           <span className="spinner" aria-hidden="true" />
           {live.statusMessage ? <span className="live-reasoning-native-status">{live.statusMessage}</span> : null}
