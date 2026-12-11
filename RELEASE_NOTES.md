@@ -1,3 +1,7 @@
+## 20261211-r2
+
+基于 20261211-r1（提交 `1e1d1bc`）构建。镜像内置 Codex CLI 升级为 `0.177.1`，同步更新 npm 锁文件和 CodexWeb 的兼容版本标识，并修正网页会话队列状态的类型声明。发布标签为 `leafsys1/codexweb:20261211-r2` 和 `leafsys1/codexweb:latest`。
+
 ## 20261211-r1
 
 基线为 GitHub `CodexWeb_team` 的 `20261203-r1`，提交 `92860b5`。

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
-import type { ActiveTurnSnapshot, ApprovalInfo, AutoReview, ContextWindowUsage, LiveItem, PendingQuestion, QueuedPrompt, ServerEvent, SessionInfo, ThreadGoal, TranscriptEntry, TranscriptPage, TurnKind } from '../../../../shared/api.js';
+import type { ActiveTurnSnapshot, ApprovalInfo, AutoReview, ContextWindowUsage, LiveItem, PendingQuestion, PromptQueueState, ServerEvent, SessionInfo, ThreadGoal, TranscriptEntry, TranscriptPage, TurnKind } from '../../../../shared/api.js';
 import type { ThreadItem, TokenUsageBreakdown, TurnPlanStep } from '../../../../shared/codex.js';
 import { ApiFailure, authEvents, get, qs } from '../../api';
 
@@ -30,7 +30,7 @@ interface State {
   questions: PendingQuestion[];
   /** Automatic reviews of the running turn's approval requests. */
   reviews: AutoReview[];
-  queue: { queue: QueuedPrompt[]; paused: boolean };
+  queue: PromptQueueState;
   /** Latest goal from the stream; undefined until Codex reports one. */
   goal: ThreadGoal | null | undefined;
   supportsGoalUpdate: boolean | undefined;

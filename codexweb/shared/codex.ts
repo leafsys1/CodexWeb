@@ -4,7 +4,7 @@
  * `codex app-server generate-ts`; `npm run codex:check` verifies the methods.
  */
 
-export const TESTED_CODEX_VERSION = '0.171.0';
+export const TESTED_CODEX_VERSION = '0.177.1';
 
 /** Compare against the tested version of this console build. */
 export function codexVersionMismatch(version: string | null): boolean {
