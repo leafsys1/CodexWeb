@@ -3898,11 +3898,17 @@ dialog.file-preview-dialog { width:min(1400px,calc(100vw - 20px)); height:calc(1
   }
 }
 
-/* iOS / touch text-selection isolation: prevent long-press from selecting page chrome */
+/* iOS / touch text-selection isolation: prevent long-press from selecting page chrome.
+   IMPORTANT: Never set `-webkit-user-select: none` on ancestors of `<textarea>` or `<input>`
+   (.workspace-shell, .main, .composer, .composer-inner, .composer-card, .sidebar) because
+   iOS Safari suppresses the native long-press Paste / Select callout inside inputs whose
+   ancestor has `-webkit-user-select: none`. */
 .workspace-rail,
 .topbar,
 .session-head,
-.sidebar,
+.sidebar-head,
+.sidebar-section-head,
+.session-row,
 .composer-bar,
 .side-chat-actions,
 .agy-message-footer,
@@ -3926,14 +3932,9 @@ summary {
 }
 
 @media (hover: none), (max-width: 860px) {
-  .workspace-shell,
-  .main,
   .transcript,
   .transcript-inner,
-  .transcript-entry,
-  .composer,
-  .composer-inner,
-  .composer-card {
+  .transcript-entry {
     -webkit-user-select: none;
     user-select: none;
   }
@@ -3950,13 +3951,18 @@ summary {
   .transcript pre *,
   .transcript code,
   .file-preview-content,
-  .file-preview-content *,
-  input,
-  textarea,
-  [contenteditable="true"] {
+  .file-preview-content * {
     -webkit-user-select: text;
     user-select: text;
     -webkit-touch-callout: default;
+  }
+  input,
+  textarea,
+  [contenteditable="true"] {
+    -webkit-user-select: auto;
+    user-select: auto;
+    -webkit-touch-callout: default;
+    touch-action: auto;
   }
   .markdown button,
   .markdown pre button,
@@ -3965,6 +3971,58 @@ summary {
     user-select: none;
     -webkit-touch-callout: none;
   }
+}
+
+/* Native MathML typography (CSP-safe: zero inline styles) */
+.markdown .math-display {
+  display: block;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  margin: 0.72em 0;
+  padding: 0.3em 0.15em;
+  text-align: center;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.markdown .math-inline {
+  display: inline;
+}
+.markdown math {
+  font-family: 'STIX Two Math', 'Cambria Math', 'Latin Modern Math', 'Apple Symbols', math;
+  font-size: 1.04em;
+}
+.markdown .math-display math {
+  font-size: 1.1em;
+}
+.markdown math [mathvariant='bold'],
+.markdown math [mathvariant='bold-italic'],
+.markdown math [mathvariant='bold-sans-serif'] {
+  font-weight: 700;
+}
+.markdown math [mathvariant='normal'],
+.markdown math [mathvariant='bold'],
+.markdown math [mathvariant='sans-serif'],
+.markdown math [mathvariant='bold-sans-serif'],
+.markdown math [mathvariant='monospace'] {
+  font-style: normal;
+}
+.markdown math [mathvariant='italic'],
+.markdown math [mathvariant='bold-italic'],
+.markdown math [mathvariant='sans-serif-italic'] {
+  font-style: italic;
+}
+.markdown math [mathvariant='sans-serif'],
+.markdown math [mathvariant='bold-sans-serif'],
+.markdown math [mathvariant='sans-serif-italic'] {
+  font-family: var(--font);
+}
+.markdown math [mathvariant='monospace'] {
+  font-family: var(--mono);
+}
+.markdown math annotation,
+.markdown math annotation-xml {
+  display: none;
 }
 
 /* Mobile visual refinement: clean editorial reading & unified minimal chrome */

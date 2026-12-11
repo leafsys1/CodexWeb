@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
+import { extractMath, renderLatexToMathML, type MathSegment } from './mathMarkdown.js';
 import { workspaceCitation, workspaceFileLink, type MarkdownWorkspace } from './workspaceFileLink.js';
 
 marked.setOptions({ gfm: true, breaks: false });
@@ -50,7 +51,7 @@ function linkifyCitations(fragment: DocumentFragment, workspace: MarkdownWorkspa
   }
 
   const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT, {
-    acceptNode: node => node.parentElement?.closest('a, code, pre, kbd, samp')
+    acceptNode: node => node.parentElement?.closest('a, code, pre, kbd, samp, math')
       ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
   });
   const candidates: Node[] = [];
@@ -78,19 +79,82 @@ function linkifyCitations(fragment: DocumentFragment, workspace: MarkdownWorkspa
   }
 }
 
+function hydrateMathTokens(fragment: DocumentFragment, tokenPrefix: string, segments: MathSegment[]) {
+  if (!segments.length || !tokenPrefix) return;
+  const re = new RegExp(`${tokenPrefix}(\\d+)Z`, 'g');
+  const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT, {
+    acceptNode: node => node.parentElement?.closest('code, pre, kbd, samp')
+      ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  });
+  const textNodes: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if ((node.textContent ?? '').includes(tokenPrefix)) textNodes.push(node as Text);
+  }
+  const displayWrappers: HTMLElement[] = [];
+  for (const node of textNodes) {
+    const value = node.textContent ?? '';
+    re.lastIndex = 0;
+    let cursor = 0;
+    let matched = false;
+    const replacement = document.createDocumentFragment();
+    for (const match of value.matchAll(re)) {
+      const idx = Number(match[1]);
+      const seg = segments[idx];
+      if (!seg) continue;
+      matched = true;
+      if (match.index > cursor) replacement.append(value.slice(cursor, match.index));
+      const rendered = renderLatexToMathML(seg.tex, seg.display);
+      const wrapper = document.createElement(seg.display ? 'div' : 'span');
+      wrapper.className = seg.display ? 'math-display' : 'math-inline';
+      if (rendered) {
+        const cleanMath = DOMPurify.sanitize(rendered, {
+          USE_PROFILES: { html: true, mathMl: true },
+          FORBID_TAGS: ['style', 'annotation', 'annotation-xml', 'form', 'input', 'button', 'textarea', 'select', 'iframe'],
+          FORBID_ATTR: ['style'],
+          RETURN_DOM_FRAGMENT: true,
+        });
+        wrapper.append(cleanMath);
+      } else {
+        wrapper.textContent = seg.display ? `$$${seg.tex}$$` : `$${seg.tex}$`;
+      }
+      if (seg.display) displayWrappers.push(wrapper);
+      replacement.append(wrapper);
+      cursor = match.index + match[0].length;
+    }
+    if (!matched) continue;
+    if (cursor < value.length) replacement.append(value.slice(cursor));
+    node.parentNode?.replaceChild(replacement, node);
+  }
+  // Unwrap `<p><div class="math-display">...</div></p>` when the paragraph holds only display math.
+  for (const wrapper of displayWrappers) {
+    const parent = wrapper.parentElement;
+    if (parent?.tagName === 'P') {
+      const meaningful = Array.from(parent.childNodes).filter(
+        n => n.nodeType !== Node.TEXT_NODE || (n.textContent ?? '').trim() !== '',
+      );
+      if (meaningful.length === 1 && meaningful[0] === wrapper) {
+        parent.replaceWith(wrapper);
+      }
+    }
+  }
+}
+
 /**
  * Markdown from Codex → sanitized HTML, with local files served in the signed-in workspace.
  */
 export function renderMarkdown(text: string, workspace: MarkdownWorkspace): string {
   currentWorkspace = workspace;
   try {
-    const html = marked.parse(text, { async: false });
+    const nonce = Math.random().toString(36).slice(2, 10).toUpperCase();
+    const extracted = extractMath(text, nonce);
+    const html = marked.parse(extracted.text, { async: false });
     const clean = DOMPurify.sanitize(html, {
       USE_PROFILES: { html: true },
       FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'iframe'],
       FORBID_ATTR: ['style'],
       RETURN_DOM_FRAGMENT: true,
     });
+    if (extracted.segments.length) hydrateMathTokens(clean, extracted.tokenPrefix, extracted.segments);
     if (/:\d/.test(text)) linkifyCitations(clean, workspace);
     const container = document.createElement('div');
     container.append(clean);
