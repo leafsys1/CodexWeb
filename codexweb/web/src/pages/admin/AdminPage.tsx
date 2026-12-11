@@ -7,6 +7,7 @@ import { navigate } from '../../router';
 import { ApiKeysTab } from './ApiKeysTab';
 import { LockedOrError } from '../AuthPages';
 import { AccountCard, CodexTab } from './CodexTab';
+import { AgyConfigTab } from './AgyConfigTab';
 import { OverviewTab } from './OverviewTab';
 import { RequestsTab } from './RequestsTab';
 import { SecurityTab, TransfersTab } from './LogTabs';
@@ -24,6 +25,7 @@ import { Modal } from '../../components/ui';
 const SECTIONS = {
   account: ['workspace.codexAccount', 'activity'],
   codex: ['workspace.codexSettings', 'sliders'],
+  agy: ['agy.config.title', 'sparkle'],
   appearance: ['workspace.appearance', 'sun'],
   keys: ['workspace.devices', 'devices'],
   overview: ['adminTab.overview', 'activity'],
@@ -35,7 +37,7 @@ const SECTIONS = {
   profile: ['workspace.profile', 'user'],
 } as const satisfies Record<string, readonly [MessageKey, IconName]>;
 type Section = keyof typeof SECTIONS;
-const menu: Section[] = ['account', 'codex', 'appearance', 'keys', 'overview', 'mcp', 'files', 'requests', 'security', 'settings'];
+const menu: Section[] = ['account', 'codex', 'agy', 'appearance', 'keys', 'overview', 'mcp', 'files', 'requests', 'security', 'settings'];
 
 /** Keys never open the admin area: it needs the owner password (plus an authenticator code, when one is enrolled). */
 function Unlock({ onAuth, supported }: { onAuth: (s: AuthState) => void; supported?: boolean }) {
@@ -154,6 +156,7 @@ export function SettingsDrawer({ address, auth, onAuth, onClose, onSignOut }: {
     switch (section) {
       case 'account': content = <AccountCard onAdminLost={onAdminLost} />; break;
       case 'codex': content = <CodexTab onAdminLost={onAdminLost} anchor={anchor} />; break;
+      case 'agy': content = <AgyConfigTab onAdminLost={onAdminLost} />; break;
       case 'overview': content = <OverviewTab onAdminLost={onAdminLost} />; break;
       case 'requests': content = <RequestsTab onAdminLost={onAdminLost} />; break;
       case 'keys': content = <ApiKeysTab onAdminLost={onAdminLost} auth={auth} onAuth={onAuth} />; break;

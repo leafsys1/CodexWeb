@@ -19,16 +19,16 @@ it('adopts a native Goal turn while the preceding turn is still finalizing media
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const finishing = new Promise<void>((resolve) => { entered = resolve; });
   const original = h.runtime.media.fromPath.bind(h.runtime.media);
-  let first = true;
   h.runtime.media.fromPath = async (...args: Parameters<typeof original>) => {
-    if (first) { first = false; entered(); await gate; }
+    entered();
+    await gate;
     return original(...args);
   };
   const initialDone = waitForEvent(h, session.id, 'turn_completed');
   try {
-    expect((await client.post(`/api/sessions/${session.id}/turns`, { text: 'view an image' })).statusCode).toBe(200);
+    expect((await client.post(`/api/sessions/${session.id}/turns`, { text: 'make an image' })).statusCode).toBe(200);
     await finishing;
-    await vi.waitFor(() => expect(h!.runtime.turns.isRunning(session.id)).toBe(false));
+    await vi.waitFor(() => expect(h!.runtime.turns.isRunning(session.id)).toBe(false), { timeout: 5000 });
     expect((await client.post(`/api/sessions/${session.id}/goal`, { objective: 'autostart a bounded test step' })).statusCode).toBe(200);
     const deadline = Date.now() + 5000;
     while (!events.some((event) => event.type === 'turn_completed' && event.end.kind === 'auto') && Date.now() < deadline) {

@@ -48,3 +48,4 @@
   .side-chat-panel { width: 100%; border-left: 0; }
   .side-chat-panel > .panel-resizer { display: none; }
 }
+.side-chat-transcript-area { position: relative; display: flex; flex: 1; min-height: 0; }

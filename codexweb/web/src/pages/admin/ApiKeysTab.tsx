@@ -4,6 +4,7 @@ import {
   CONSOLE_ACCESS,
   DANGEROUS_SCOPES,
   QUOTA_PERIODS,
+  UNLIMITED_CONCURRENT_TURNS,
   type ApiKeyInfo,
   type AuthState,
   type ApiKeyLimits,
@@ -157,6 +158,7 @@ function KeyFormDialog({ edit, onClose, onCreated, onSaved }: { edit: ApiKeyInfo
   const [error, setError] = useState<unknown>(null);
   // A new key needs only a name (and a quota if you like); the rest waits behind "More options".
   const [more, setMore] = useState(Boolean(edit));
+  const unlimitedConcurrent = form.limits.concurrent === UNLIMITED_CONCURRENT_TURNS;
   const set = <K extends keyof KeyForm>(k: K, v: KeyForm[K]) => setForm((f) => ({ ...f, [k]: v }));
   const setLimit = (k: keyof ApiKeyLimits, v: string) => setForm((f) => ({ ...f, limits: { ...f.limits, [k]: Number(v) } }));
   const toggleScope = (s: ApiKeyScope) => set('scopes', form.scopes.includes(s) ? form.scopes.filter((x) => x !== s) : [...form.scopes, s]);
@@ -321,7 +323,6 @@ function KeyFormDialog({ edit, onClose, onCreated, onSaved }: { edit: ApiKeyInfo
               [
                 ['perMinute', 'keys.limit.perMinute', 10_000],
                 ['promptsPerMinute', 'keys.limit.promptsPerMinute', 1_000],
-                ['concurrent', 'keys.limit.concurrent', 20],
                 ['uploadMbPerHour', 'keys.limit.uploadMbPerHour', 100_000],
               ] as const
             ).map(([k, label, max]) => (
@@ -330,6 +331,20 @@ function KeyFormDialog({ edit, onClose, onCreated, onSaved }: { edit: ApiKeyInfo
                 <input id={`key-limit-${k}`} type="number" min={1} max={max} value={form.limits[k]} onChange={(e) => setLimit(k, e.target.value)} required />
               </div>
             ))}
+            <div className="field">
+              <label htmlFor="key-limit-concurrent">{t('keys.limit.concurrent')}</label>
+              {!unlimitedConcurrent ? (
+                <input id="key-limit-concurrent" type="number" min={1} max={20} value={form.limits.concurrent}
+                  onChange={(e) => setLimit('concurrent', e.target.value)} required />
+              ) : null}
+              <label className="checkbox">
+                <input id={unlimitedConcurrent ? 'key-limit-concurrent' : undefined} type="checkbox" checked={unlimitedConcurrent}
+                  onChange={(e) => setForm((prev) => ({ ...prev, limits: { ...prev.limits,
+                    concurrent: e.target.checked ? UNLIMITED_CONCURRENT_TURNS : DEFAULT_LIMITS.concurrent,
+                  } }))} />
+                {t('keys.limit.concurrentUnlimited')}
+              </label>
+            </div>
           </div>
           <div className="field">
             <label htmlFor="key-ips">{t('keys.ipAllowlist')}</label>

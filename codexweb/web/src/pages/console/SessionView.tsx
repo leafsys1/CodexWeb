@@ -27,6 +27,7 @@ import { AskInSideChat } from './AskInSideChat';
 import { SideChatPanel, type SideChatRequest } from './SideChatPanel';
 import { saveSidePanel, sidePanelState, useConversationPosition } from './conversationViewState';
 import { SubagentsButton } from './SubagentsPanel';
+import { LatestMessagesButton } from './LatestMessagesButton';
 
 type Started = { requestId: string; turnId: string | null };
 
@@ -67,7 +68,7 @@ export function SessionView({
   const sessionAddress = useLocation();
   const { status } = useCodexStatus();
   const position = useConversationPosition(session.id, Boolean(searchTarget));
-  const { scroller, atBottom, resetToLatest } = position;
+  const { scroller, pauseFollowing, resetToLatest } = position;
   const stream = useSessionStream(session.id, onSessionUpdated, searchTarget?.entryId, position.resumeEntryId, liveUpdates);
   const attachments=useMainDraftField(session.id,'attachments');
   const mentions=useMainDraftField(session.id,'mentions');
@@ -154,7 +155,7 @@ export function SessionView({
     const root = scroller.current;
     const target = root?.querySelector<HTMLElement>(`[data-entry-id="${searchTarget.entryId}"]`);
     if (!root || !target || !stream.loaded) return;
-    atBottom.current = false;
+    pauseFollowing();
     const ranges: Range[] = [];
     const needle = searchTarget.query;
     if (needle) {
@@ -180,18 +181,18 @@ export function SessionView({
       locatedSearchNode.current = target;
     }
     return () => { if (CSS.highlights) CSS.highlights.delete('session-search'); };
-  }, [appActive, searchTarget, stream.entries, stream.loaded]);
+  }, [appActive, pauseFollowing, searchTarget, stream.entries, stream.loaded]);
 
   useLayoutEffect(() => {
     if (searchTarget || !liveJumpTarget || !stream.loaded) return;
     const root = scroller.current;
     const target = root?.querySelector<HTMLElement>('[data-live-turn]');
     if (!root || !target || target.dataset.liveTurn !== liveJumpTarget || locatedLiveNode.current === target) return;
-    atBottom.current = false;
+    pauseFollowing();
     root.scrollTop += target.getBoundingClientRect().top - root.getBoundingClientRect().top - 16;
     target.focus({ preventScroll: true });
     locatedLiveNode.current = target;
-  }, [searchTarget, liveJumpTarget, stream.loaded, stream.entries, stream.live]);
+  }, [pauseFollowing, searchTarget, liveJumpTarget, stream.loaded, stream.entries, stream.live]);
 
   const running = stream.live !== null || session.running;
   // A capped key may look at other keys' sessions but only work in its own.
@@ -256,7 +257,7 @@ export function SessionView({
       answerAsync: disabledReason ? undefined : async (text: string) => {
         if (running) {
           const result = await post<{recordedAt?: number}>(`/api/sessions/${session.id}/steer`, { text });
-          atBottom.current = true;
+          resetToLatest();
           addSteer(text, result.recordedAt);
         } else {
           // A question reply must not consume unsent composer attachments or text.
@@ -324,7 +325,7 @@ export function SessionView({
 
   const steer = async (text: string) => {
     const result = await post<{recordedAt?: number}>(`/api/sessions/${session.id}/steer`, { text });
-    atBottom.current = true;
+    resetToLatest();
     addSteer(text, result.recordedAt);
   };
 
@@ -428,6 +429,10 @@ export function SessionView({
     { label: t('session.terminals'), icon: 'terminal', onSelect: () => setDialog('terminals'), disabled: !hasThread },
     { label: t('session.folder'), icon: 'folder', onSelect: () => setDialog('folder'), disabled: running },
     { label: t('session.export'), icon: 'download', onSelect: () => clientCommand('/export') },
+    ...(key && !keyCapped(key) && session.workspacePath !== null ? [{
+      label: t('agy.handoff.action'), icon: 'fork' as const,
+      onSelect: () => navigate('/agy' + qs({ handoff: session.id })),
+    }] : []),
     ...(project && key && !keyCapped(key) ? [
       { label: t('harness.newDshProjectSession'), icon: 'folderPlus' as const,
         onSelect: () => navigate('/dsh' + qs({ project: project.id })) },
@@ -465,7 +470,7 @@ export function SessionView({
     { label: t('session.delete'), icon: 'trash', danger: true, disabled: running, onSelect: () => setDialog('delete') },
   ];
 
-  const isEmpty = stream.loaded && stream.entries.length === 0 && !stream.live && stream.queue.queue.length === 0;
+  const isEmpty = stream.loaded && stream.entries.length === 0 && !stream.live;
 
   return (
     <AsyncQuestionsProvider key={session.id} sessionId={session.id} onAnswer={ctx.answerAsync}>
@@ -556,7 +561,6 @@ export function SessionView({
         {searchTarget || stream.hasNewer ? (
           <div className="search-context-bar" role="status">
             <span>{searchTarget && !searchTarget.outline ? t('search.context', { query: searchTarget.query }) : t('outline.context')}</span>
-            <button type="button" className="btn small" onClick={() => { setLiveJumpTarget(null); position.resetToLatest(); navigate(`/s/${session.id}`); }}>{t('search.latest')}</button>
           </div>
         ) : null}
         <div className="transcript-area">
@@ -567,7 +571,7 @@ export function SessionView({
           >
             <div className="transcript-inner">
               {stream.hasMore ? (
-                <button type="button" className="btn small" style={{ alignSelf: 'center' }} onClick={() => void stream.loadOlder()}>
+                <button type="button" className="btn small" style={{ alignSelf: 'center' }} onClick={() => { pauseFollowing(); void stream.loadOlder(); }}>
                   {t('session.loadOlder')}
                 </button>
               ) : null}
@@ -590,7 +594,14 @@ export function SessionView({
             onTurns={setTurnOutline}
             revision={stream.entries.filter(e => e.kind === 'turnEnd').at(-1)?.id ?? 0}
             onJump={(entryId) => { setLiveJumpTarget(null); onOutlineJump(entryId); }}
-            onLive={() => { resetToLatest(); atBottom.current = false; locatedLiveNode.current = null; setLiveJumpTarget(stream.live?.requestId ?? null); navigate(`/s/${session.id}`); }} />
+            onLive={() => { resetToLatest(); pauseFollowing(); locatedLiveNode.current = null; setLiveJumpTarget(stream.live?.requestId ?? null); navigate(`/s/${session.id}`); }} />
+          {stream.loaded && (searchTarget || stream.hasNewer || !position.following)
+            ? <LatestMessagesButton onClick={() => {
+                setLiveJumpTarget(null);
+                resetToLatest();
+                if (searchTarget) navigate(`/s/${session.id}`);
+              }} />
+            : null}
           {canOpenSideChat ? <AskInSideChat transcript={scroller} onAsk={(quote) => openSideChat(undefined, quote)} /> : null}
         </div>
 

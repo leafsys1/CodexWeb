@@ -181,6 +181,19 @@ export interface ConsoleProject {
   parentId?: string;
 }
 
+export interface SessionCollection {
+  id: string;
+  name: string;
+  sessions: SessionInfo[];
+}
+
+export const MAX_SESSION_SELECTION = 500;
+
+export interface SessionArchiveBatchResult {
+  sessions: SessionInfo[];
+  failed: Array<{ id: string; code: import('./errors.js').ErrorCode }>;
+}
+
 export interface ProjectDirectory {
   name: string;
   path: string;
@@ -198,6 +211,11 @@ export interface ProjectSettings {
   revision: string;
   skills: string[];
   inherited?: { project: ConsoleProject; agents: string; skills: string[] }[];
+}
+
+export interface SessionAttentionLabel {
+  emoji: string;
+  text: string;
 }
 
 export interface SessionInfo {
@@ -218,6 +236,7 @@ export interface SessionInfo {
   settings: SessionSettings;
   forkedFrom: string | null;
   sideChatParentId?: string | null;
+  attentionLabel?: SessionAttentionLabel;
   apiKey: { id: string; label: string } | null;
 }
 
@@ -409,6 +428,8 @@ export interface QueuedPrompt {
 export interface PromptQueueState {
   queue: QueuedPrompt[];
   paused: boolean;
+  waitingForCapacity?: true;
+  waitingForMemory?: true;
   blocked?: 'thread_in_use' | 'codex_unavailable' | 'codex_not_signed_in';
 }
 
@@ -726,9 +747,12 @@ export const CONSOLE_ACCESS = ['none', 'folder', 'full'] as const;
 export type ConsoleAccess = (typeof CONSOLE_ACCESS)[number];
 export type ApiKeyStatus = 'active' | 'expired' | 'revoked';
 
+export const UNLIMITED_CONCURRENT_TURNS = Number.MAX_SAFE_INTEGER;
+
 export interface ApiKeyLimits {
   perMinute: number;
   promptsPerMinute: number;
+  /** A positive limit, or UNLIMITED_CONCURRENT_TURNS. */
   concurrent: number;
   uploadMbPerHour: number;
 }

@@ -19,8 +19,8 @@ import type { LiveTurn } from './useSessionStream';
 import { isProcessOpen, saveProcessOpen } from './conversationViewState';
 
 export interface TurnActions {
-  fork: (turnId: string) => void;
-  rewind: (turnId: string) => void;
+  fork?: (turnId: string) => void;
+  rewind?: (turnId: string) => void;
   edit?: (turnId:string,draft:MainDraft)=>void;
   /** A turn is running: history can't be changed. */
   busy: boolean;
@@ -484,16 +484,16 @@ function TurnFooter({ end, turnId, ctx, stamp }: { end: TurnEndData; turnId: str
         {end.usage ? <span>{t('turn.tokens', { input: fmtCompact(lang, end.usage.inputTokens), output: fmtCompact(lang, end.usage.outputTokens) })}</span> : null}
         {end.model && (end.modelSource === 'turn_context' || end.modelSource === 'rerouted') ? <span className="turn-model">{end.model}{end.effort ? ` / ${end.effort}` : ''}</span> : end.model ? <span className="turn-model">{t('requests.legacyModel', { model: end.model })}</span> : end.modelSource === 'unknown' ? <span className="turn-model">{t('turn.modelUnconfirmed')}</span> : null}
         <MessageTime stamp={stamp} />
-        {actions && turnId && ctx.session.threadId ? (
+        {actions && (actions.fork || actions.rewind) && turnId && ctx.session.threadId ? (
           <span className="turn-actions">
-            <button type="button" className="btn ghost small" disabled={actions.busy} onClick={() => actions.fork(turnId)} title={t('turn.forkHint')}>
+            {actions.fork ? <button type="button" className="btn ghost small" disabled={actions.busy} onClick={() => actions.fork!(turnId)} title={t('turn.forkHint')}>
               <Icon name="fork" size={14} />
               {t('turn.fork')}
-            </button>
-            <button type="button" className="btn ghost small" disabled={actions.busy} onClick={() => actions.rewind(turnId)} title={t('turn.rewindHint')}>
+            </button> : null}
+            {actions.rewind ? <button type="button" className="btn ghost small" disabled={actions.busy} onClick={() => actions.rewind!(turnId)} title={t('turn.rewindHint')}>
               <Icon name="undo" size={14} />
               {t('turn.rewind')}
-            </button>
+            </button> : null}
           </span>
         ) : null}
       </div>

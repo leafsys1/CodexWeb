@@ -71,7 +71,7 @@ Authorization: Bearer cck_0123456789abcdef.<43 个字符>
 | 409 | `turn_in_progress`、`no_active_turn`、`codex_not_signed_in` |
 | 413 | `prompt_too_long`、`file_too_large`、`payload_too_large` |
 | 421 | `forbidden_host`（`Host` 头不是公网 API 的主机名） |
-| 429 | `rate_limited`、`too_many_turns`、`quota_exceeded`、`upload_quota_exceeded`（适用时带 `Retry-After`） |
+| 429 | `rate_limited`、`too_many_turns`、`prompt_queue_full`、`quota_exceeded`、`upload_quota_exceeded`（适用时带 `Retry-After`） |
 | 502 / 503 | `codex_error`、`mcp_error`、`codex_unavailable` |
 
 限制：

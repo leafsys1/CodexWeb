@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
-import type { ActiveTurnSnapshot, ApprovalInfo, AutoReview, ContextWindowUsage, LiveItem, PendingQuestion, PromptQueueState, ServerEvent, SessionInfo, ThreadGoal, TranscriptEntry, TranscriptPage, TurnKind } from '../../../../shared/api.js';
+import type { ActiveTurnSnapshot, ApprovalInfo, AutoReview, ContextWindowUsage, LiveItem, PendingQuestion, QueuedPrompt, ServerEvent, SessionInfo, ThreadGoal, TranscriptEntry, TranscriptPage, TurnKind } from '../../../../shared/api.js';
 import type { ThreadItem, TokenUsageBreakdown, TurnPlanStep } from '../../../../shared/codex.js';
 import { ApiFailure, authEvents, get, qs } from '../../api';
 
@@ -30,7 +30,7 @@ interface State {
   questions: PendingQuestion[];
   /** Automatic reviews of the running turn's approval requests. */
   reviews: AutoReview[];
-  queue: PromptQueueState;
+  queue: { queue: QueuedPrompt[]; paused: boolean };
   /** Latest goal from the stream; undefined until Codex reports one. */
   goal: ThreadGoal | null | undefined;
   supportsGoalUpdate: boolean | undefined;
@@ -165,7 +165,10 @@ function applyEvent(state: State, ev: ServerEvent): State {
     case 'goal_updated':
       return { ...state, goal: ev.goal };
     case 'queue_updated':
-      return { ...state, queue: { queue: ev.queue, paused: ev.paused, blocked: ev.blocked } };
+      return { ...state, queue: {
+        queue: ev.queue, paused: ev.paused, blocked: ev.blocked,
+        waitingForCapacity: ev.waitingForCapacity, waitingForMemory: ev.waitingForMemory,
+      } };
     case 'auto_review': {
       const rest = state.reviews.filter((r) => r.reviewId !== ev.review.reviewId);
       return { ...state, reviews: [...rest, ev.review] };
@@ -240,6 +243,7 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
   const latestGoalRead = useRef(0);
   const onUpdated = useRef(onSessionUpdated);
   const connectedView = useRef<string | null>(null);
+  const historyRead = useRef(0);
   onUpdated.current = onSessionUpdated;
 
   // A native goal notification can arrive while a snapshot read is in flight.
@@ -256,6 +260,7 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
   const loadHistory = useCallback(
     async (clearLive?: string, rewritten = false, reconnect = false) => {
       if (!sessionId) return;
+      const revision = ++historyRead.current;
       try {
         const url = `/api/sessions/${sessionId}/history`;
         let preserveContext = anchor !== undefined;
@@ -267,10 +272,10 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
           preserveContext = false;
           res = await get<TranscriptPage>(url + qs({ limit: PAGE }));
         }
-        if (activeView.current !== viewKey) return;
+        if (activeView.current !== viewKey || historyRead.current !== revision) return;
         dispatch({ type: 'history', ...res, preserveContext: !rewritten && (preserveContext || clearLive !== undefined), reconnect, clearLive });
       } catch (err) {
-        if (activeView.current === viewKey) dispatch({ type: 'error', error: err });
+        if (activeView.current === viewKey && historyRead.current === revision) dispatch({ type: 'error', error: err });
       }
     },
     [sessionId, anchor, focusEntryId, viewKey],
@@ -307,7 +312,6 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
     let closed = false;
     let source: EventSource | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
-    let snapshots = reconnect ? 1 : 0;
     if (!reconnect) void loadHistory();
 
     const flush = () => {
@@ -326,8 +330,8 @@ export function useSessionStream(sessionId: string | null, onSessionUpdated: (s:
         const ev = JSON.parse(e.data) as ServerEvent;
         if (ev.type === 'snapshot') {
           dispatch({ type: 'connected', value: true });
-          // After a reconnect, anything that finished while we were away is in history.
-          if (snapshots++ > 0) void loadHistory(undefined, false, true);
+          // Cover turns that finished before the first stream connected as well as after reconnects.
+          void loadHistory(undefined, false, true);
         }
         if (ev.type === 'goal_updated') {
           ++goalRevision.current;

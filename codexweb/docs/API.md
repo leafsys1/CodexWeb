@@ -71,7 +71,7 @@ Errors are JSON:
 | 409 | `turn_in_progress`, `no_active_turn`, `codex_not_signed_in` |
 | 413 | `prompt_too_long`, `file_too_large`, `payload_too_large` |
 | 421 | `forbidden_host` (the `Host` header is not the public API's host) |
-| 429 | `rate_limited`, `too_many_turns`, `quota_exceeded`, `upload_quota_exceeded` (with `Retry-After` when it applies) |
+| 429 | `rate_limited`, `too_many_turns`, `prompt_queue_full`, `quota_exceeded`, `upload_quota_exceeded` (with `Retry-After` when it applies) |
 | 502 / 503 | `codex_error`, `mcp_error`, `codex_unavailable` |
 
 Limits:

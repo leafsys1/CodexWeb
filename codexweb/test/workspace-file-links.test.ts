@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { workspaceFileLink } from '../web/src/workspaceFileLink.js';
+import { fileLineRange, workspaceCitation, workspaceFileLink } from '../web/src/workspaceFileLink.js';
 
 const workspace = { root: '/workspaces/团队', base: 'GLM 调优', sessionId: 'ses_child' };
 const report = 'GLM 调优/报告包/双机基线（0.32.0rc1）.docx';
@@ -37,6 +37,20 @@ describe('workspace links in conversation Markdown', () => {
     expect(link.pathname).toBe('/api/files/html-preview');
     expect(link.searchParams.get('path')).toBe('GLM 调优/output/chart.html');
     expect(link.hash).toBe('#section');
+  });
+
+  it('resolves printed source lines without adding the session folder to project-root paths', () => {
+    const link = new URL(workspaceCitation('projects/算子调优/AGENTS.md:3', workspace)!, 'https://console.example');
+    expect(link.searchParams.get('path')).toBe('projects/算子调优/AGENTS.md');
+    expect(link.searchParams.get('session')).toBe('ses_child');
+    expect(link.hash).toBe('#L3');
+    expect(resolved('报告包/说明 文档.md:3-5').hash).toBe('#L3-L5');
+    expect(resolved('报告包/说明 文档.md:7:2').hash).toBe('#L7');
+    expect(fileLineRange('#L3-L5')).toEqual({ start: 3, end: 5 });
+    expect(fileLineRange('#heading-L9')).toBeNull();
+    expect(workspaceCitation('https://example.org/AGENTS.md:3', workspace)).toBeNull();
+    expect(workspaceCitation('../../AGENTS.md:3', workspace)).toBeNull();
+    expect(workspaceCitation('12:34', workspace)).toBeNull();
   });
 
   it('leaves external links, console URLs, empty references and out-of-scope paths alone', () => {

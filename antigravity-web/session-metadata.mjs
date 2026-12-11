@@ -24,6 +24,25 @@ export class SessionMetadata {
     return this.#load();
   }
 
+  replace(id, value) {
+    const update = this.#pending.then(async () => {
+      const values = new Map(await this.#load());
+      if (value === undefined) values.delete(id);
+      else values.set(id, value);
+      const temp = this.file + '.' + randomUUID() + '.tmp';
+      try {
+        await writeFile(temp, JSON.stringify(Object.fromEntries(values)), { flag: 'wx', mode: 0o600 });
+        await rename(temp, this.file);
+      } finally {
+        await unlink(temp).catch(() => {});
+      }
+      this.#values = values;
+      return value;
+    });
+    this.#pending = update.catch(() => {});
+    return update;
+  }
+
   update(id, patch) {
     const update = this.#pending.then(async () => {
       const values = new Map(await this.#load());

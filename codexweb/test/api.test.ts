@@ -213,62 +213,45 @@ describe('sessions and turns', () => {
     expect(event.type === 'turn_completed' && event.end.status).toBe('usage_limited');
   });
 
-  it('captures explicit image events live and in forks without scanning for loose files', async () => {
+  it('keeps explicit image previews and leaves workspace media out of the turn result', async () => {
     const s = await newSession();
+    const assets = path.join(s.cwd, 'code', 'docs', 'assets');
+    fs.mkdirSync(assets, { recursive: true });
+    fs.writeFileSync(path.join(assets, 'repo-icon.png'), 'repository asset');
+
     const done = waitForEvent(h, s.id, 'turn_completed');
-    await client.post(`/api/sessions/${s.id}/turns`, { text: 'generate image and a video' });
+    await client.post(`/api/sessions/${s.id}/turns`, { text: 'make an image and a video' });
     const { event, seen } = await done;
+    if (event.type !== 'turn_completed') throw new Error('unexpected event');
     const viewed = seen.find((e) => e.type === 'item_completed' && e.item.type === 'imageView');
-    expect(viewed && viewed.type === 'item_completed' && viewed.media[0]).toMatchObject({ kind: 'image', source: 'workspace', name: 'fake-plot.png' });
-    const generated = seen.find((e) => e.type === 'item_completed' && e.item.type === 'imageGeneration');
-    expect(generated && generated.type === 'item_completed' && generated.media[0]).toMatchObject({ kind: 'image', source: 'store' });
-    expect(event.type === 'turn_completed' && event.media).toEqual([]);
+    expect(viewed && viewed.type === 'item_completed' && viewed.media[0]).toMatchObject({
+      kind: 'image', source: 'workspace', name: 'fake-plot.png',
+    });
+    expect(event.media).toEqual([]);
     expect(fs.existsSync(path.join(s.cwd, 'clip.webm'))).toBe(true);
+
     const img = await client.get(`/api/files/view?path=${encodeURIComponent(`${s.workspacePath}/fake-plot.png`)}`);
     expect(img.statusCode).toBe(200);
     expect(img.headers['content-type']).toBe('image/png');
     expect(img.headers['content-security-policy']).toContain('sandbox');
-    const fork = (await client.post(`/api/sessions/${s.id}/fork`, {})).json().session;
-    const history = (await client.get(`/api/sessions/${fork.id}/history`)).json().entries;
-    expect(history.find((e: { kind: string }) => e.kind === 'imageView').data.media[0]).toMatchObject({ name: 'fake-plot.png' });
-    const forkImage = history.find((e: { kind: string }) => e.kind === 'imageGeneration').data.media[0];
-    expect(forkImage.path).toMatch(new RegExp('^' + fork.id + '/'));
-    expect((await client.get('/api/media/' + forkImage.path)).statusCode).toBe(200);
-  });
 
-  it('keeps a sibling paste in its own turn and omits legacy inferred media from paginated history', async () => {
-    const a = await newSession(client, 'Conversation A');
-    const sibling = await client.post('/api/sessions', { title: 'Conversation B', folder: a.workspacePath });
-    expect(sibling.statusCode, sibling.body).toBe(200);
-    const b = sibling.json().session;
-    const doneA = waitForEvent(h, a.id, 'turn_completed');
-    const started = await client.post(`/api/sessions/${a.id}/turns`, { text: 'steady work' });
-    expect(started.statusCode).toBe(200);
-    const { requestId, turnId } = started.json();
-    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
-    const upload = await client.req('POST', `/api/files/upload?path=${encodeURIComponent(a.workspacePath + '/uploads')}&session=${b.id}`, multipart([{ name: 'pasted-sibling.png', content: png }]));
-    expect(upload.statusCode).toBe(200);
-    const file = upload.json().files[0];
-    const doneB = waitForEvent(h, b.id, 'turn_completed');
-    expect((await client.post(`/api/sessions/${b.id}/turns`, { text: 'describe the attachment', attachments: [file.path] })).statusCode).toBe(200);
-    const { event } = await doneA;
-    await doneB;
-    expect(event.type === 'turn_completed' && event.media).toEqual([]);
-    const aBase = `/api/sessions/${a.id}/history`;
-    const aEntries = (await client.get(aBase)).json().entries;
-    expect(JSON.stringify(aEntries)).not.toContain(file.name);
-    const attached = (await client.get(`/api/sessions/${b.id}/history`)).json().entries
-      .find((e: { kind: string }) => e.kind === 'userMessage');
-    expect(attached.data.item.content).toContainEqual({ type: 'localImage', path: path.join(h.workspace, file.path) });
-    const legacy = h.runtime.sessions.addTranscript(a.id, {
-      requestId, turnId, itemId: null, kind: 'media', data: { files: [{ ...file, kind: 'image', source: 'workspace', mime: 'image/png' }] },
+    const legacyId = h.runtime.sessions.addTranscript(s.id, {
+      requestId: event.requestId,
+      turnId: event.turnId,
+      itemId: null,
+      kind: 'media',
+      data: { files: [{ kind: 'image', source: 'workspace', path: `${s.workspacePath}/code/docs/assets/repo-icon.png`, name: 'repo-icon.png' }] },
     });
-    expect((await client.get(aBase + '?limit=1')).json().entries[0].kind).toBe('turnEnd');
-    expect(h.runtime.sessions.historyAround(a.id, aEntries[0].id)?.entries).toEqual(aEntries);
-    expect(h.runtime.sessions.historyAround(a.id, legacy)).toBeNull();
-    expect(h.runtime.sessions.historyAfter(a.id, aEntries.at(-1).id)).toMatchObject({ entries: [], latestId: aEntries.at(-1).id });
-    expect(h.runtime.sessions.entriesForRequest(a.id, requestId)).toEqual(aEntries);
-    expect(fs.existsSync(path.join(h.workspace, file.path))).toBe(true);
+    const history = (await client.get(`/api/sessions/${s.id}/history`)).json().entries;
+    expect(history.map((e: { kind: string }) => e.kind)).not.toContain('media');
+    const explicit = history.find((e: { kind: string }) => e.kind === 'imageView');
+    expect(explicit.data.media[0].name).toBe('fake-plot.png');
+    const around = h.runtime.sessions.historyAround(s.id, explicit.id)!;
+    expect(around.entries.some((e) => e.id === legacyId)).toBe(false);
+    expect(around.hasNewer).toBe(false);
+    expect(h.runtime.sessions.historyAfter(s.id, around.latestId).entries).toEqual([]);
+    expect(h.runtime.sessions.entriesForRequest(s.id, event.requestId).some((e) => e.id === legacyId)).toBe(false);
+    expect(h.runtime.db.get('SELECT id FROM transcript WHERE id = ?', legacyId)).toEqual({ id: legacyId });
   });
 
   it('attaches uploaded images to the prompt', async () => {

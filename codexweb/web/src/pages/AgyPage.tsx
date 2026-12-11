@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgyIntegrationStatus } from '../../../shared/api.js';
 import { ApiFailure, get } from '../api';
 import { ErrorAlert, Spinner } from '../components/ui';
@@ -16,6 +16,9 @@ export function AgyPage({ active, admin }: { active: boolean; admin: boolean }) 
   const [status, setStatus] = useState<AgyStatus | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [account, setAccount] = useState(false);
+  const verifiedAt = useRef(0);
+  const stateRef = useRef<{ authenticated: boolean; hasError: boolean }>({ authenticated: false, hasError: false });
+  stateRef.current = { authenticated: Boolean(status?.authenticated), hasError: Boolean(error) };
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     setError(null);
@@ -24,7 +27,10 @@ export function AgyPage({ active, admin }: { active: boolean; admin: boolean }) 
       if (signal?.aborted) return;
       setGateway(next);
       const native = next.state === 'ready' ? await agyRequest<AgyStatus>('/status', undefined, signal) : null;
-      if (!signal?.aborted) setStatus(native);
+      if (!signal?.aborted) {
+        setStatus(native);
+        if (native?.authenticated) verifiedAt.current = Date.now();
+      }
     } catch (cause) {
       if (!signal?.aborted) setError(cause);
     }
@@ -32,12 +38,15 @@ export function AgyPage({ active, admin }: { active: boolean; admin: boolean }) 
 
   useEffect(() => {
     if (!active) return;
+    // Skip redundant blocking /status waterfall when switching back to an already-authenticated AGY tab within 60s.
+    if (!stateRef.current.hasError && stateRef.current.authenticated && Date.now() - verifiedAt.current < 60_000) return;
     const controller = new AbortController();
     void refresh(controller.signal);
     return () => controller.abort();
   }, [active, admin, refresh]);
 
-  const refreshStatus = useCallback(() => { void refresh(); }, [refresh]);
+  const refreshStatus = useCallback(() => { verifiedAt.current = 0; void refresh(); }, [refresh]);
+  const openAccount = useCallback(() => setAccount(true), []);
   const finishSignIn = useCallback(() => {
     setAccount(false);
     if (account) navigate('/agy', true);
@@ -54,9 +63,10 @@ export function AgyPage({ active, admin }: { active: boolean; admin: boolean }) 
     }
   }, [refreshStatus]);
 
-  if (!error && status?.authenticated && !account) return <AgyWorkspace version={status.version}
-    imagesAllowed={Boolean(status.images)} onAccount={() => setAccount(true)} onGatewayError={handleGatewayError} />;
-  if (!error && status) return <AgyLogin initial={status.login} onDone={finishSignIn}
+  if (!error && status?.authenticated && !account) return <AgyWorkspace active={active} version={status.version}
+    email={status.account?.email ?? null}
+    imagesAllowed={Boolean(status.images)} onAccount={openAccount} onGatewayError={handleGatewayError} />;
+  if (!error && status) return <AgyLogin initial={status.login} email={status.account?.email ?? null} onDone={finishSignIn}
     onBack={account ? leaveAccount : undefined} onError={handleGatewayError} />;
   const needsAdmin = error instanceof ApiFailure && error.code === 'admin_required';
   return <main className="center-page">

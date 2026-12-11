@@ -279,4 +279,28 @@ export const MIGRATIONS: string[] = [
     UNIQUE(scope, path)
   );
   `,
+  // v10: named conversation collections independent of project directories.
+  `
+  CREATE TABLE session_collections (
+    id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(scope, id),
+    UNIQUE(scope, name)
+  );
+  CREATE TABLE session_collection_members (
+    scope TEXT NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    collection_id TEXT NOT NULL,
+    PRIMARY KEY(scope, session_id),
+    FOREIGN KEY(scope, collection_id) REFERENCES session_collections(scope, id) ON DELETE CASCADE
+  );
+  CREATE INDEX session_collection_members_collection ON session_collection_members(scope, collection_id);
+  `,
+  // v11: a sidebar attention label belongs to the conversation.
+  `
+  ALTER TABLE sessions ADD COLUMN attention_emoji TEXT;
+  ALTER TABLE sessions ADD COLUMN attention_text TEXT;
+  `,
 ];

@@ -1,12 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { ServerEvent } from '../shared/api.js';
-import { makeHarness, signIn, waitForEvent, type Client, type Harness } from './helpers.js';
+import { UNLIMITED_CONCURRENT_TURNS, type ServerEvent } from '../shared/api.js';
+import { issueConsoleKey, makeHarness, signIn, waitForEvent, type Client, type Harness } from './helpers.js';
 
 let h: Harness;
 let client: Client;
 beforeAll(async () => {
   h = await makeHarness();
-  client = await signIn(h);
+  const { secret } = issueConsoleKey(h, 'Concurrency fixture', {
+    limits: { perMinute: 600, promptsPerMinute: 20, concurrent: UNLIMITED_CONCURRENT_TURNS, uploadMbPerHour: 2048 },
+  });
+  client = await signIn(h, undefined, { key: secret });
 });
 afterAll(async () => {
   await h?.close();

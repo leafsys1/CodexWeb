@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { API_KEY_SCOPES, CONSOLE_ACCESS, DANGEROUS_SCOPES, QUOTA_PERIODS, type ApiKeySecret, type TrustedBrowserInfo } from '../../../shared/api.js';
+import { API_KEY_SCOPES, CONSOLE_ACCESS, DANGEROUS_SCOPES, QUOTA_PERIODS, UNLIMITED_CONCURRENT_TURNS, type ApiKeySecret, type TrustedBrowserInfo } from '../../../shared/api.js';
 import type { ApiKeySettings } from '../../auth/apiKeys.js';
 import { ApiError } from '../../lib/errors.js';
 import { parseCidr } from '../../lib/net.js';
@@ -16,7 +16,7 @@ const limitsSchema = z
   .object({
     perMinute: z.number().int().min(1).max(10_000),
     promptsPerMinute: z.number().int().min(1).max(1_000),
-    concurrent: z.number().int().min(1).max(20),
+    concurrent: z.union([z.number().int().min(1).max(20), z.literal(UNLIMITED_CONCURRENT_TURNS)]),
     uploadMbPerHour: z.number().int().min(1).max(100_000),
   })
   .strict();
@@ -147,6 +147,7 @@ export function registerApiKeyRoutes(app: FastifyInstance, deps: AppDeps): void 
     keys.update(id, body);
     // A new expiry applies to running turns too.
     turns.keyChanged(id);
+    if (body.limits && body.limits.concurrent > before.limits.concurrent) deps.queue.keyCapacityChanged(id);
     // Different console access means signing in again; other changes (expiry, IP allowlist)
     // are checked on every request, and live streams re-check now.
     if (body.consoleAccess !== undefined && body.consoleAccess !== before.consoleAccess) logins.endForKey(id);

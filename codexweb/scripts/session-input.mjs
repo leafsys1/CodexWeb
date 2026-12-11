@@ -9,7 +9,11 @@ const [, , configFile] = process.argv;
 if (!configFile || configFile === '--help') {
   console.log('Usage: session-input.mjs CONFIG.json < operation.json');
   console.log('Input: { "operationId": "unique-id", "items": [{ "sessionId": "ses_...", "action": "send", "text": "..." }] }');
-  console.log('Actions: status (read only), send (queue), steer (current turn), edit (requires turnId or message entryId and replaces the conversation from that turn).');
+  console.log('Create: { "operationId": "unique-id", "items": [{ "action": "create", "title": "New session", "folder": "projects/example", "text": "First message" }] }');
+  console.log('For create, omit sessionId and use at most one of folder (workspace-relative) or projectId (registered project UUID). title and text are optional.');
+  console.log('Actions: create (returns sessionId and optionally queues the first message), status (read only), send (queue), steer (current turn), edit (requires turnId or message entryId and replaces the conversation from that turn).');
+  console.log('Create receipts use create:1, create:2, etc. by input position, with sessionId and, when queued, queueId.');
+  console.log('Repeat the same input with the same operationId to resume a confirmed creation without creating another session. If a result is unconfirmed, check CodexWeb before retrying.');
   process.exit(configFile ? 0 : 2);
 }
 
@@ -24,19 +28,34 @@ if (!keyStat.isFile() || (keyStat.mode & 0o077) || keyStat.uid !== process.getui
 const secret = fs.readFileSync(config.keyFile, 'utf8').trim();
 const ca = config.caFile ? fs.readFileSync(config.caFile) : undefined;
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-if (!Array.isArray(input.items) || input.items.length < 1 || input.items.length > 20) throw new Error('Provide 1–20 target sessions');
-const items = input.items.map(({ sessionId, action, turnId, entryId, text }) => {
-  if (!/^ses_[A-Za-z0-9_-]{1,90}$/.test(sessionId ?? '')) throw new Error('Use exact CodexWeb session IDs');
+if (!Array.isArray(input.items) || input.items.length < 1 || input.items.length > 20) throw new Error('Provide 1–20 items');
+const sessionIdPattern = /^ses_[A-Za-z0-9_-]{1,90}$/;
+const items = input.items.map(({ sessionId, action, turnId, entryId, text, title, folder, projectId }) => {
+  if (action === 'create') {
+    if (sessionId !== undefined || turnId !== undefined || entryId !== undefined) throw new Error('Create does not take an existing sessionId, turnId, or entryId');
+    if (title !== undefined && (typeof title !== 'string' || title.length > 200)) throw new Error('title must be a string of at most 200 characters');
+    if (folder !== undefined && (typeof folder !== 'string' || !folder.trim() || folder.length > 1000 || folder.trim().startsWith('~') || path.isAbsolute(folder.trim()))) {
+      throw new Error('folder must be a workspace-relative path of at most 1000 characters');
+    }
+    if (projectId !== undefined && (typeof projectId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(projectId))) {
+      throw new Error('projectId must be the UUID of a registered CodexWeb project');
+    }
+    if (folder !== undefined && projectId !== undefined) throw new Error('Use folder or projectId, not both');
+    if (text !== undefined && (typeof text !== 'string' || !text.trim())) throw new Error('When provided, text must contain a message');
+    return { action, title: title?.trim(), folder: folder?.trim(), projectId, text };
+  }
   if (!['status', 'send', 'steer', 'edit'].includes(action)) throw new Error('Unknown action: ' + action);
+  if (typeof sessionId !== 'string' || !sessionIdPattern.test(sessionId)) throw new Error('Use exact CodexWeb session IDs');
   if (action !== 'status' && (typeof text !== 'string' || !text.trim())) throw new Error('A message is required for ' + action);
   if (action === 'edit' && (!/^[A-Za-z0-9_-]{1,100}$/.test(turnId ?? '') && !(Number.isSafeInteger(entryId) && entryId > 0))) {
     throw new Error('Edit requires the original turnId or message entryId');
   }
   return { sessionId, action, turnId, entryId, text };
 });
-if (new Set(items.map(item => item.sessionId)).size !== items.length) throw new Error('Use one action per session per operation');
+const existingIds = items.filter(item => item.action !== 'create').map(item => item.sessionId);
+if (new Set(existingIds).size !== existingIds.length) throw new Error('Use one action per existing session per operation');
 const mutates = items.some(item => item.action !== 'status');
-if (mutates && !/^[A-Za-z0-9_-]{1,80}$/.test(input.operationId ?? '')) throw new Error('A new, unique operationId is required');
+if (mutates && (typeof input.operationId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(input.operationId))) throw new Error('A new, unique operationId is required');
 
 let cookie;
 const transport = origin.protocol === 'https:' ? https : http;
@@ -95,9 +114,41 @@ function save() {
   fs.writeFileSync(receiptPath + '.tmp', JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
   fs.renameSync(receiptPath + '.tmp', receiptPath);
 }
-function mark(item, value) {
-  receipt.items[item.sessionId] = value;
+function mark(key, value) {
+  receipt.items[key] = value;
   save();
+}
+
+async function createSession(key, item) {
+  const previous = receipt.items[key];
+  if (previous?.state === 'creating' || previous?.state === 'sending' || previous?.state === 'unconfirmed') {
+    process.exitCode = 1;
+    return; // This POST may have succeeded. The receipt identifies the uncertain phase.
+  }
+  let sessionId = previous?.sessionId;
+  let workspacePath = previous?.workspacePath;
+  let phase = 'create';
+  try {
+    if (!sessionId) {
+      mark(key, { state: 'creating', phase });
+      const { session } = await request('POST', '/api/sessions', { title: item.title, folder: item.folder, projectId: item.projectId });
+      if (typeof session?.id !== 'string' || !sessionIdPattern.test(session.id)) throw new Error('CodexWeb did not return a session ID');
+      sessionId = session.id;
+      workspacePath = session.workspacePath;
+      mark(key, { state: 'created', sessionId, workspacePath });
+    }
+    if (item.text === undefined) return;
+    phase = 'queue';
+    mark(key, { state: 'sending', phase, sessionId, workspacePath });
+    const { queued } = await request('POST', sessionRoute(sessionId) + '/queue', { text: item.text });
+    if (typeof queued?.id !== 'string' || !queued.id) throw new Error('CodexWeb did not confirm that the first message was queued');
+    mark(key, { state: 'queued', sessionId, workspacePath, queueId: queued.id });
+  } catch (err) {
+    const rejected = err.status >= 400 && err.status < 500 && err.status !== 408;
+    const state = rejected ? (sessionId ? 'created' : 'rejected') : 'unconfirmed';
+    mark(key, { state, phase, sessionId, workspacePath, error: err.message });
+    process.exitCode = 1;
+  }
 }
 
 try {
@@ -114,10 +165,15 @@ try {
     save();
   }
   await request('POST', '/api/auth/key', { key: secret });
-  const pending = items.filter(item => !['queued', 'sent', 'read'].includes(receipt.items[item.sessionId]?.state));
+  const pending = items.map((item, index) => [item.action === 'create' ? 'create:' + (index + 1) : item.sessionId, item])
+    .filter(([key, item]) => {
+      const state = receipt.items[key]?.state;
+      return !['queued', 'sent', 'read'].includes(state) && !(state === 'created' && item.text === undefined);
+    });
   const sessions = new Map();
-  for (const item of pending) {
-    if (['sending', 'rewinding', 'rewound', 'unconfirmed'].includes(receipt.items[item.sessionId]?.state)) {
+  for (const [key, item] of pending) {
+    if (item.action === 'create') continue;
+    if (['sending', 'rewinding', 'rewound', 'unconfirmed'].includes(receipt.items[key]?.state)) {
       throw new Error('Reconcile the earlier operation before retrying ' + item.sessionId);
     }
     const { session, turn } = await request('GET', sessionRoute(item.sessionId));
@@ -125,7 +181,11 @@ try {
     if (item.action !== 'status' && session.archivedAt !== null) throw new Error('Restore the archived session first: ' + item.sessionId);
   }
 
-  for (const item of pending) {
+  for (const [key, item] of pending) {
+    if (item.action === 'create') {
+      await createSession(key, item);
+      continue;
+    }
     const base = sessionRoute(item.sessionId);
     const { session, turn } = sessions.get(item.sessionId);
     let editHasRewound = false;
@@ -135,7 +195,7 @@ try {
         const { queue, paused } = await request('GET', base + '/queue');
         const { goal } = await request('GET', base + '/goal');
         const { approvals } = await request('GET', '/api/approvals');
-        mark(item, { state: 'read', title: session.title, threadId: session.threadId, running: session.running,
+        mark(key, { state: 'read', title: session.title, threadId: session.threadId, running: session.running,
           turnId: turn?.turnId ?? null, goal: goal?.status ?? null, queue: queue.length, paused,
           approvals: approvals.filter(approval => approval.sessionId === item.sessionId).length });
         continue;
@@ -154,23 +214,23 @@ try {
           request('GET', base), request('GET', base + '/queue'), request('GET', base + '/goal'),
         ]);
         if (current.running || queue.length || goal?.status === 'active') throw new Error('Let the current turn finish and pause the Goal/queue before editing');
-        mark(item, { state: 'rewinding', turnId: editedTurnId });
+        mark(key, { state: 'rewinding', turnId: editedTurnId });
         await request('POST', base + '/undo', { turnId: editedTurnId });
         editHasRewound = true;
-        mark(item, { state: 'rewound', turnId: editedTurnId });
+        mark(key, { state: 'rewound', turnId: editedTurnId });
       }
       const suffix = item.action === 'steer' ? '/steer' : '/queue';
-      if (!editHasRewound) mark(item, { state: 'sending' });
+      if (!editHasRewound) mark(key, { state: 'sending' });
       const result = await request('POST', base + suffix, { text: item.text });
-      mark(item, result.queued
+      mark(key, result.queued
         ? { state: 'queued', queueId: result.queued.id, ...(editHasRewound ? { replacedTurnId: editedTurnId } : {}) }
         : { state: 'sent', turnId: result.turnId, recordedAt: result.recordedAt });
     } catch (err) {
-      const phase = receipt.items[item.sessionId]?.state;
+      const phase = receipt.items[key]?.state;
       let state = 'rejected';
       if (editHasRewound) state = 'rewound';
       else if ((phase === 'sending' || phase === 'rewinding') && !(err.status >= 400 && err.status < 500)) state = 'unconfirmed';
-      mark(item, { state, error: err.message });
+      mark(key, { state, error: err.message });
       process.exitCode = 1;
     }
   }

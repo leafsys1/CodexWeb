@@ -591,12 +591,16 @@ export class SessionOps {
   }
 
   /** Archive in the console and in Codex (like `/archive` and `codex unarchive`). */
-  async archive(session: SessionRow, archived: boolean): Promise<void> {
+  async archive(session: SessionRow, archived: boolean, onlyIdle = false): Promise<void> {
     await this.withSessionSettings(session, async row => {
       if ((row.archived_at !== null) === archived) return;
-      if (row.thread_id) await this.d.turns.setThreadArchived(row.thread_id, archived);
-      const current = this.d.sessions.get(row.id);
-      if (current && (current.archived_at !== null) !== archived) this.d.sessions.setArchived(row.id, archived);
+      const apply = async () => {
+        if (row.thread_id) await this.d.turns.setThreadArchived(row.thread_id, archived);
+        const current = this.d.sessions.get(row.id);
+        if (current && (current.archived_at !== null) !== archived) this.d.sessions.setArchived(row.id, archived);
+      };
+      if (onlyIdle) await this.d.turns.withIdleConfiguration(row.id, apply);
+      else await apply();
     });
     this.d.turns.emitSessionUpdated(session.id);
   }

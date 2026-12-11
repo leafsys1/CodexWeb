@@ -8,6 +8,10 @@ import { GoogleLogin } from './login.mjs';
 import { HttpError, SessionManager, workspaceChildren, publicRpcError } from './sessions.mjs';
 import { SessionMetadata } from './session-metadata.mjs';
 import { defaultSecurityPreset, isSecurityPreset, securityPresetArgs } from './security-presets.mjs';
+import { AgyCollectionStore } from './collections.mjs';
+import { listSubagents, readSubagentDetail } from './subagents.mjs';
+import { getAgyAdminConfig, listAgySkills, mutateAgyMcp, mutateAgyPlugin } from './config-admin.mjs';
+import { AgyAccountUsageService, readAgyAccountIdentity } from './account-usage.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -47,10 +51,17 @@ async function readJson(req) {
   } catch { throw new HttpError(400, 'Invalid JSON body'); }
 }
 function sessionRoute(pathname) {
-  const match = pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(?:(open|stream|prompt|config|cancel|permission|metadata|queue|delete)|image\/([a-f0-9-]{36})))?$/);
+  const match = pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(?:(open|stream|prompt|config|cancel|permission|metadata|queue|delete|handoff|goal|fork|edit-rerun|side-chats|subagents)|image\/([a-f0-9-]{36})|subagents\/([^/]+)|tool\/([^/]+)))?$/);
   if (!match) return null;
-  try { return { id: decodeURIComponent(match[1]), action: match[2] || (match[3] ? 'image' : 'view'), imageId: match[3] }; }
-  catch { throw new HttpError(400, 'Invalid session id'); }
+  try {
+    return {
+      id: decodeURIComponent(match[1]),
+      action: match[2] || (match[3] ? 'image' : match[4] ? 'subagent-detail' : match[5] ? 'tool' : 'view'),
+      imageId: match[3],
+      subagentId: match[4] ? decodeURIComponent(match[4]) : undefined,
+      toolId: match[5] ? decodeURIComponent(match[5]) : undefined,
+    };
+  } catch { throw new HttpError(400, 'Invalid session id'); }
 }
 
 export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpArgs, loginHelper, python }) {
@@ -58,14 +69,28 @@ export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpAr
   if (!(await stat(root)).isDirectory()) throw new Error('Invalid workspace root');
   const secret = Buffer.from((await readFile(gatewayFile, 'utf8')).trim());
   if (secret.length < 32) throw new Error('Gateway secret must be at least 32 bytes');
-  expectedOrigin = new URL(expectedOrigin).origin;
+  const expectedOrigins = new Set(
+    String(expectedOrigin || '')
+      .split(',')
+      .map(item => item.trim())
+      .filter(Boolean)
+      .map(item => new URL(item).origin),
+  );
+  if (!expectedOrigins.size) throw new Error('Expected origin is required');
   const security = new SessionMetadata(path.join(path.dirname(gatewayFile), 'security-web.json'));
   const savedPreset = (await security.all()).get('global')?.preset;
   let securityPreset = isSecurityPreset(savedPreset) ? savedPreset : defaultSecurityPreset;
   const acp = new AcpClient({ bin, args: securityPresetArgs(securityPreset, acpArgs), root });
   const metadata = new SessionMetadata(path.join(path.dirname(gatewayFile), 'sessions-web.json'));
-  const sessions = new SessionManager({ acp, root, metadata });
-  const login = new GoogleLogin({ bin, root, helperPath: loginHelper, python, onSuccess: () => acp.stop() });
+  const collections = new AgyCollectionStore(new SessionMetadata(path.join(path.dirname(gatewayFile), 'collections-web.json')));
+  const sessions = new SessionManager({ acp, root, metadata, collections });
+  const accountUsage = new AgyAccountUsageService({
+    bin,
+    root,
+    getVersion: () => acp.initialized?.agentInfo?.version || null,
+    getSecurityPreset: () => securityPreset,
+  });
+  const login = new GoogleLogin({ bin, root, helperPath: loginHelper, python, onSuccess: () => { accountUsage.invalidate(); acp.stop(); } });
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -74,8 +99,8 @@ export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpAr
     res.setHeader('Referrer-Policy', 'no-referrer');
     // The proxy sets this header after authenticating the CodexWeb administrator.
     if (!authorized(req, secret)) return json(res, 401, { error: 'Gateway authorization required' });
-    // Every state-changing request must come from the configured HTTPS site.
-    if (!['GET', 'HEAD'].includes(req.method) && req.headers.origin !== expectedOrigin)
+    // Every state-changing request must come from a configured HTTPS site origin.
+    if (!['GET', 'HEAD'].includes(req.method) && !expectedOrigins.has(req.headers.origin))
       return json(res, 403, { error: 'Invalid request origin' });
 
     try {
@@ -94,19 +119,47 @@ export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpAr
           if (['starting', 'awaiting_code', 'verifying'].includes(pending.state)) {
             return json(res, 200, { authenticated: false, version: acp.initialized?.agentInfo?.version || null, login: pending });
           }
-          return json(res, 200, { ...(await sessions.status()), login: pending });
+          const [status, identity] = await Promise.all([sessions.status(), readAgyAccountIdentity()]);
+          return json(res, 200, { ...status, account: status.authenticated ? identity : null, login: pending });
+        }
+        if (url.pathname === '/api/account') {
+          const force = url.searchParams.get('refresh') === '1';
+          return json(res, 200, await accountUsage.get({ force }));
         }
         if (url.pathname === '/api/login') return json(res, 200, login.snapshot());
         if (url.pathname === '/api/security-preset') return json(res, 200, { preset: securityPreset });
         if (url.pathname === '/api/workspaces')
           return json(res, 200, await workspaceChildren(root, url.searchParams.get('path') || '.'));
+        if (url.pathname === '/api/collections')
+          return json(res, 200, { collections: await collections.list() });
+        if (url.pathname === '/api/skills')
+          return json(res, 200, await listAgySkills({ root, cwd: url.searchParams.get('cwd') || root }));
+        if (url.pathname === '/api/admin/config')
+          return json(res, 200, await getAgyAdminConfig());
         if (url.pathname === '/api/sessions') {
           if (['starting', 'awaiting_code', 'verifying'].includes(login.state))
             throw new HttpError(409, 'Complete Google sign-in first');
-          return json(res, 200, { sessions: await sessions.list() });
+          const force = url.searchParams.get('refresh') === '1';
+          return json(res, 200, { sessions: await sessions.list({ force }) });
         }
-        if (route?.action === 'view') return json(res, 200, sessions.snapshot(sessions.get(route.id)));
-        if (route?.action === 'stream') return sessions.subscribe(sessions.get(route.id), res);
+        if (route?.action === 'side-chats')
+          return json(res, 200, { sessions: await sessions.listSideChats(route.id) });
+        if (route?.action === 'subagents')
+          return json(res, 200, await listSubagents(route.id, sessions.states.get(route.id) || null));
+        if (route?.action === 'subagent-detail') {
+          const detail = await readSubagentDetail(route.id, route.subagentId, sessions.states.get(route.id) || null);
+          if (!detail) throw new HttpError(404, 'Subagent not found');
+          return json(res, 200, detail);
+        }
+        if (route?.action === 'view') return json(res, 200, sessions.snapshot(sessions.get(route.id), { slim: url.searchParams.get('slim') === '1' }));
+        if (route?.action === 'tool') return json(res, 200, sessions.getTool(sessions.get(route.id), route.toolId));
+        if (route?.action === 'handoff') return json(res, 200, { messages: sessions.get(route.id).handoff?.messages ?? [] });
+        if (route?.action === 'stream') {
+          const sinceParam = url.searchParams.get('since');
+          const since = sinceParam !== null && /^\d+$/.test(sinceParam) ? Number(sinceParam) : null;
+          const slim = url.searchParams.get('slim') === '1';
+          return sessions.subscribe(sessions.get(route.id), res, since, { slim });
+        }
         if (route?.action === 'image') {
           const image = sessions.get(route.id).images.get(route.imageId);
           if (!image) throw new HttpError(404, 'Image unavailable');
@@ -117,6 +170,7 @@ export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpAr
       if (req.method === 'POST') {
         const body = await readJson(req);
         if (url.pathname === '/api/login/start') {
+          accountUsage.invalidate();
           sessions.reset();
           return json(res, 200, login.start());
         }
@@ -139,14 +193,26 @@ export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpAr
           }
           return json(res, 200, { preset: securityPreset });
         }
-        if (url.pathname === '/api/sessions') return json(res, 201, await sessions.create(body.cwd, body.title));
-        if (route?.action === 'open') return json(res, 200, await sessions.open(route.id));
+        if (url.pathname === '/api/sessions') return json(res, 201, await sessions.create(body.cwd, body.title, body.handoff));
+        if (url.pathname === '/api/sessions/batch-metadata') return json(res, 200, await sessions.batchMetadata(body));
+        if (url.pathname === '/api/collections') return json(res, 200, await collections.mutate(body));
+        if (url.pathname === '/api/admin/mcp') return json(res, 200, await mutateAgyMcp(body));
+        if (url.pathname === '/api/admin/plugins') return json(res, 200, await mutateAgyPlugin(body));
+        if (route?.action === 'open') {
+          const since = Number.isInteger(body.since) && body.since >= 0 ? body.since : null;
+          const slim = body.slim === true;
+          return json(res, 200, await sessions.open(route.id, since, { slim }));
+        }
         if (route?.action === 'delete') return json(res, 200, await sessions.remove(route.id));
         if (route?.action === 'config') return json(res, 200, await sessions.setConfig(sessions.get(route.id), body.configId, body.value));
-        if (route?.action === 'prompt') return json(res, 202, sessions.prompt(sessions.get(route.id), body.prompt, body.images, body.enqueue));
+        if (route?.action === 'prompt') return json(res, 202, sessions.prompt(sessions.get(route.id), body.prompt, body.images, body.enqueue, body.steer));
         if (route?.action === 'cancel') return json(res, 200, sessions.cancel(sessions.get(route.id)));
         if (route?.action === 'permission') return json(res, 200, sessions.permission(sessions.get(route.id), body.requestId, body.optionId));
-        if (route?.action === 'metadata') return json(res, 200, await sessions.setMetadata(sessions.get(route.id), body));
+        if (route?.action === 'metadata') return json(res, 200, await sessions.setMetadata(route.id, body));
+        if (route?.action === 'goal') return json(res, 200, await sessions.setGoalDraft(sessions.get(route.id), body));
+        if (route?.action === 'fork') return json(res, 201, await sessions.fork(route.id));
+        if (route?.action === 'edit-rerun') return json(res, 201, await sessions.editRerun(sessions.get(route.id), body), req);
+        if (route?.action === 'side-chats') return json(res, 201, await sessions.createSideChat(route.id, body));
         if (route?.action === 'queue') return json(res, 200, sessions.updateQueue(sessions.get(route.id), body));
       }
       return json(res, 404, { error: 'Not found' });
@@ -160,7 +226,8 @@ export async function makeServer({ bin, root, gatewayFile, expectedOrigin, acpAr
     }
   });
   server.on('close', () => { login.cancel(); acp.stop(); });
-  server.shutdown = () => {
+  server.shutdown = async () => {
+    await sessions.pauseActiveGoals().catch(() => {});
     for (const state of sessions.states.values()) for (const stream of state.streams) stream.end();
     login.cancel();
     acp.stop();

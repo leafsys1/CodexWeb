@@ -363,7 +363,7 @@ export async function buildPublicApi(deps: AppDeps, opts: { logger?: FastifyServ
       });
       throw new ApiError(429, 'rate_limited', undefined, Math.ceil(limited.retryAfterMs / 1000));
     }
-    if (turns.runningForKey(k.id) >= k.limits.concurrent) throw new ApiError(429, 'too_many_turns');
+    turns.assertKeyCapacity(k.id, k.limits.concurrent);
     // Codex downloads image links itself, outside the sandbox: that is network access.
     if (body.imageUrls.length > 0 && !k.allowNetwork) throw new ApiError(403, 'setting_not_allowed', 'image links need network access, which this key does not allow');
     const kws = await keyWorkspace(k);

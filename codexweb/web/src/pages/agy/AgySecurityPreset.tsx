@@ -6,32 +6,64 @@ import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
 import { agyRequest, agySecurityPresets, type AgySecurityPreset } from './api';
 
+let cachedPreset: AgySecurityPreset | null = null;
+let presetInFlight: Promise<AgySecurityPreset> | null = null;
+const presetListeners = new Set<(next: AgySecurityPreset) => void>();
+
+function notifyPreset(next: AgySecurityPreset) {
+  cachedPreset = next;
+  for (const listener of presetListeners) listener(next);
+}
+
+function fetchPresetShared(force = false): Promise<AgySecurityPreset> {
+  if (!force && cachedPreset) return Promise.resolve(cachedPreset);
+  if (!force && presetInFlight) return presetInFlight;
+  const req = agyRequest<{ preset: AgySecurityPreset }>('/security-preset').then(res => {
+    notifyPreset(res.preset);
+    return res.preset;
+  }).finally(() => {
+    if (presetInFlight === req) presetInFlight = null;
+  });
+  presetInFlight = req;
+  return req;
+}
+
 export function AgySecurityPresetButton({ onGatewayError, composer = false }: {
   onGatewayError: (cause: unknown) => void;
   composer?: boolean;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const [current, setCurrent] = useState<AgySecurityPreset | null>(null);
+  const [current, setCurrent] = useState<AgySecurityPreset | null>(cachedPreset);
   const [selected, setSelected] = useState<AgySecurityPreset | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    const onUpdate = (next: AgySecurityPreset) => setCurrent(next);
+    presetListeners.add(onUpdate);
+    return () => { presetListeners.delete(onUpdate); };
+  }, []);
+
+  useEffect(() => {
     if (!open && !composer) return;
-    const controller = new AbortController();
+    if (!open && cachedPreset) {
+      setCurrent(cachedPreset);
+      return;
+    }
+    let alive = true;
     setError(null);
-    if (open) setSelected(null);
-    void agyRequest<{ preset: AgySecurityPreset }>('/security-preset', undefined, controller.signal).then(result => {
-      if (controller.signal.aborted) return;
-      setCurrent(result.preset);
-      if (open) setSelected(result.preset);
+    if (open) setSelected(cachedPreset);
+    void fetchPresetShared(open).then(preset => {
+      if (!alive) return;
+      setCurrent(preset);
+      if (open) setSelected(preset);
     }).catch(cause => {
-      if (controller.signal.aborted) return;
+      if (!alive) return;
       onGatewayError(cause);
       setError(cause);
     });
-    return () => controller.abort();
+    return () => { alive = false; };
   }, [composer, open, onGatewayError]);
 
   async function save() {
@@ -40,7 +72,7 @@ export function AgySecurityPresetButton({ onGatewayError, composer = false }: {
     setError(null);
     try {
       const result = await agyRequest<{ preset: AgySecurityPreset }>('/security-preset', { preset: selected });
-      setCurrent(result.preset);
+      notifyPreset(result.preset);
       setOpen(false);
     } catch (cause) {
       onGatewayError(cause);

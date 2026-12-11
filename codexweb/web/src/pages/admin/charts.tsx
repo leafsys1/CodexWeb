@@ -6,7 +6,9 @@ import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
 
 /** Usage-limit meter: blue fill, warning ≥70 %, critical ≥90 % (always with icon + text). */
-export function LimitMeter({ label, window: w }: { label: string; window: RateLimitWindow }) {
+export function LimitMeter({ label, window: w, showRemaining = false }: {
+  label: string; window: RateLimitWindow; showRemaining?: boolean;
+}) {
   const { t, lang } = useI18n();
   const pct = Math.max(0, Math.min(100, w.usedPercent));
   const sev = limitSeverity(pct);
@@ -18,13 +20,19 @@ export function LimitMeter({ label, window: w }: { label: string; window: RateLi
         </span>
         <span className="m-value">
           {sev ? <Icon name="alert" size={14} /> : null}
-          {t('codex.limitUsed', { percent: Math.round(pct) })}
+          {showRemaining
+            ? t('codex.limitRemaining', { percent: 100 - Math.round(pct) })
+            : t('codex.limitUsed', { percent: Math.round(pct) })}
         </span>
       </div>
       <div className="m-track" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)} aria-label={label}>
         <div className="m-fill" style={{ width: `${pct}%` }} />
       </div>
-      {w.resetsAt ? <div className="m-sub">{t('codex.limitResets', { time: fmtRelative(lang, t, w.resetsAt * 1000) })}</div> : null}
+      {showRemaining || w.resetsAt ? <div className="m-sub">
+        {showRemaining ? <span>{t('codex.limitUsed', { percent: Math.round(pct) })}</span> : null}
+        {showRemaining && w.resetsAt ? ' · ' : null}
+        {w.resetsAt ? t('codex.limitResets', { time: fmtRelative(lang, t, w.resetsAt * 1000) }) : null}
+      </div> : null}
     </div>
   );
 }

@@ -8,6 +8,46 @@ if (!root) process.exit(1);
 const authFile = path.join(root, 'authenticated');
 const historyFile = path.join(root, 'history.json');
 const lines = readline.createInterface({ input: process.stdin });
+if (process.argv.includes('-p')) {
+  const prompt = process.argv[process.argv.indexOf('-p') + 1] || '';
+  if (prompt === '/usage') {
+    console.log(JSON.stringify({
+      conversation_id: '', status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          description: 'Fixture quota description',
+          groups: [
+            {
+              name: 'Gemini Models',
+              description: 'Gemini 4 Neon, Gemini 4 Carbon',
+              buckets: [
+                { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.92, reset_time: '2026-12-15T21:00:00Z' },
+                { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.78, reset_time: '2026-12-09T12:00:00Z' },
+              ],
+            },
+            {
+              name: 'Claude and GPT models',
+              description: 'Claude Opus 5.5, Claude Sonnet 5.5',
+              buckets: [
+                { id: '3p-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 1 },
+                { id: '3p-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.95 },
+              ],
+            },
+          ],
+        },
+      },
+    }));
+    process.exit(0);
+  }
+  if (prompt === '/credits') {
+    console.log(JSON.stringify({
+      conversation_id: '', status: 'SUCCESS',
+      command: { name: 'credits', data: { remaining_credits: 42 } },
+    }));
+    process.exit(0);
+  }
+}
 if (process.argv.includes('--login')) {
   console.log('Open this link in a browser to log in with Google:');
   console.log('https://accounts.google.com/o/oauth2/auth?client_id=fake-test&redirect_uri=https%3A%2F%2Fexample.invalid%2Fcallback&state=dummy');
@@ -57,11 +97,19 @@ if (process.argv.includes('--login')) {
       },30);
       return;
     }
-    if (method === 'initialize') return result(id,{protocolVersion:1,agentInfo:{version:'1.5.18-fixture'},
-      agentCapabilities:{loadSession:true,promptCapabilities:{image:true},sessionCapabilities:{list:{}}}});
+    if (method === 'initialize') return result(id,{protocolVersion:1,agentInfo:{version:'1.5.27-fixture'},
+      agentCapabilities:{loadSession:true,promptCapabilities:{image:true,embeddedContext:true},sessionCapabilities:{list:{},fork:{}}}});
     if (!fs.existsSync(authFile)) return error(id,-32000,'Authentication required');
     if (method === 'session/list') return result(id,{sessions:history.filter(item => item.history.length)
       .map(({history,...item})=>({...item,cwd:pathToFileURL(item.cwd).pathname}))});
+    if (method === 'session/fork') {
+      const source = history.find(x => x.sessionId === params.sessionId);
+      const sessionId = 'fixture-' + (history.length + 1);
+      history.push({ sessionId, cwd: params.cwd || source?.cwd, title: (source?.title || 'Fixture') + ' fork', updatedAt: new Date().toISOString(), history: [...(source?.history || [])] }); save();
+      const configOptions = options(sessionId); configs.set(sessionId, configOptions);
+      update(sessionId, { sessionUpdate: 'available_commands_update', availableCommands: commands });
+      return result(id, { sessionId, configOptions });
+    }
     if (method === 'session/new') {
       const sessionId = 'fixture-'+(history.length+1);
       history.push({sessionId,cwd:params.cwd,title:'Fixture conversation',updatedAt:new Date().toISOString(),history:[]}); save();
@@ -83,7 +131,15 @@ if (process.argv.includes('--login')) {
       return result(id,{configOptions:list});
     }
     if (method === 'session/prompt') {
+      fs.writeFileSync(path.join(root, 'prompt-blocks.json'), JSON.stringify(params.prompt));
       const sessionId=params.sessionId;
+      // Simulate real agy acp 1.5.27 handoff when a concurrent steer prompt arrives during an active turn
+      for (const [key, pending] of permissions) {
+        if (pending.sessionId === sessionId) {
+          permissions.delete(key);
+          result(pending.id, { stopReason: 'end_turn' });
+        }
+      }
       if (params.prompt[0]?.text === '/compact') {
         update(sessionId,{sessionUpdate:'usage_update',used:32,size:1024});
         return result(id,{stopReason:'end_turn'});

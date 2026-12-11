@@ -139,6 +139,7 @@ export async function createRuntime(config: AppConfig, opts: RuntimeOptions): Pr
     appVersion: version,
     async stop() {
       for (const t of timers) clearInterval(t);
+      queue.close();
       await bridge.stop();
       await turns.drain();
       db.close();

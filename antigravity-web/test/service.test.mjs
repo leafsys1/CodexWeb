@@ -155,6 +155,8 @@ test('gateway, OAuth, live ACP configs, explicit permission, SSE, native history
   assert.match(Buffer.from(first.value).toString(),/event: state/);
   const submitted=await json(prefix+'/prompt',{prompt:'Read a test file'},202);
   assert.equal(submitted.busy,true);
+  const sentAt = submitted.messages.at(-1).timestamp;
+  assert.ok(Number.isFinite(sentAt));
   const blocked=await until(async()=>{const result=await json(prefix);return result.permissions.length&&result;});
   await json(prefix+'/prompt',{prompt:'Duplicate'},409);
   await json('/api/login/start',{},409);
@@ -167,6 +169,8 @@ test('gateway, OAuth, live ACP configs, explicit permission, SSE, native history
   await json(prefix+'/permission',{requestId:permission.id,optionId:'allow-once'});
   const finished=await until(async()=>{const result=await json(prefix);return !result.busy&&result;});
   assert.equal(finished.messages.find(x=>x.role==='assistant').text,'Hello, approved.');
+  const completedAt = finished.messages.find(x=>x.role==='assistant').timestamp;
+  assert.ok(completedAt >= sentAt);
   assert.equal(finished.stopReason,'end_turn');
   assert.equal((await json('/api/sessions')).sessions.find(s=>s.sessionId===created.sessionId).cwd,sub);
   const streamed=await Promise.race([reader.read(),delay(2000).then(()=>{throw new Error('SSE timeout')})]);
@@ -183,7 +187,7 @@ test('gateway, OAuth, live ACP configs, explicit permission, SSE, native history
   assert.deepEqual((await json(prefix+'/open',{})).goal,{objective,status:'active'});
   await json(prefix+'/cancel',{});
   const stoppedGoal = await until(async()=>{const state=await json(prefix);return !state.busy&&state;});
-  assert.deepEqual(stoppedGoal.goal,{objective,status:'stopped'});
+  assert.deepEqual(stoppedGoal.goal,{objective,status:'paused'});
   await json(prefix+'/prompt',{prompt:goalPrompt},202);
   const finishingGoal = await until(async()=>{const state=await json(prefix);return state.permissions[0];});
   await json(prefix+'/permission',{requestId:finishingGoal.id,optionId:'allow-once'});
@@ -240,20 +244,303 @@ test('gateway, OAuth, live ACP configs, explicit permission, SSE, native history
   assert.equal(loaded.loading,false);
   assert.deepEqual(loaded.web,persisted.web);
   assert.equal(loaded.messages.at(-1).text,'Hello, approved.');
+  assert.equal(loaded.messages.find(x=>x.role==='user').timestamp,sentAt);
+  assert.equal(loaded.messages.find(x=>x.role==='assistant').timestamp,completedAt);
   assert.equal(loaded.commands.some(command=>command.name==='goal'),true);
   assert.deepEqual(loaded.goal,{objective,status:'complete'});
   await json(prefix+'/prompt',{prompt:'/compact'},202);
   const compacted=await until(async()=>{const state=await json(prefix);return !state.busy&&state;});
   assert.deepEqual(compacted.usage,{used:32,size:1024});
   assert.deepEqual((await json('/api/sessions',{cwd:sub,title:'   '},201)).web,{});
+  const handoff={sourceId:'ses_codex_fixture',title:'Codex work',
+    messages:[{role:'user',text:'original question'},{role:'assistant',text:'original answer'}]};
+  await json('/api/sessions',{cwd:sub,handoff:{...handoff,messages:[{role:'tool',text:'unexpected'}]}},400);
+  const imported=await json('/api/sessions',{cwd:sub,title:handoff.title,handoff},201);
+  const importedPath='/api/sessions/'+imported.sessionId;
+  assert.deepEqual(imported.messages,[]);
+  assert.equal(imported.handoff.pending,true);
+  assert.deepEqual(await json(importedPath+'/handoff'),{messages:handoff.messages});
+  async function continueHandoff(prompt) {
+    await json(importedPath+'/prompt',{prompt},202);
+    const awaiting=await until(async()=> (await json(importedPath)).permissions[0]);
+    await json(importedPath+'/permission',{requestId:awaiting.id,optionId:'allow-once'});
+    return until(async()=> {const snapshot=await json(importedPath);return !snapshot.busy&&snapshot;});
+  }
+  const continued=await continueHandoff('Continue this work');
+  const promptBlocks=JSON.parse(await readFile(path.join(tmp,'prompt-blocks.json'),'utf8'));
+  assert.deepEqual(promptBlocks[0],{type:'text',text:'Continue this work'});
+  assert.equal(promptBlocks[1].type,'resource');
+  assert.ok(promptBlocks[1].resource.text.includes(JSON.stringify(handoff.messages)));
+  assert.equal(continued.handoff.pending,false);
+  await continueHandoff('Follow up');
+  assert.deepEqual(JSON.parse(await readFile(path.join(tmp,'prompt-blocks.json'),'utf8')),[{type:'text',text:'Follow up'}]);
   assert.deepEqual(await json(prefix+'/delete',{}),{deleted:created.sessionId});
   assert.deepEqual(await json(prefix+'/open',{},404),{error:{code:'session_not_found'}});
   await stop();
   await start();
+  assert.equal((await json(importedPath+'/open',{})).handoff.pending,false);
+  assert.deepEqual(await json(importedPath+'/handoff'),{messages:handoff.messages});
   assert.ok(!(await json('/api/sessions')).sessions.some(s=>s.sessionId===created.sessionId));
   assert.deepEqual(await json(prefix+'/delete',{}),{deleted:created.sessionId});
   assert.ok(JSON.parse(await readFile(path.join(tmp,'history.json'),'utf8')).find(s=>s.sessionId===created.sessionId).history.length);
   await json('/api/login/start',{});
   await json(prefix,undefined,404);
   await json('/api/login/cancel',{});
+});
+
+test('side chats, goal draft, collections, attention labels, subagents, skills and admin config', async t => {
+  const tmp = await mkdtemp(path.join(tmpdir(), 'agy-web-parity-'));
+  const work = path.join(tmp, 'workspace');
+  const sub = path.join(work, 'proj');
+  const brainDir = path.join(tmp, 'brain');
+  const configDir = path.join(tmp, 'gemini-config');
+  const builtinDir = path.join(tmp, 'builtin-skills');
+  const gatewayFile = path.join(tmp, 'gateway.key');
+  const secret = randomBytes(32).toString('hex');
+  const origin = 'https://example.test';
+  await mkdir(path.join(sub, '.agents', 'skills', 'demo-skill'), { recursive: true });
+  await writeFile(path.join(sub, '.agents', 'skills', 'demo-skill', 'SKILL.md'), '---\nname: demo-skill\ndescription: Project demo skill\n---\nBody\n');
+  await mkdir(path.join(configDir, 'skills', 'global-skill'), { recursive: true });
+  await writeFile(path.join(configDir, 'skills', 'global-skill', 'SKILL.md'), '---\nname: global-skill\ndescription: Global skill\n---\n');
+  await mkdir(builtinDir, { recursive: true });
+  await mkdir(brainDir, { recursive: true });
+  await writeFile(gatewayFile, secret, { mode: 0o600 });
+
+  const prevEnv = {
+    FAKE_AGY_DIR: process.env.FAKE_AGY_DIR,
+    AGY_BRAIN_DIR: process.env.AGY_BRAIN_DIR,
+    AGY_GEMINI_CONFIG_DIR: process.env.AGY_GEMINI_CONFIG_DIR,
+    AGY_BUILTIN_SKILLS_DIR: process.env.AGY_BUILTIN_SKILLS_DIR,
+  };
+  process.env.FAKE_AGY_DIR = tmp;
+  process.env.AGY_BRAIN_DIR = brainDir;
+  process.env.AGY_GEMINI_CONFIG_DIR = configDir;
+  process.env.AGY_BUILTIN_SKILLS_DIR = builtinDir;
+
+  const bin = fileURLToPath(new URL('./fake-agy.mjs', import.meta.url));
+  const server = await makeServer({ bin, root: work, gatewayFile, expectedOrigin: origin });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + server.address().port;
+  t.after(async () => {
+    const closed = once(server, 'close');
+    server.shutdown();
+    await closed;
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await rm(tmp, { recursive: true, force: true });
+  });
+
+  async function json(route, body, expected = 200) {
+    const headers = { 'x-codexweb-agy-gateway': secret };
+    if (body !== undefined) { headers['Content-Type'] = 'application/json'; headers.Origin = origin; }
+    const res = await fetch(base + route, { method: body === undefined ? 'GET' : 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const data = await res.json();
+    assert.equal(res.status, expected, JSON.stringify(data));
+    return data;
+  }
+  async function until(check) {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) { const r = await check(); if (r) return r; await delay(30); }
+    throw new Error('Timed out');
+  }
+
+  // Authenticate fake AGY
+  await json('/api/login/start', {});
+  await until(async () => (await json('/api/login')).state === 'awaiting_code');
+  await json('/api/login/code', { code: 'test-code' });
+  await until(async () => (await json('/api/login')).state === 'complete');
+
+  // Create main session, set Goal draft, verify auto-prepend on first turn
+  const main = await json('/api/sessions', { cwd: sub, title: 'Main work' }, 201);
+  const mainPrefix = '/api/sessions/' + encodeURIComponent(main.sessionId);
+  const drafted = await json(mainPrefix + '/goal', { objective: 'Finish parity' });
+  assert.deepEqual(drafted.goal, { objective: 'Finish parity', status: 'draft' });
+  assert.equal(drafted.busy, false);
+
+  await json(mainPrefix + '/prompt', { prompt: 'Start step 1' }, 202);
+  const blocks = JSON.parse(await readFile(path.join(tmp, 'prompt-blocks.json'), 'utf8'));
+  assert.equal(blocks[0].text, '/goal Finish parity\n\nStart step 1');
+  const perm = await until(async () => (await json(mainPrefix)).permissions[0]);
+  await json(mainPrefix + '/permission', { requestId: perm.id, optionId: 'allow-once' });
+  const doneMain = await until(async () => { const s = await json(mainPrefix); return !s.busy && s; });
+  assert.equal(doneMain.goal.status, 'complete');
+
+  // Side chat linked to parent, hidden from main /api/sessions list
+  const side = await json(mainPrefix + '/side-chats', { title: 'Quick ask' }, 201);
+  assert.equal(side.web.sideChatParentId, main.sessionId);
+  const mainList = (await json('/api/sessions')).sessions;
+  assert.ok(mainList.some(s => s.sessionId === main.sessionId));
+  assert.ok(!mainList.some(s => s.sessionId === side.sessionId));
+  const sideList = (await json(mainPrefix + '/side-chats')).sessions;
+  assert.equal(sideList.length, 1);
+  assert.equal(sideList[0].sessionId, side.sessionId);
+
+  // Attention label + batch archive + collections
+  const labeled = await json(mainPrefix + '/metadata', { attentionLabel: { emoji: '🔥', text: 'Priority' } });
+  assert.deepEqual(labeled.web.attentionLabel, { emoji: '🔥', text: 'Priority' });
+  await json('/api/sessions/batch-metadata', { ids: [main.sessionId], archived: true });
+  assert.equal((await json(mainPrefix)).web.archived, true);
+  await json('/api/sessions/batch-metadata', { ids: [main.sessionId], archived: false });
+
+  const col1 = await json('/api/collections', { action: 'move', name: 'Sprint 1', sessionIds: [main.sessionId] });
+  assert.equal(col1.collections.length, 1);
+  assert.deepEqual(col1.collections[0].sessionIds, [main.sessionId]);
+  const col2 = await json('/api/collections', { action: 'rename', id: col1.folderId, name: 'Sprint A' });
+  assert.equal(col2.collections[0].name, 'Sprint A');
+  const col3 = await json('/api/collections', { action: 'dissolve', id: col1.folderId });
+  assert.equal(col3.collections.length, 0);
+
+  // Subagents reader from brain transcripts
+  const subId = 'subagent-0001-abcd';
+  await mkdir(path.join(brainDir, main.sessionId, '.system_generated', 'logs'), { recursive: true });
+  await mkdir(path.join(brainDir, subId, '.system_generated', 'logs'), { recursive: true });
+  await writeFile(
+    path.join(brainDir, main.sessionId, '.system_generated', 'logs', 'transcript.jsonl'),
+    JSON.stringify({ step_index: 1, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: '2026-12-09T01:00:00Z', content: '{"tool":"invoke_subagent","Role":"Code Researcher","TypeName":"research","conversationId":"' + subId + '"}' }) + '\n',
+  );
+  await writeFile(
+    path.join(brainDir, subId, '.system_generated', 'logs', 'transcript.jsonl'),
+    [
+      JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: '2026-12-09T01:00:01Z', content: 'Inspect module' }),
+      JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-09T01:00:05Z', content: 'Module looks clean.' }),
+    ].join('\n') + '\n',
+  );
+  const subs = await json(mainPrefix + '/subagents');
+  assert.equal(subs.subagents.length, 1);
+  assert.equal(subs.subagents[0].id, subId);
+  assert.equal(subs.subagents[0].status, 'completed');
+  const detail = await json(mainPrefix + '/subagents/' + subId);
+  assert.equal(detail.entries.length, 2);
+  assert.equal(detail.entries[1].text, 'Module looks clean.');
+
+  // Skills & Admin MCP / Plugins config
+  const skillsRes = await json('/api/skills?cwd=' + encodeURIComponent(sub));
+  assert.deepEqual(skillsRes.skills.map(s => s.name), ['demo-skill', 'global-skill']);
+
+  await json('/api/admin/mcp', { action: 'upsert', name: 'agentmesh', type: 'http', url: 'https://example.test/mcp', headers: { 'X-Client': 'AGY' } });
+  const cfg1 = await json('/api/admin/config');
+  assert.equal(cfg1.mcpServers.length, 1);
+  assert.equal(cfg1.mcpServers[0].name, 'agentmesh');
+  assert.deepEqual(cfg1.mcpServers[0].headerKeys, ['X-Client']);
+  await json('/api/admin/mcp', { action: 'toggle', name: 'agentmesh', enabled: false });
+  assert.equal((await json('/api/admin/config')).mcpServers[0].enabled, false);
+  await json('/api/admin/mcp', { action: 'remove', name: 'agentmesh' });
+  assert.equal((await json('/api/admin/config')).mcpServers.length, 0);
+
+  await json('/api/admin/plugins', { name: 'swarm', enabled: true });
+  assert.equal((await json('/api/admin/config')).plugins[0].enabled, true);
+
+  // Account identity & quota/credits API (never exposes raw tokens)
+  const fakeTokenFile = path.join(tmp, 'oauth-token.json');
+  await writeFile(fakeTokenFile, JSON.stringify({ token: 'secret-never-expose', auth_method: 'oauth-personal', id_token_email: 'user@example.test' }), { mode: 0o600 });
+  const prevTokenEnv = process.env.AGY_OAUTH_TOKEN_FILE;
+  process.env.AGY_OAUTH_TOKEN_FILE = fakeTokenFile;
+  try {
+    const acct = await json('/api/account?refresh=1');
+    assert.equal(acct.account.email, 'user@example.test');
+    assert.equal(acct.account.authMethod, 'oauth-personal');
+    assert.equal(JSON.stringify(acct).includes('secret-never-expose'), false);
+    assert.equal(acct.credits.remaining, 42);
+    assert.equal(acct.usage.groups.length, 2);
+    assert.equal(acct.usage.groups[0].buckets[1].remainingPercent, 78);
+  } finally {
+    if (prevTokenEnv === undefined) delete process.env.AGY_OAUTH_TOKEN_FILE;
+    else process.env.AGY_OAUTH_TOKEN_FILE = prevTokenEnv;
+  }
+
+  // Native steer while busy + Goal pause/resume/update + session/fork
+  await json(mainPrefix + '/goal', { action: 'set', objective: 'Long objective', startNow: true });
+  await until(async () => (await json(mainPrefix)).permissions.length);
+  const steered = await json(mainPrefix + '/prompt', { prompt: 'Steer now', steer: true }, 202);
+  assert.equal(steered.busy, true);
+  assert.equal(steered.goal.status, 'active');
+  const paused = await json(mainPrefix + '/goal', { action: 'pause' });
+  assert.equal(paused.goal.status, 'paused');
+  await until(async () => !(await json(mainPrefix)).busy);
+  const resumed = await json(mainPrefix + '/goal', { action: 'resume', objective: 'Updated objective' });
+  assert.equal(resumed.goal.status, 'active');
+  assert.equal(resumed.goal.objective, 'Updated objective');
+  const p2 = await until(async () => (await json(mainPrefix)).permissions[0]);
+  await json(mainPrefix + '/permission', { requestId: p2.id, optionId: 'allow-once' });
+  await until(async () => !(await json(mainPrefix)).busy);
+
+  const forked = await json(mainPrefix + '/fork', {}, 201);
+  assert.notEqual(forked.sessionId, main.sessionId);
+  assert.equal(forked.supportsFork, true);
+
+  // Edit & rerun from an earlier user message: branches with prior history only and starts revised prompt
+  const mainSnapForEdit = await json(mainPrefix);
+  const userMsgs = mainSnapForEdit.messages.filter(m => m.role === 'user');
+  assert.ok(userMsgs.length >= 2);
+  const secondUser = userMsgs[1];
+  const rerun = await json(mainPrefix + '/edit-rerun', { messageId: secondUser.id, prompt: 'Revised second prompt' }, 201);
+  assert.notEqual(rerun.sessionId, main.sessionId);
+  assert.equal(rerun.busy, true);
+  assert.equal(rerun.handoff?.sourceId, main.sessionId);
+  assert.equal(rerun.handoff?.sourceKind, 'agy');
+  assert.ok((rerun.handoff?.count ?? 0) >= 1);
+  const rerunPrefix = '/api/sessions/' + encodeURIComponent(rerun.sessionId);
+  const rerunPerm = await until(async () => (await json(rerunPrefix)).permissions[0]);
+  await json(rerunPrefix + '/permission', { requestId: rerunPerm.id, optionId: 'allow-once' });
+  const doneRerun = await until(async () => { const s = await json(rerunPrefix); return !s.busy && s; });
+  assert.ok(doneRerun.messages.some(m => m.role === 'user' && m.text === 'Revised second prompt'));
+  const rerunHistory = await json(rerunPrefix + '/handoff');
+  assert.ok(rerunHistory.messages.length >= 1);
+  assert.ok(!rerunHistory.messages.some(m => m.text === secondUser.text));
+
+  // Edit & rerun in 'replace' mode: drops messages from that point onward, keeps title/pin/collection, retires old session
+  await json(rerunPrefix + '/metadata', { title: 'Keep My Title', pinned: true });
+  const colBefore = await json('/api/collections', { action: 'move', name: 'Replace Test', sessionIds: [rerun.sessionId] });
+  const rerunSnapForReplace = await json(rerunPrefix);
+  const rerunUser = rerunSnapForReplace.messages.find(m => m.role === 'user');
+  const replaced = await json(rerunPrefix + '/edit-rerun', {
+    messageId: rerunUser.id,
+    prompt: 'Replaced in-place prompt',
+    mode: 'replace',
+  }, 201);
+  assert.equal(replaced.replacedSessionId, rerun.sessionId);
+  assert.equal(replaced.web?.title, 'Keep My Title');
+  assert.equal(replaced.web?.pinned, true);
+  assert.equal(replaced.busy, true);
+  // Old session is retired and replaced in collections
+  await json(rerunPrefix, undefined, 404);
+  const colsAfter = (await json('/api/collections')).collections;
+  const folderAfter = colsAfter.find(c => c.id === colBefore.folderId);
+  assert.ok(folderAfter?.sessionIds.includes(replaced.sessionId));
+  assert.ok(!folderAfter?.sessionIds.includes(rerun.sessionId));
+  const repPrefix = '/api/sessions/' + encodeURIComponent(replaced.sessionId);
+  const repPerm = await until(async () => (await json(repPrefix)).permissions[0]);
+  await json(repPrefix + '/permission', { requestId: repPerm.id, optionId: 'allow-once' });
+  await until(async () => !(await json(repPrefix)).busy);
+  await json('/api/collections', { action: 'dissolve', id: colBefore.folderId });
+
+  // Conditional open (?since / body.since) + SSE event:sync zero-bloat reconnect
+  const fullSnap = await json(mainPrefix + '/open', {});
+  const unchanged = await json(mainPrefix + '/open', { since: fullSnap.revision });
+  assert.equal(unchanged.unchanged, true);
+  assert.equal(unchanged.revision, fullSnap.revision);
+
+  const sseAbort = new AbortController();
+  const sseRes = await fetch(base + mainPrefix + '/stream?since=' + fullSnap.revision, {
+    headers: { 'x-codexweb-agy-gateway': secret },
+    signal: sseAbort.signal,
+  });
+  assert.equal(sseRes.status, 200);
+  const reader = sseRes.body.getReader();
+  const { value: firstChunk } = await reader.read();
+  const firstFrame = new TextDecoder().decode(firstChunk);
+  sseAbort.abort();
+  assert.ok(firstFrame.startsWith('event: sync\n'), 'expected lightweight event: sync, got: ' + firstFrame);
+
+  // Cached /api/sessions list + instant /api/status when ACP is already initialized
+  const t0 = performance.now();
+  const fastStatus = await json('/api/status');
+  const fastList = await json('/api/sessions');
+  const dt = performance.now() - t0;
+  assert.equal(fastStatus.authenticated, true);
+  assert.ok(fastList.sessions.length >= 1);
+  assert.ok(dt < 500, `expected cached status+list < 500ms, got ${dt.toFixed(1)}ms`);
 });

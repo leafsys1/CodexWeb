@@ -5,16 +5,19 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
   APPROVAL_DECISIONS,
+  MAX_SESSION_SELECTION,
   REASONING_SUMMARIES,
   SAFE_APPROVAL_DECISIONS,
   WEB_SEARCH_MODES,
   type ApprovalDecision,
   type CodexStatusInfo,
   type CodexThreadSummary,
-  type PromptHistoryPage,
   type QueuedPrompt,
+  type PromptHistoryPage,
+  type SessionArchiveBatchResult,
   type ServerEvent,
 } from '../../../shared/api.js';
+import { isAttentionEmoji, MAX_ATTENTION_EMOJI_LENGTH, MAX_ATTENTION_TEXT_LENGTH } from '../../../shared/attentionLabel.js';
 import { TESTED_CODEX_VERSION, type Thread, type UserInput } from '../../../shared/codex.js';
 import type { SessionRow } from '../../services/sessions.js';
 import { runCommand } from '../../codex/commands.js';
@@ -304,14 +307,40 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
         archived: z.boolean().optional(),
         model: z.string().max(100).nullable().optional(),
         effort: z.string().max(40).nullable().optional(),
+        attentionLabel: z.object({
+          emoji: z.string().trim().max(MAX_ATTENTION_EMOJI_LENGTH).refine(isAttentionEmoji),
+          text: z.string().trim().max(MAX_ATTENTION_TEXT_LENGTH).default(''),
+        }).strict().nullable().optional(),
       })
       .strict()
       .parse(req.body);
     if (body.title !== undefined) await ops.rename(s, body.title);
     if (body.archived !== undefined) await ops.archive(s, body.archived);
     if (body.model !== undefined || body.effort !== undefined) await ops.updateSettings(s, { model: body.model, effort: body.effort }, scope.caps);
+    if (body.attentionLabel !== undefined) sessions.setAttentionLabel(s.id, body.attentionLabel);
     turns.emitSessionUpdated(s.id);
     return { session: scope.info(sessions.get(s.id)!) };
+  });
+
+  app.post('/api/sessions/archive-batch', async (req): Promise<SessionArchiveBatchResult> => {
+    const scope = scopeOf(req);
+    const { sessionIds, archived } = z.object({
+      sessionIds: z.array(idParam.shape.id).min(1).max(MAX_SESSION_SELECTION),
+      archived: z.boolean(),
+    }).strict().parse(req.body);
+    const targets = [...new Set(sessionIds)].map(id => scope.actSession(id));
+    if (targets.some(session => session.side_chat_parent_id !== null)) throw new ApiError(400, 'bad_request');
+    const result: SessionArchiveBatchResult = { sessions: [], failed: [] };
+    for (const target of targets) {
+      try {
+        await ops.archive(target, archived, true);
+        result.sessions.push(scope.info(scope.session(target.id)));
+      } catch (err) {
+        if (!(err instanceof ApiError)) req.log.warn({ err, sessionId: target.id }, 'Could not archive selected session');
+        result.failed.push({ id: target.id, code: err instanceof ApiError ? err.code : 'internal' });
+      }
+    }
+    return result;
   });
 
   app.patch('/api/sessions/:id/settings', async (req) => {
@@ -469,7 +498,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
       const gone = err instanceof RpcError && err.code === -32600 && err.message === `no rollout found for thread id ${threadId}`;
       if (!gone) throw new ApiError(502, 'codex_error', (err as Error).message);
     }
-    bridge.markThreadUnloaded(threadId);
+    turns.forgetDeletedThread(threadId);
   };
 
   const removeConsoleSession = async (id: string) => {
@@ -559,6 +588,16 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
     return scope.paths(sessions.history(s.id, { beforeId: q.before, limit: q.limit }));
   });
 
+  app.post('/api/sessions/:id/sync', async (req) => {
+    const s = scopeOf(req).session(idParam.parse(req.params).id);
+    if (turns.isRunning(s.id)) throw new ApiError(409, 'turn_in_progress');
+    const imported = await turns.syncHistory(s).catch((err) => {
+      throw new ApiError(502, 'codex_error', (err as Error).message);
+    });
+    if (imported > 0) turns.emitTranscriptChanged(s.id);
+    return { imported };
+  });
+
   app.get('/api/sessions/:id/prompt-history', async (req): Promise<PromptHistoryPage> => {
     const session = scopeOf(req).session(idParam.parse(req.params).id);
     const q = z.object({
@@ -579,16 +618,6 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
       }
     }
     return { prompts: entries.map(entry => entry.text).filter(text => text.trim()), nextBefore };
-  });
-
-  app.post('/api/sessions/:id/sync', async (req) => {
-    const s = scopeOf(req).session(idParam.parse(req.params).id);
-    if (turns.isRunning(s.id)) throw new ApiError(409, 'turn_in_progress');
-    const imported = await turns.syncHistory(s).catch((err) => {
-      throw new ApiError(502, 'codex_error', (err as Error).message);
-    });
-    if (imported > 0) turns.emitTranscriptChanged(s.id);
-    return { imported };
   });
 
   app.post('/api/sessions/:id/turns', async (req) => {
@@ -629,7 +658,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
       audit.security('rate_limited', eventCtx(req), { scope: 'prompt' });
       throw new ApiError(429, 'rate_limited', undefined, Math.ceil(limited.retryAfterMs / 1000));
     }
-    if (turns.runningForKey(key.id) >= key.limits.concurrent) throw new ApiError(429, 'too_many_turns');
+    turns.assertKeyCapacity(key.id, key.limits.concurrent);
     checkImageLinks(scope, body.imageUrls);
 
     const { attachments, extra } = await buildPromptInput(await scope.workspace(), body);

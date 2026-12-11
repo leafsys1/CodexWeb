@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events';
+import { totalmem } from 'node:os';
 import path from 'node:path';
 import { readTurnModel } from './turnModel.js';
 import { contextSample, readRolloutContextUsage, storedContextUsage } from './contextUsage.js';
+import { UNLIMITED_CONCURRENT_TURNS } from '../../shared/api.js';
 import type {
   AutoReview,
   ActiveTurnSnapshot,
@@ -281,6 +283,34 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     return n;
   }
 
+  assertKeyCapacity(keyId: string, limit = this.deps.keys.get(keyId)?.limits.concurrent): void {
+    if (limit === undefined || limit === UNLIMITED_CONCURRENT_TURNS) return;
+    const running = this.runningForKey(keyId);
+    if (running >= limit) throw new ApiError(429, 'too_many_turns', `${running}/${limit}`);
+  }
+
+  memoryHasCapacity(): boolean {
+    const constrained = process.constrainedMemory();
+    const capacity = constrained > 0 ? Math.min(constrained, totalmem()) : totalmem();
+    const mib = 1024 ** 2;
+    const reserve = Math.min(512 * mib, Math.max(64 * mib, capacity / 20));
+    return process.availableMemory() >= reserve;
+  }
+
+  private assertMemoryCapacity(): void {
+    if (!this.memoryHasCapacity()) throw new ApiError(503, 'memory_pressure', undefined, 2);
+  }
+
+  forgetDeletedThread(threadId: string): void {
+    this.deps.bridge.markThreadUnloaded(threadId);
+    this.threadPaths.delete(threadId);
+    this.threadModes.delete(threadId);
+    this.threadTotals.delete(threadId);
+    for (const [id, review] of this.deniedReviews) {
+      if (review.threadId === threadId) this.deniedReviews.delete(id);
+    }
+  }
+
   /** The key whose turn is running in this session (null: none), or undefined when nothing runs. */
   runningKey(sessionId: string): string | null | undefined {
     const t = this.bySession.get(sessionId);
@@ -516,6 +546,9 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       if (err instanceof ApiError && err.code !== 'turn_in_progress') requests.start({ ...base, status: 'rejected', error: err.code });
       throw err;
     }
+    // Check again after HTTP input preparation, in the same synchronous step that claims the turn.
+    if (apiKey) this.assertKeyCapacity(apiKey.id);
+    this.assertMemoryCapacity();
     if (apiKey?.quotaRemaining !== null && apiKey?.quotaRemaining !== undefined && apiKey.quotaRemaining <= 0) {
       requests.start({ ...base, status: 'quota_exceeded', error: 'quota_exceeded' });
       throw new ApiError(429, 'quota_exceeded');
@@ -587,6 +620,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
     const apiKey = opts.apiKey ?? null;
     // A shell command runs locally and works even when Codex is signed out.
     this.precheck(session, opts.kind !== 'shell');
+    if (apiKey) this.assertKeyCapacity(apiKey.id);
+    this.assertMemoryCapacity();
     if (opts.kind !== 'shell' && apiKey?.quotaRemaining !== null && apiKey?.quotaRemaining !== undefined && apiKey.quotaRemaining <= 0) {
       throw new ApiError(429, 'quota_exceeded');
     }
@@ -1514,6 +1549,8 @@ export class TurnManager extends EventEmitter<TurnEvents> {
   private onBridgeExit(): void {
     this.threadPaths.clear();
     this.threadModes.clear();
+    this.threadTotals.clear();
+    this.deniedReviews.clear();
     for (const id of [...this.approvals.keys()]) this.dropApproval(id, 'cancelled');
     for (const id of [...this.questions.keys()]) this.dropQuestion(id, 'cancelled');
     for (const t of [...this.bySession.values()]) void this.finish(t, null, { status: 'error', error: 'Codex app-server exited' });

@@ -6,6 +6,8 @@ import { AppRouteContext, navigate, useBrowserAddress } from '../router';
 import { ConsolePage } from '../pages/console/ConsolePage';
 import { DshPage, type DshPageHandle } from '../pages/DshPage';
 import { Spinner } from './ui';
+import { CodexRailUsage } from './CodexRailUsage';
+import { AgyRailUsage } from './AgyRailUsage';
 import './workspaceShell.css';
 
 const SettingsDrawer = lazy(() => import('../pages/admin/AdminPage').then(module => ({ default: module.SettingsDrawer })));
@@ -111,9 +113,18 @@ export function WorkspaceShell({ auth, onAuth, onSignOut }: {
           </> : <span className={`workspace-app-mark workspace-app-mark-${app}`} aria-hidden="true" />}
         </RailLink>)}
       </nav>
-      {active !== 'agy' ? <div className="workspace-rail-bottom">
+      <div className="workspace-rail-bottom">
         {active === 'codex' ? <>
+          <CodexRailUsage />
           <RailLink href="/admin" label={t('workspace.settings')} active={!requestedApp && !address.startsWith('/admin/profile')}>
+            <Icon name="settings" size={19} />
+          </RailLink>
+          <RailLink href="/admin/profile" label={t('workspace.profile')} active={!requestedApp && address.startsWith('/admin/profile')}>
+            <Icon name="user" size={19} />
+          </RailLink>
+        </> : active === 'agy' ? <>
+          <AgyRailUsage />
+          <RailLink href="/admin/agy" label={t('agy.config.title')} active={!requestedApp && address.startsWith('/admin/agy')}>
             <Icon name="settings" size={19} />
           </RailLink>
           <RailLink href="/admin/profile" label={t('workspace.profile')} active={!requestedApp && address.startsWith('/admin/profile')}>
@@ -127,7 +138,7 @@ export function WorkspaceShell({ auth, onAuth, onSignOut }: {
             <span className="workspace-rail-tooltip" aria-hidden="true">{label}</span>
           </button>;
         })}
-      </div> : null}
+      </div>
     </aside>
     <div className="workspace-stage">
       {apps.map(app => visited.has(app) || active === app ? (

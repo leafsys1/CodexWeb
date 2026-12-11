@@ -82,4 +82,19 @@ describe('rate limiter', () => {
     expect(rl.consume('b', 100, 1000, 40, 2).ok).toBe(true);
     expect(rl.usage('b', 1000, 3)).toBe(100);
   });
+
+  it('does not deadlock if timestamps jump forward and back', () => {
+    const rl = new RateLimiter();
+    const future = 10_000_000 + 8 * 3_600_000;
+    for (let i = 0; i < 3; i++) expect(rl.consume('clock', 3, 60_000, 1, future + i).ok).toBe(true);
+    // Clock steps back to normal time: future entries must not jam the queue head.
+    const normal = 10_000_000;
+    expect(rl.consume('clock', 3, 60_000, 1, normal).ok).toBe(true);
+    expect(rl.usage('clock', 60_000, normal + 1)).toBe(1);
+    expect(rl.consume('clock', 3, 60_000, 1, normal + 10).ok).toBe(true);
+    expect(rl.consume('clock', 3, 60_000, 1, normal + 20).ok).toBe(true);
+    const blocked = rl.consume('clock', 3, 60_000, 1, normal + 30);
+    expect(blocked.ok).toBe(false);
+    expect(!blocked.ok && blocked.retryAfterMs).toBeLessThanOrEqual(60_000);
+  });
 });

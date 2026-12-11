@@ -10,6 +10,7 @@ import type { SessionOps } from './sessionOps.js';
 import type { Attachment, TurnManager } from './turns.js';
 
 const MAX_QUEUED = 20;
+const MEMORY_RETRY_MS = 2000;
 
 interface QueueItem extends QueuedPrompt {
   attachments: Attachment[];
@@ -30,6 +31,9 @@ export class PromptQueue {
   private readonly blocked = new Map<string, NonNullable<PromptQueueState['blocked']>>();
   /** Sessions whose next prompt waits until its key has fewer prompts running than its limit. */
   private readonly waiting = new Set<string>();
+  private readonly memoryWaiting = new Set<string>();
+  private memoryTimer: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
 
   constructor(
     private readonly d: { turns: TurnManager; ops: SessionOps; sessions: SessionStore; keys: ApiKeyStore; logger: BridgeLogger },
@@ -40,8 +44,7 @@ export class PromptQueue {
       for (const waiting of this.waiting) if (waiting !== sessionId) setImmediate(() => void this.next(waiting));
       if (!this.items.get(sessionId)?.length) return;
       if (ev.end.status !== 'completed') {
-        this.paused.add(sessionId);
-        this.publish(sessionId);
+        this.pause(sessionId);
         return;
       }
       // Let the finished turn close completely first.
@@ -52,12 +55,18 @@ export class PromptQueue {
   list(sessionId: string): PromptQueueState {
     const queue = (this.items.get(sessionId) ?? []).map(({ id, text, attachmentCount, createdAt }) => ({ id, text, attachmentCount, createdAt }));
     const blocked = this.blocked.get(sessionId);
-    return { queue, paused: this.paused.has(sessionId), ...(blocked ? { blocked } : {}) };
+    return {
+      queue,
+      paused: this.paused.has(sessionId),
+      ...(blocked ? { blocked } : {}),
+      ...(this.waiting.has(sessionId) ? { waitingForCapacity: true } : {}),
+      ...(this.memoryWaiting.has(sessionId) ? { waitingForMemory: true } : {}),
+    };
   }
 
   assertCanAdd(sessionId: string): void {
     if ((this.items.get(sessionId)?.length ?? 0) >= MAX_QUEUED) {
-      throw new ApiError(429, 'too_many_turns', `at most ${MAX_QUEUED} queued prompts`);
+      throw new ApiError(429, 'prompt_queue_full', String(MAX_QUEUED));
     }
   }
 
@@ -91,7 +100,14 @@ export class PromptQueue {
     if (i === -1) throw new ApiError(404, 'not_found');
     list.splice(i, 1);
     if (list.length === 0) this.clear(sessionId);
-    else this.publish(sessionId);
+    else {
+      if (i === 0) {
+        this.waiting.delete(sessionId);
+        this.memoryWaiting.delete(sessionId);
+      }
+      this.publish(sessionId);
+      if (i === 0) setImmediate(() => void this.next(sessionId));
+    }
   }
 
   /** Stop automatic queue advancement without discarding pending prompts. */
@@ -99,6 +115,7 @@ export class PromptQueue {
     if (!this.items.get(sessionId)?.length) return;
     this.paused.add(sessionId);
     this.waiting.delete(sessionId);
+    this.memoryWaiting.delete(sessionId);
     this.publish(sessionId);
   }
 
@@ -115,7 +132,25 @@ export class PromptQueue {
     this.paused.delete(sessionId);
     this.blocked.delete(sessionId);
     this.waiting.delete(sessionId);
+    this.memoryWaiting.delete(sessionId);
     this.publish(sessionId);
+  }
+
+  close(): void {
+    this.closed = true;
+    if (this.memoryTimer) clearTimeout(this.memoryTimer);
+    this.memoryTimer = null;
+    this.items.clear();
+    this.paused.clear();
+    this.blocked.clear();
+    this.waiting.clear();
+    this.memoryWaiting.clear();
+  }
+
+  keyCapacityChanged(keyId: string): void {
+    for (const sessionId of this.waiting) {
+      if (this.items.get(sessionId)?.[0]?.keyId === keyId) setImmediate(() => void this.next(sessionId));
+    }
   }
 
   /** Drop everything a revoked key had queued. */
@@ -128,7 +163,12 @@ export class PromptQueue {
         continue;
       }
       this.items.set(sessionId, kept);
+      if (kept[0] !== list[0]) {
+        this.waiting.delete(sessionId);
+        this.memoryWaiting.delete(sessionId);
+      }
       this.publish(sessionId);
+      if (kept[0] !== list[0]) setImmediate(() => void this.next(sessionId));
     }
   }
 
@@ -136,7 +176,21 @@ export class PromptQueue {
     this.d.turns.emitTo(sessionId, { type: 'queue_updated', ...this.list(sessionId) });
   }
 
+  private waitForMemory(sessionId: string): void {
+    if (this.closed) return;
+    const wasWaiting = this.memoryWaiting.has(sessionId);
+    this.waiting.delete(sessionId);
+    this.memoryWaiting.add(sessionId);
+    if (!wasWaiting) this.publish(sessionId);
+    if (this.memoryTimer) return;
+    this.memoryTimer = setTimeout(() => {
+      this.memoryTimer = null;
+      for (const id of this.memoryWaiting) void this.next(id);
+    }, MEMORY_RETRY_MS).unref();
+  }
+
   private async next(sessionId: string): Promise<void> {
+    if (this.closed) return;
     const session = this.d.sessions.get(sessionId);
     if (!session) return this.clear(sessionId);
     try {
@@ -153,11 +207,13 @@ export class PromptQueue {
     // Warm before claiming a prompt or checking key capacity. Other sessions can
     // start while Codex is loading its model list.
     await this.d.ops.warm();
+    if (this.closed) return;
     if (this.d.turns.isRunning(sessionId) || this.paused.has(sessionId)) return;
     const list = this.items.get(sessionId);
     const item = list?.[0];
     if (!item) {
       this.waiting.delete(sessionId);
+      this.memoryWaiting.delete(sessionId);
       return;
     }
     let caps = null;
@@ -167,13 +223,19 @@ export class PromptQueue {
       const k = this.d.keys.get(item.keyId);
       if (!k || this.d.keys.status(k) !== 'active') return this.clearKey(item.keyId);
       if (this.d.turns.runningForKey(k.id) >= k.limits.concurrent) {
-        this.waiting.add(sessionId);
+        if (!this.waiting.has(sessionId)) {
+          this.memoryWaiting.delete(sessionId);
+          this.waiting.add(sessionId);
+          this.publish(sessionId);
+        }
         return;
       }
       caps = keyCaps(k, item.channel === 'console');
       apiKey = { id: k.id, approvals: k.approvals, quotaRemaining: this.d.keys.remaining(k) };
     }
+    if (!this.d.turns.memoryHasCapacity()) return this.waitForMemory(sessionId);
     this.waiting.delete(sessionId);
+    this.memoryWaiting.delete(sessionId);
     list!.shift();
     if (list!.length === 0) this.items.delete(sessionId);
     this.publish(sessionId);
@@ -188,6 +250,18 @@ export class PromptQueue {
         apiKey,
       });
     } catch (err) {
+      if (this.closed) return;
+      if (err instanceof ApiError && err.code === 'memory_pressure') {
+        this.items.set(sessionId, [item, ...(this.items.get(sessionId) ?? [])]);
+        this.waitForMemory(sessionId);
+        return;
+      }
+      if (err instanceof ApiError && err.code === 'too_many_turns') {
+        this.items.set(sessionId, [item, ...(this.items.get(sessionId) ?? [])]);
+        this.waiting.add(sessionId);
+        this.publish(sessionId);
+        return;
+      }
       this.d.logger.warn({ err: (err as Error).message, session: sessionId }, 'Queued prompt could not start');
       if (err instanceof ApiError && (err.code === 'thread_in_use' || err.code === 'codex_unavailable' || err.code === 'codex_not_signed_in')) {
         // These failures reject the turn before any work is accepted. Keep the

@@ -281,7 +281,8 @@ export function Composer({
           <div className="queue-list" aria-label={t('queue.title')}>
             <div className="queue-head">
               <Icon name="layers" size={14} />
-              <span role="status">{queue.paused ? t('queue.paused') : t('queue.title')}</span>
+              <span role="status">{t(queue.paused ? 'queue.paused' : queue.waitingForMemory ? 'queue.waitingForMemory'
+                : queue.waitingForCapacity ? 'queue.waitingForCapacity' : 'queue.title')}</span>
               {queue.paused && !running ? (
                 <button type="button" className="btn small" onClick={() => void onResumeQueue().catch(setError)}>
                   <Icon name="play" size={13} />

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { ContextWindowUsage, ConversationOutlinePage, MediaRef, MessageSearchResult, SessionInfo, SessionSettings, TranscriptEntry, TranscriptPage } from '../../shared/api.js';
+import type { PromptHistoryPage, ContextWindowUsage, ConversationOutlinePage, MediaRef, MessageSearchResult, SessionAttentionLabel, SessionInfo, SessionSettings, TranscriptEntry, TranscriptPage } from '../../shared/api.js';
 import type { AskForApproval, SandboxMode } from '../../shared/codex.js';
 import type { Db } from '../db/db.js';
 import { randomId } from '../lib/crypto.js';
@@ -11,6 +11,8 @@ export interface SessionRow {
   context_usage: string | null;
   title: string;
   title_auto: number;
+  attention_emoji: string | null;
+  attention_text: string | null;
   cwd: string;
   model: string | null;
   effort: string | null;
@@ -219,6 +221,11 @@ export class SessionStore {
     this.db.run('UPDATE sessions SET title = ?, title_auto = ? WHERE id = ?', title.slice(0, MAX_TITLE_LENGTH), auto, id);
   }
 
+  setAttentionLabel(id: string, label: SessionAttentionLabel | null): void {
+    this.db.run('UPDATE sessions SET attention_emoji = ?, attention_text = ? WHERE id = ?',
+      label?.emoji ?? null, label?.text || null, id);
+  }
+
   setArchived(id: string, archived: boolean, now = Date.now()): void {
     this.db.run('UPDATE sessions SET archived_at = ? WHERE id = ?', archived ? now : null, id);
   }
@@ -339,24 +346,6 @@ export class SessionStore {
   // The old "media" rows were inferred from workspace modification times, without a Codex item.
   // Omit them from every transcript reader while keeping the stored rows and files intact.
   /** Transcript entries in order; `beforeId` pages backwards from the newest. */
-  history(sessionId: string, opts: { beforeId?: number; limit?: number } = {}): { entries: TranscriptEntry[]; hasMore: boolean } {
-    const limit = Math.min(opts.limit ?? 400, 2000);
-    const rows = this.db.all<TranscriptRow>(
-      `SELECT id, request_id, turn_id, kind, data, created_at FROM transcript
-       WHERE session_id = ? AND kind <> 'media' AND id < ? ORDER BY id DESC LIMIT ?`,
-      sessionId,
-      opts.beforeId ?? Number.MAX_SAFE_INTEGER,
-      limit + 1,
-    );
-    const hasMore = rows.length > limit;
-    const entries = rows
-      .slice(0, limit)
-      .reverse()
-      .map((r) => ({ id: r.id, requestId: r.request_id, turnId: r.turn_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at }));
-    return { entries, hasMore };
-  }
-
-  /** Read only submitted text, using the original prompt instead of Codex's echoed attachment paths. */
   promptHistory(sessionId: string, before: number, limit: number) {
     const rows = this.db.all<{ id: number; requestId: string | null; text: string; source: 'prompt' | 'steer' }>(
       `WITH turns AS (
@@ -391,6 +380,23 @@ export class SessionStore {
         : row.text,
     }));
     return { entries, nextBefore: rows.length > limit ? rows[limit - 1]!.id : null };
+  }
+
+  history(sessionId: string, opts: { beforeId?: number; limit?: number } = {}): { entries: TranscriptEntry[]; hasMore: boolean } {
+    const limit = Math.min(opts.limit ?? 400, 2000);
+    const rows = this.db.all<TranscriptRow>(
+      `SELECT id, request_id, turn_id, kind, data, created_at FROM transcript
+       WHERE session_id = ? AND kind <> 'media' AND id < ? ORDER BY id DESC LIMIT ?`,
+      sessionId,
+      opts.beforeId ?? Number.MAX_SAFE_INTEGER,
+      limit + 1,
+    );
+    const hasMore = rows.length > limit;
+    const entries = rows
+      .slice(0, limit)
+      .reverse()
+      .map((r) => ({ id: r.id, requestId: r.request_id, turnId: r.turn_id, kind: r.kind, data: JSON.parse(r.data), createdAt: r.created_at }));
+    return { entries, hasMore };
   }
 
   /** Only project message excerpts; command outputs and complete message bodies never leave SQLite. */
@@ -485,6 +491,7 @@ export class SessionStore {
       settings: this.settingsOf(row),
       forkedFrom: row.forked_from,
       sideChatParentId: row.side_chat_parent_id,
+      ...(row.attention_emoji ? { attentionLabel: { emoji: row.attention_emoji, text: row.attention_text ?? '' } } : {}),
       apiKey: row.api_key_id ? { id: row.api_key_id, label: row.api_key_label ?? row.api_key_id } : null,
     };
   }

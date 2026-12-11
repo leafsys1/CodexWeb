@@ -1,0 +1,546 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { ConversationMarkdown } from '../../components/ConversationMarkdown';
+import { ReadableImage } from '../../components/ImageViewer';
+import { MessageTime } from '../../components/MessageTime';
+import { PanelResizer } from '../../components/PanelResizer';
+import { usePanelWidth } from '../../components/panelSizing';
+import { ErrorAlert, Modal, Spinner } from '../../components/ui';
+import { useAutoGrowTextarea } from '../../components/useAutoGrowTextarea';
+import { useI18n } from '../../i18n';
+import { Icon } from '../../icons';
+import { ContextWindowMeter } from '../console/ContextWindowMeter';
+import { validTime } from '../console/messageTimes';
+import '../console/sideChat.css';
+import { AGY_API, agyRequest, agySessionPath, type AgySession, type AgySnapshot } from './api';
+import { CodexHandoffHistory } from './CodexHandoff';
+import { forgetAgySnapshot, useAgySession } from './useAgySession';
+
+const LOCAL_SIDECHAT_KEY = 'codexweb.agy.sideChatParents';
+
+export function readLocalSideChatParents(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(LOCAL_SIDECHAT_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof k === 'string' && typeof v === 'string' && k && v) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function rememberLocalSideChatParent(sessionId: string, parentId: string) {
+  try {
+    const map = readLocalSideChatParents();
+    map[sessionId] = parentId;
+    localStorage.setItem(LOCAL_SIDECHAT_KEY, JSON.stringify(map));
+  } catch { /* ignore */ }
+}
+
+function forgetLocalSideChatParent(sessionId: string) {
+  try {
+    const map = readLocalSideChatParents();
+    if (!(sessionId in map)) return;
+    delete map[sessionId];
+    localStorage.setItem(LOCAL_SIDECHAT_KEY, JSON.stringify(map));
+  } catch { /* ignore */ }
+}
+
+export interface AgySideChatRequest {
+  id: number;
+  prompt?: string;
+  quote?: string;
+}
+
+function withQuote(question: string, quote?: string) {
+  return quote ? quote.split(/\r?\n/).map(line => `> ${line}`).join('\n') + '\n\n' + question : question;
+}
+
+const SideChatMessageItem = memo(function SideChatMessageItem({ item, sessionId, root, folder, onCopy, onEditRerun }: {
+  item: AgySnapshot['messages'][number];
+  sessionId: string;
+  root: string | null;
+  folder: string | null;
+  onCopy: (text: string) => void;
+  onEditRerun: (target: { id: string; text: string }) => void;
+}) {
+  const { t } = useI18n();
+  const [opened, setOpened] = useState(item.role === 'plan');
+  const [copied, setCopied] = useState(false);
+  if (item.role === 'tool' && item.tool) {
+    return <details className="agy-process">
+      <summary><Icon name="terminal" size={14} />{item.tool.title} <small>{item.tool.status}</small></summary>
+    </details>;
+  }
+  if (item.role === 'thinking' || item.role === 'plan') {
+    return <details className="agy-process" open={item.role === 'plan' ? true : undefined}
+      onToggle={event => setOpened(event.currentTarget.open)}>
+      <summary><Icon name={item.role === 'plan' ? 'listCheck' : 'brain'} size={14} />{t(item.role === 'plan' ? 'composer.plan' : 'agy.thinking')}</summary>
+      {opened ? <div className="agy-plain">{item.text}</div> : null}
+    </details>;
+  }
+  const images = item.images?.map(image => {
+    const url = AGY_API + agySessionPath(sessionId, 'image/' + image.id);
+    return <ReadableImage key={image.id} source={{ url, name: t('agy.imageAttachment'), download: url }} />;
+  });
+  const stamp = item.timestamp && validTime(item.timestamp)
+    ? <MessageTime stamp={{ at: item.timestamp, kind: item.role === 'user' ? 'started' : 'completed' }} /> : null;
+  if (item.role === 'user') {
+    const isOptimistic = item.id.startsWith('optimistic-');
+    return <div className="msg-user-block agy-user">
+      <div className="msg-user agy-plain">{item.text}{images}</div>
+      <footer className="agy-message-footer">
+        {item.text ? <>
+          <button className="btn ghost icon small" type="button" title={t(copied ? 'common.copied' : 'agy.copyPrompt')}
+            aria-label={t(copied ? 'common.copied' : 'agy.copyPrompt')} onClick={() => {
+              onCopy(item.text!);
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            }}><Icon name={copied ? 'check' : 'copy'} size={14} /></button>
+          {!isOptimistic ? <button className="btn ghost icon small" type="button" title={t('agy.editRerun')}
+            aria-label={t('agy.editRerun')} onClick={() => onEditRerun({ id: item.id, text: item.text! })}>
+            <Icon name="edit" size={14} />
+          </button> : null}
+        </> : null}
+        {stamp}
+      </footer>
+    </div>;
+  }
+  return <div className="msg-agent">
+    {item.text ? <ConversationMarkdown text={item.text} workspace={{ root, base: folder }} /> : null}
+    {images}
+    {stamp ? <footer className="agy-message-footer">{stamp}</footer> : null}
+  </div>;
+});
+
+function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt, quote, onClearQuote, onUpdated, onReplaced, onForked, onGatewayError }: {
+  parentId: string;
+  sessionId: string;
+  root: string | null;
+  folder: string | null;
+  initialPrompt?: string;
+  quote?: string;
+  onClearQuote: () => void;
+  onUpdated: (snap: AgySnapshot) => void;
+  onReplaced: (oldId: string, created: AgySnapshot) => void;
+  onForked: (created: AgySnapshot) => void;
+  onGatewayError: (cause: unknown) => void;
+}) {
+  const { t } = useI18n();
+  const [text, setText] = useState(initialPrompt ?? '');
+  const [working, setWorking] = useState(false);
+  const [localError, setLocalError] = useState<unknown>(null);
+  const [editRerunTarget, setEditRerunTarget] = useState<{ id: string; text: string } | null>(null);
+  const [editRerunBusy, setEditRerunBusy] = useState(false);
+  const [editRerunError, setEditRerunError] = useState<unknown>(null);
+  const { snapshot, error, connected, action, appendOptimistic, rollbackOptimistic, retry } = useAgySession(sessionId, onUpdated, onGatewayError, true);
+  const transcript = useRef<HTMLDivElement>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const follow = useRef(true);
+  const sendingRef = useRef(false);
+  useAutoGrowTextarea(textarea, text, snapshot !== null);
+
+  useEffect(() => {
+    if (initialPrompt) setText(initialPrompt);
+  }, [initialPrompt]);
+
+  useEffect(() => {
+    if (!follow.current) return;
+    const frame = requestAnimationFrame(() => {
+      const el = transcript.current;
+      if (el && follow.current) el.scrollTop = el.scrollHeight;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [snapshot?.revision]);
+
+  async function perform(name: string, body: unknown = {}) {
+    setWorking(true);
+    setLocalError(null);
+    try {
+      await action(name, body);
+      return true;
+    } catch (cause) {
+      setLocalError(cause);
+      return false;
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function send() {
+    if (!connected || !snapshot?.loaded || snapshot.configuring || sendingRef.current) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const payload = withQuote(trimmed, quote);
+    const queueing = Boolean(snapshot.busy || snapshot.queue.length);
+    const prevText = text;
+    sendingRef.current = true;
+    setText('');
+    setLocalError(null);
+    if (quote) onClearQuote();
+    let optimisticId: string | null = null;
+    if (!queueing) {
+      follow.current = true;
+      optimisticId = appendOptimistic(payload);
+    }
+    try {
+      await action('prompt', { prompt: payload, images: [], enqueue: queueing });
+    } catch (cause) {
+      if (optimisticId) rollbackOptimistic(optimisticId);
+      setLocalError(cause);
+      setText(cur => cur ? cur : prevText);
+    } finally {
+      sendingRef.current = false;
+    }
+  }
+
+  const handleCopyPrompt = useCallback((value: string) => {
+    void navigator.clipboard?.writeText(value);
+  }, []);
+
+  const handleOpenEditRerun = useCallback((target: { id: string; text: string }) => {
+    setEditRerunError(null);
+    setEditRerunTarget(target);
+  }, []);
+
+  const submitEditRerun = useCallback(async (mode: 'replace' | 'fork' = 'replace') => {
+    if (!editRerunTarget || editRerunBusy) return;
+    const prompt = editRerunTarget.text.trim();
+    if (!prompt) return;
+    setEditRerunBusy(true);
+    setEditRerunError(null);
+    try {
+      const created = await agyRequest<AgySnapshot>(agySessionPath(sessionId, 'edit-rerun'), {
+        messageId: editRerunTarget.id,
+        prompt,
+        mode,
+      });
+      // Pre-restart compatibility: if the running backend did not stamp sideChatParentId,
+      // record it locally so it stays inside this side-chat panel and never leaks to the main sidebar.
+      if (!created.web?.sideChatParentId) {
+        rememberLocalSideChatParent(created.sessionId, parentId);
+      } else {
+        forgetLocalSideChatParent(created.sessionId);
+      }
+      if (mode === 'replace') {
+        let finalCreated = created;
+        if (!created.replacedSessionId && !snapshot?.busy) {
+          const origTitle = snapshot?.web?.title || snapshot?.title;
+          if (origTitle && origTitle !== created.web?.title) {
+            try {
+              const updated = await agyRequest<AgySnapshot>(agySessionPath(created.sessionId, 'metadata'), { title: origTitle });
+              if (updated?.sessionId) finalCreated = updated;
+            } catch { /* best effort */ }
+          }
+          await agyRequest(agySessionPath(sessionId, 'delete'), {}).catch(() => {});
+        }
+        forgetLocalSideChatParent(sessionId);
+        forgetAgySnapshot(sessionId);
+        setEditRerunTarget(null);
+        onReplaced(sessionId, finalCreated);
+      } else {
+        setEditRerunTarget(null);
+        onForked(created);
+      }
+    } catch (cause) {
+      setEditRerunError(cause);
+    } finally {
+      setEditRerunBusy(false);
+    }
+  }, [editRerunTarget, editRerunBusy, sessionId, parentId, snapshot?.busy, snapshot?.title, snapshot?.web?.title, onReplaced, onForked]);
+
+  const renderedSideMessages = useMemo(() => (snapshot?.messages ?? []).map(item => (
+    <SideChatMessageItem key={item.id} item={item} sessionId={sessionId} root={root} folder={folder}
+      onCopy={handleCopyPrompt} onEditRerun={handleOpenEditRerun} />
+  )), [snapshot?.messages, sessionId, root, folder, handleCopyPrompt, handleOpenEditRerun]);
+
+  const composerOptions = snapshot?.configOptions.filter(option => option.type === 'select' && Array.isArray(option.options)) ?? [];
+  const canSend = Boolean(connected && snapshot?.loaded && !snapshot.configuring && text.trim());
+  const queueing = Boolean(snapshot?.busy || snapshot?.queue.length);
+
+  return <div className="side-chat-body">
+    <div className="transcript" ref={transcript} onScroll={event => {
+      const el = event.currentTarget;
+      follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 72;
+    }}>
+      <div className="transcript-inner">
+        {error ? <><ErrorAlert error={error} /><button type="button" className="btn small" onClick={retry}>{t('common.retry')}</button></> : null}
+        {!snapshot && !error ? <Spinner label={t('common.loading')} /> : null}
+        {snapshot?.handoff ? <CodexHandoffHistory id={sessionId} info={snapshot.handoff} /> : null}
+        {snapshot && !snapshot.handoff && !snapshot.messages.length && !error ? <p className="empty">{t('agy.sideChat.empty')}</p> : null}
+        {renderedSideMessages}
+        {snapshot?.error ? <p className="alert error" role="alert">{snapshot.error}</p> : null}
+        {snapshot?.busy ? <Spinner label={t('sessions.running')} /> : null}
+      </div>
+    </div>
+    {snapshot ? <div className="composer side-chat-composer">
+      <div className="composer-inner">
+        <ErrorAlert error={localError} />
+        {snapshot.permissions.map(permission => <div className="alert warn agy-approval" key={permission.id}>
+          <strong>{permission.tool.title}</strong>
+          <div className="composer-bar">
+            {permission.options.map(option => <button type="button" className="btn small" key={option.optionId}
+              disabled={!connected || working || snapshot.cancelling}
+              onClick={() => void perform('permission', { requestId: permission.id, optionId: option.optionId })}>
+              {option.name}
+            </button>)}
+          </div>
+        </div>)}
+        {quote ? <div className="side-chat-quote">
+          <div className="side-chat-quote-head">
+            <span>{t('sideChat.quote')}</span>
+            <button type="button" className="btn ghost icon small" aria-label={t('sideChat.clearQuote')} title={t('sideChat.clearQuote')}
+              onClick={onClearQuote}><Icon name="x" size={14} /></button>
+          </div>
+          <p>{quote}</p>
+        </div> : null}
+        <form className="composer-card" onSubmit={event => { event.preventDefault(); void send(); }}>
+          <textarea ref={textarea} value={text} maxLength={200_000} placeholder={t('agy.sideChat.placeholder')}
+            aria-label={t('agy.sideChat.placeholder')}
+            onChange={event => setText(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void send();
+              }
+            }} />
+          <div className="composer-bar">
+            {composerOptions.map(option => <select key={option.id}
+              title={snapshot.busy ? `${option.name} (${t('sessions.running')})` : option.name}
+              aria-label={option.name} value={option.currentValue}
+              disabled={!connected || snapshot.busy || snapshot.configuring || working}
+              onChange={event => void perform('config', { configId: option.id, value: event.target.value })}>
+              {option.options.map(value => 'options' in value
+                ? <optgroup key={value.name} label={value.name}>{value.options.map(item => <option key={item.value} value={item.value}>{item.name}</option>)}</optgroup>
+                : <option key={value.value} value={value.value}>{value.name}</option>)}
+            </select>)}
+            {snapshot.usage ? <ContextWindowMeter usage={{ usedTokens: snapshot.usage.used, maxTokens: snapshot.usage.size }} /> : null}
+            <span className="spacer" />
+            {snapshot.busy ? <button type="button" className="btn small" disabled={!connected || working || snapshot.cancelling}
+              onClick={() => void perform('cancel')}>
+              <Icon name="stop" size={14} />{t('sideChat.stop')}
+            </button> : null}
+            <button type="submit" className="btn primary small" disabled={!canSend}>
+              <Icon name={queueing ? 'listCheck' : 'send'} size={14} />{t(queueing ? 'composer.queue' : 'sideChat.send')}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div> : null}
+    {editRerunTarget ? <Modal title={t('agy.editRerunTitle')} className="goal-editor-dialog"
+      closeOnBackdropClick={!editRerunBusy} onClose={() => { if (!editRerunBusy) setEditRerunTarget(null); }}
+      footer={<>
+        <span className="spacer" />
+        <button type="button" className="btn" disabled={editRerunBusy} onClick={() => setEditRerunTarget(null)}>{t('common.cancel')}</button>
+        <button type="button" className="btn" disabled={editRerunBusy || !editRerunTarget.text.trim()}
+          onClick={() => void submitEditRerun('fork')}>
+          <Icon name="fork" size={15} />{t('agy.editRerunSubmit')}
+        </button>
+        <button type="submit" form={`agy-side-edit-rerun-form-${sessionId}`} className="btn primary"
+          disabled={editRerunBusy || Boolean(snapshot?.busy) || !editRerunTarget.text.trim()}>
+          <Icon name="arrowUp" size={15} />{t('agy.editRerunReplace')}
+        </button>
+      </>}>
+      <p className="muted" style={{ marginTop: 0 }}>{t('agy.editRerunHint')}</p>
+      <form id={`agy-side-edit-rerun-form-${sessionId}`} className="agy-form" onSubmit={event => {
+        event.preventDefault();
+        void submitEditRerun(snapshot?.busy ? 'fork' : 'replace');
+      }} onKeyDown={event => {
+        if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+          event.preventDefault();
+          void submitEditRerun(snapshot?.busy ? 'fork' : 'replace');
+        }
+      }}>
+        <textarea aria-label={t('agy.editRerunTitle')} className="agy-goal-textarea" rows={8}
+          value={editRerunTarget.text} maxLength={200_000} disabled={editRerunBusy} autoFocus
+          onChange={event => setEditRerunTarget(prev => prev ? { ...prev, text: event.target.value } : prev)} />
+        <ErrorAlert error={editRerunError} />
+      </form>
+    </Modal> : null}
+  </div>;
+}
+
+export function AgySideChatPanel({ parentId, parentRunning, root, folder, request, onClose, onGatewayError }: {
+  parentId: string;
+  parentRunning: boolean;
+  root: string | null;
+  folder: string | null;
+  request: AgySideChatRequest;
+  onClose: () => void;
+  onGatewayError: (cause: unknown) => void;
+}) {
+  const { t } = useI18n();
+  const panel = usePanelWidth('sideChat');
+  const [chats, setChats] = useState<AgySession[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [quote, setQuote] = useState<string | undefined>(request.quote);
+  const [pendingPrompt, setPendingPrompt] = useState<string | undefined>(request.prompt);
+  const lastRequestId = useRef<number | null>(null);
+
+  const createChat = useCallback(async (prompt?: string) => {
+    setCreating(true);
+    setError(null);
+    try {
+      const created = await agyRequest<AgySnapshot>(agySessionPath(parentId, 'side-chats'), {
+        ...(prompt ? { prompt } : {}),
+      });
+      const entry: AgySession = {
+        sessionId: created.sessionId, cwd: created.cwd, title: created.web?.title || created.title,
+        updatedAt: new Date().toISOString(), web: created.web, running: created.busy,
+      };
+      setChats(prev => [entry, ...prev.filter(item => item.sessionId !== entry.sessionId)]);
+      setActiveId(created.sessionId);
+      if (prompt) setPendingPrompt(undefined);
+    } catch (cause) {
+      setError(cause);
+      onGatewayError(cause);
+    } finally {
+      setCreating(false);
+    }
+  }, [parentId, onGatewayError]);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    const localMap = readLocalSideChatParents();
+    const localIds = Object.entries(localMap).filter(([, pid]) => pid === parentId).map(([sid]) => sid);
+    void Promise.all([
+      agyRequest<{ sessions: AgySession[] }>(agySessionPath(parentId, 'side-chats')),
+      localIds.length ? agyRequest<{ sessions: AgySession[] }>('/sessions').catch(() => ({ sessions: [] })) : Promise.resolve({ sessions: [] as AgySession[] }),
+    ]).then(([res, allRes]) => {
+      if (!alive) return;
+      const merged = [...res.sessions];
+      const seen = new Set(merged.map(item => item.sessionId));
+      for (const sid of localIds) {
+        if (seen.has(sid)) {
+          forgetLocalSideChatParent(sid);
+          continue;
+        }
+        const found = allRes.sessions.find(item => item.sessionId === sid);
+        if (found) {
+          merged.unshift(found);
+          seen.add(sid);
+        }
+      }
+      setChats(merged);
+      setActiveId(prev => prev && merged.some(item => item.sessionId === prev) ? prev : merged[0]?.sessionId ?? null);
+      setError(null);
+    }).catch(cause => {
+      if (alive) { setError(cause); onGatewayError(cause); }
+    }).finally(() => {
+      if (alive) setLoading(false);
+    });
+    return () => { alive = false; };
+  }, [parentId, onGatewayError]);
+
+  useEffect(() => {
+    if (lastRequestId.current === request.id) return;
+    lastRequestId.current = request.id;
+    if (request.quote) setQuote(request.quote);
+    if (request.prompt) setPendingPrompt(request.prompt);
+  }, [request]);
+
+  useEffect(() => {
+    if (!loading && !creating && chats.length === 0 && !error) {
+      void createChat(pendingPrompt);
+    }
+  }, [loading, creating, chats.length, error, createChat, pendingPrompt]);
+
+  const handleUpdated = useCallback((snap: AgySnapshot) => {
+    setChats(prev => prev.map(item => item.sessionId === snap.sessionId
+      ? { ...item, title: snap.web?.title || snap.title, running: snap.busy } : item));
+  }, []);
+
+  const handleReplaced = useCallback((oldId: string, created: AgySnapshot) => {
+    const entry: AgySession = {
+      sessionId: created.sessionId,
+      cwd: created.cwd,
+      title: created.web?.title || created.title,
+      updatedAt: new Date().toISOString(),
+      web: created.web,
+      running: created.busy,
+    };
+    setChats(prev => {
+      const idx = prev.findIndex(item => item.sessionId === oldId);
+      const filtered = prev.filter(item => item.sessionId !== oldId && item.sessionId !== entry.sessionId);
+      if (idx >= 0) filtered.splice(idx, 0, entry);
+      else filtered.unshift(entry);
+      return filtered;
+    });
+    setActiveId(created.sessionId);
+  }, []);
+
+  const handleForked = useCallback((created: AgySnapshot) => {
+    const entry: AgySession = {
+      sessionId: created.sessionId,
+      cwd: created.cwd,
+      title: created.web?.title || created.title,
+      updatedAt: new Date().toISOString(),
+      web: created.web,
+      running: created.busy,
+    };
+    setChats(prev => [entry, ...prev.filter(item => item.sessionId !== entry.sessionId)]);
+    setActiveId(created.sessionId);
+  }, []);
+
+  async function removeChat(id: string) {
+    try {
+      await agyRequest(agySessionPath(id, 'delete'), {});
+      forgetLocalSideChatParent(id);
+      setChats(prev => {
+        const next = prev.filter(item => item.sessionId !== id);
+        if (activeId === id) setActiveId(next[0]?.sessionId ?? null);
+        return next;
+      });
+    } catch (cause) {
+      setError(cause);
+    }
+  }
+
+  return <aside id={`agy-side-chat-panel-${parentId}`} className="side-chat-panel" aria-label={t('sideChat.title')}
+    style={{ '--side-chat-width': `${panel.width}px` } as CSSProperties}>
+    <PanelResizer edge="left" controls={`agy-side-chat-panel-${parentId}`} label={t('layout.resizeSideChat')}
+      width={panel.width} min={panel.min} max={panel.max} onChange={panel.setWidth} onReset={panel.reset} />
+    <header className="side-chat-head">
+      <div className="side-chat-title-row">
+        <strong><Icon name="message" size={16} />{t('sideChat.title')}</strong>
+        {parentRunning ? <span className="badge">{t('sideChat.parentRunning')}</span> : null}
+        <span className="spacer" />
+        <button type="button" className="btn ghost small" disabled={creating} onClick={() => void createChat()}>
+          <Icon name="plus" size={14} />{t('agy.sideChat.new')}
+        </button>
+        <button type="button" className="btn ghost icon small" aria-label={t('sideChat.close')} title={t('sideChat.close')} onClick={onClose}>
+          <Icon name="x" size={15} />
+        </button>
+      </div>
+      {chats.length > 0 ? <div className="side-chat-tabs" role="tablist" aria-label={t('sideChat.history')}>
+        {chats.map(chat => {
+          const title = chat.web?.title || chat.title || t('sessions.untitled');
+          return <div key={chat.sessionId} className={`side-chat-tab${activeId === chat.sessionId ? ' active' : ''}`}>
+            <button type="button" role="tab" aria-selected={activeId === chat.sessionId}
+              onClick={() => setActiveId(chat.sessionId)} title={title}>
+              <span>{title}</span>
+            </button>
+            <button type="button" className="btn ghost icon small" disabled={Boolean(chat.running)}
+              aria-label={t('agy.sideChat.delete')} title={t('agy.sideChat.delete')}
+              onClick={() => void removeChat(chat.sessionId)}>
+              <Icon name="x" size={12} />
+            </button>
+          </div>;
+        })}
+      </div> : null}
+    </header>
+    <ErrorAlert error={error} />
+    {loading || creating ? <div className="center-page"><Spinner label={t('common.loading')} /></div> : null}
+    {!loading && !creating && activeId ? <SideChatConversation key={activeId} parentId={parentId} sessionId={activeId} root={root} folder={folder}
+      initialPrompt={pendingPrompt} quote={quote} onClearQuote={() => setQuote(undefined)}
+      onUpdated={handleUpdated} onReplaced={handleReplaced} onForked={handleForked} onGatewayError={onGatewayError} /> : null}
+  </aside>;
+}

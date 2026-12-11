@@ -28,7 +28,6 @@ export function PreviewDialog({entry,sessionId,workspaceRoot,onClose,onAttach,on
 
 export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onReference, onClose, panelId = 'workspace-files-panel' }: { startPath: string; sessionId?: string; workspaceRoot?:string|null; onAttach?: (e: FileEntry) => void; onReference?: (e: FileEntry) => void; onClose: () => void; panelId?: string }) {
   const panel = usePanelWidth('files');
-  const backButton = useRef<HTMLButtonElement>(null);
   const { t, lang } = useI18n();
   const [dir, setDir] = useState(startPath);
   const [entries, setEntries] = useState<FileEntry[] | null>(null);
@@ -54,10 +53,6 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
   const list = useRef<HTMLUListElement>(null);
   const listScroll = useRef(0);
   const listRequest = useRef(0);
-
-  useEffect(() => {
-    if (matchMedia('(max-width: 600px)').matches) backButton.current?.focus({ preventScroll: true });
-  }, []);
 
   useEffect(() => { setDir(startPath); setSelected(null); setInline(null); setQuery(''); }, [startPath, sessionId]);
   useEffect(() => { setSelected(null); setContext(null); setQuery(''); listScroll.current = 0; }, [dir]);
@@ -171,10 +166,7 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
     >
       <PanelResizer edge="left" controls={panelId} label={t('layout.resizeFiles')} {...panel} onChange={panel.setWidth} onReset={panel.reset} />
       <div className="panel-head">
-        <button ref={backButton} type="button" className="btn ghost icon small phone-files-back" onClick={onClose} aria-label={t('common.back')}>
-          <Icon name="chevronRight" size={18} />
-        </button>
-        <Icon name="folder" className="files-heading-icon" />
+        <Icon name="folder" />
         <h2>{t('files.title')}</h2>
         <label className="btn small" title={t('files.upload')}>
           <Icon name="upload" size={15} />
@@ -191,7 +183,7 @@ export function FilesPanel({ startPath, sessionId, workspaceRoot, onAttach, onRe
         }} aria-label={t('common.refresh')} title={t('common.refresh')}>
           <Icon name="refresh" size={16} />
         </button>
-        <button type="button" className="btn ghost icon small files-close" onClick={onClose} aria-label={t('common.close')}>
+        <button type="button" className="btn ghost icon small" onClick={onClose} aria-label={t('common.close')}>
           <Icon name="x" size={16} />
         </button>
       </div>
