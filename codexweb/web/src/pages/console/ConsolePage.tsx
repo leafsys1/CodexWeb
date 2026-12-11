@@ -17,6 +17,7 @@ import { SessionView } from './SessionView';
 import { RetainedConversation } from './RetainedConversation';
 import { PanelResizer } from '../../components/PanelResizer';
 import { useSessionSidebarWidth } from '../../components/panelSizing';
+import { flashReadingTarget } from '../../readingKnowledge';
 import { AddProjectDialog, ProjectSettingsDialog } from './ProjectDialogs';
 import { SessionCollectionDialog } from './SessionCollectionDialog';
 import { AttentionLabelDialog } from './AttentionLabelDialog';
@@ -81,6 +82,18 @@ export function ConsolePage() {
   const archivedOwner=useRef(sidebarOwner);
   useEffect(()=>{if(archivedOwner.current!==sidebarOwner){archivedOwner.current=sidebarOwner;setArchived(readSidebarValue<unknown>(sidebarOwner,'archived-view',false)===true);return;}saveSidebarValue(sidebarOwner,'archived-view',archived);},[sidebarOwner,archived]);
   const [query, setQuery] = useState('');
+  const [expandedLists, setExpandedLists] = useState<Record<string, boolean>>({});
+  const FOLDER_SESSION_CAP = 10;
+  const locateCurrentSession = () => {
+    if (!selectedSessionId) return;
+    window.setTimeout(() => {
+      const node = document.querySelector<HTMLElement>('#session-sidebar .session-list [aria-current="true"]');
+      if (node) {
+        node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        flashReadingTarget(node);
+      }
+    }, 60);
+  };
   const [messageMatches, setMessageMatches] = useState<MessageSearchMatch[]>([]);
   const [nextMatchCursor, setNextMatchCursor] = useState<number | null>(null);
   const [searchingMessages, setSearchingMessages] = useState(false);
@@ -665,7 +678,30 @@ export function ConsolePage() {
     const recent = recentSessionOrder(items);
     const ordered = order ? applyProjectOrder(order, recent) : runningFirst(recent);
     const list: SidebarList = { id, ids: ordered.map(session => session.id) };
-    return ordered.map(session => renderSession(session, true, level, list));
+    if (query.trim() || expandedLists[id] || ordered.length <= FOLDER_SESSION_CAP) {
+      return <>
+        {ordered.map(session => renderSession(session, true, level, list))}
+        {expandedLists[id] && ordered.length > FOLDER_SESSION_CAP && !query.trim() ? (
+          <li><button type="button" className="btn ghost small sidebar-more-btn"
+            onClick={() => setExpandedLists(prev => ({ ...prev, [id]: false }))}>
+            {t('sidebar.showLess')}
+          </button></li>
+        ) : null}
+      </>;
+    }
+    const visible = ordered.slice(0, FOLDER_SESSION_CAP);
+    if (selectedSessionId && !visible.some(s => s.id === selectedSessionId)) {
+      const cur = ordered.find(s => s.id === selectedSessionId);
+      if (cur) visible.push(cur);
+    }
+    const hidden = Math.max(0, ordered.length - visible.length);
+    return <>
+      {visible.map(session => renderSession(session, true, level, list))}
+      {hidden > 0 ? <li><button type="button" className="btn ghost small sidebar-more-btn"
+        onClick={() => setExpandedLists(prev => ({ ...prev, [id]: true }))}>
+        {t('sidebar.showMore', { count: hidden })}
+      </button></li> : null}
+    </>;
   }
 
   function renderCollection(folder: SessionCollection) {
@@ -839,6 +875,14 @@ export function ConsolePage() {
               <Icon name="listCheck" size={16} />
             </button>
           </div>
+          {selectedSessionId ? <div className="agy-status-filters">
+            <button type="button" className="agy-filter-pill sidebar-locate-pill"
+              title={t('sidebar.locateCurrent')} aria-label={t('sidebar.locateCurrent')}
+              onClick={locateCurrentSession}>
+              <Icon name="target" size={11} />
+              <span>{t('sidebar.locateCurrent')}</span>
+            </button>
+          </div> : null}
           {selecting ? <div className="sidebar-selection" aria-label={t('collections.multiSelect')}>
             <div className="sidebar-selection-status">
               <span role="status">{t('collections.selectedCount', { count: selection.size })}</span>

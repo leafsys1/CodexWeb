@@ -1552,6 +1552,10 @@ export const en = {
   'reading.libraryBack': 'Back to list',
   'reading.libraryCount': '{count} saved',
   'reading.turnNumber': 'Turn {n}',
+  'sidebar.locateCurrent': 'Locate',
+  'sidebar.showMore': 'Show {count} more',
+  'sidebar.showLess': 'Show fewer',
+  'agy.goalBusyResumeHint': 'A turn is currently running — you can save edits now, and resume once the reply finishes.',
 } as const;
 
 export type MessageKey = keyof typeof en;

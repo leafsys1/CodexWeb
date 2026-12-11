@@ -767,7 +767,7 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
         {snapshot ? <div className="session-header-actions">
           <ReadingNavigatorButton scroller={transcript} sessionKey={agySessionKey} turns={navigatorTurns} onOpenLibrary={() => setLibraryOpen(true)} />
           <ReadingStudioButton onOpenLibrary={() => setLibraryOpen(true)} />
-          <button type="button" className="btn ghost icon small" title={t('outline.title')} aria-label={t('outline.title')}
+          <button type="button" className="btn ghost icon small hide-mobile" title={t('outline.title')} aria-label={t('outline.title')}
             aria-pressed={outline} onClick={() => setOutline(value => !value)}><Icon name="search" /></button>
           <AgySubagentsButton sessionId={id} running={snapshot.busy} root={root} folder={relative}
             active={subscribed} hasHint={hasSubagentHint} />
@@ -1084,13 +1084,18 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
             {t('common.save')}
           </button>
           <button type="button" className="btn primary" disabled={working || Boolean(snapshot?.busy) || !goalDraft.trim()}
+            title={snapshot?.busy ? t('agy.goalBusyResumeHint') : undefined}
             onClick={() => void submitGoal(undefined, true)}>
             {t(goal ? 'goal.resume' : 'agy.goalStart')}
           </button>
         </>}
       </>}>
       <p className="muted" style={{ marginTop: 0 }}>
-        {t(snapshot?.busy && goal?.status === 'active' ? 'agy.goalEditRunningHint' : 'agy.goalBody')}
+        {t(snapshot?.busy && goal?.status === 'active'
+          ? 'agy.goalEditRunningHint'
+          : snapshot?.busy
+            ? 'agy.goalBusyResumeHint'
+            : 'agy.goalBody')}
       </p>
       {goal ? <p className="agy-goal-progress-line">
         <span className={`badge agy-goal-status-badge status-${goal.status}`}>{t(`agy.goalStatus.${goal.status}`)}</span>

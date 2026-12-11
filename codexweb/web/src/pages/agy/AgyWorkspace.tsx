@@ -7,6 +7,7 @@ import { Menu } from '../../components/Menu';
 import { PanelResizer } from '../../components/PanelResizer';
 import { useSessionSidebarWidth } from '../../components/panelSizing';
 import { ConfirmDialog, ErrorAlert, Modal, Spinner } from '../../components/ui';
+import { flashReadingTarget } from '../../readingKnowledge';
 import { fmtRelative } from '../../format';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
@@ -227,7 +228,43 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
   const [query, setQuery] = useState('');
   const [archived, setArchived] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [expandedLists, setExpandedLists] = useState<Record<string, boolean>>({});
   const [dialog, setDialog] = useState<CreateDialog | null>(null);
+  const FOLDER_SESSION_CAP = 10;
+  const sliceFolderSessions = (listKey: string, list: AgySession[]) => {
+    if (query.trim() || expandedLists[listKey] || list.length <= FOLDER_SESSION_CAP) {
+      return { visible: list, hidden: 0 };
+    }
+    const visible = list.slice(0, FOLDER_SESSION_CAP);
+    if (active && !visible.some(s => s.sessionId === active)) {
+      const activeItem = list.find(s => s.sessionId === active);
+      if (activeItem) visible.push(activeItem);
+    }
+    return { visible, hidden: Math.max(0, list.length - visible.length) };
+  };
+  const locateCurrentSession = () => {
+    if (!active) return;
+    const targetProject = projectBySessionId.get(active);
+    if (targetProject) {
+      let cur: ConsoleProject | undefined = targetProject;
+      while (cur) {
+        setNodeExpanded(cur.id, true);
+        cur = cur.parentId ? effectiveProjectsById.get(cur.parentId) : undefined;
+      }
+    }
+    const targetGroup = effectiveProjectGroups.find(g => g.sessionIds.includes(active));
+    if (targetGroup) {
+      setNodeExpanded(`pg:${targetGroup.id}`, true);
+      if (targetGroup.parentGroupId) setNodeExpanded(`pg:${targetGroup.parentGroupId}`, true);
+    }
+    window.setTimeout(() => {
+      const node = document.querySelector<HTMLElement>('#agy-sidebar .session-list [aria-current="true"]');
+      if (node) {
+        node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        flashReadingTarget(node);
+      }
+    }, 60);
+  };
   const [renameDraft, setRenameDraft] = useState('');
   const [renameBusy, setRenameBusy] = useState(false);
   const [mobile, setMobile] = useState(false);
@@ -1199,7 +1236,21 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
       </div>
       <div className="agy-group-sessions" hidden={!expanded}>
         {childGroups.map(child => renderProjectGroup(child, project, 2))}
-        {groupSessions.map(session => renderSession(session, nodeKey, siblingIds))}
+        {(() => {
+          const { visible, hidden } = sliceFolderSessions(nodeKey, groupSessions);
+          return <>
+            {visible.map(session => renderSession(session, nodeKey, siblingIds))}
+            {hidden > 0 ? <button type="button" className="btn ghost small sidebar-more-btn"
+              onClick={() => setExpandedLists(prev => ({ ...prev, [nodeKey]: true }))}>
+              {t('sidebar.showMore', { count: hidden })}
+            </button> : expandedLists[nodeKey] && groupSessions.length > FOLDER_SESSION_CAP && !query.trim() ? (
+              <button type="button" className="btn ghost small sidebar-more-btn"
+                onClick={() => setExpandedLists(prev => ({ ...prev, [nodeKey]: false }))}>
+                {t('sidebar.showLess')}
+              </button>
+            ) : null}
+          </>;
+        })()}
         {!groupSessions.length && !childGroups.length && !archived && statusFilter === 'all' ? <p className="muted agy-group-empty">{t('agy.group.empty')}</p> : null}
       </div>
     </div>;
@@ -1300,7 +1351,21 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
       </div>
       <div id={controls} className="agy-project-sessions" hidden={!expanded}>
         {pGroups.map(grp => renderProjectGroup(grp, project, 1))}
-        {sessions.map(session => renderSession(session, project.id, siblingIds))}
+        {(() => {
+          const { visible, hidden } = sliceFolderSessions(project.id, sessions);
+          return <>
+            {visible.map(session => renderSession(session, project.id, siblingIds))}
+            {hidden > 0 ? <button type="button" className="btn ghost small sidebar-more-btn"
+              onClick={() => setExpandedLists(prev => ({ ...prev, [project.id]: true }))}>
+              {t('sidebar.showMore', { count: hidden })}
+            </button> : expandedLists[project.id] && sessions.length > FOLDER_SESSION_CAP && !query.trim() ? (
+              <button type="button" className="btn ghost small sidebar-more-btn"
+                onClick={() => setExpandedLists(prev => ({ ...prev, [project.id]: false }))}>
+                {t('sidebar.showLess')}
+              </button>
+            ) : null}
+          </>;
+        })()}
         {children.map(child => renderProjectTree(child, children, depth + 1))}
         {rows && !pGroups.length && !sessions.length && !children.length ? <p className="muted agy-project-empty">{t('projects.empty')}</p> : null}
       </div>
@@ -1369,6 +1434,14 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
               {item.id !== 'all' && item.count > 0 ? <small>{item.count}</small> : null}
             </button>
           ))}
+          {active ? (
+            <button type="button" className="agy-filter-pill sidebar-locate-pill"
+              title={t('sidebar.locateCurrent')} aria-label={t('sidebar.locateCurrent')}
+              onClick={locateCurrentSession}>
+              <Icon name="target" size={11} />
+              <span>{t('sidebar.locateCurrent')}</span>
+            </button>
+          ) : null}
         </div>
         {selecting && selectedIds.size > 0 ? <div className="agy-batch-bar">
           <button type="button" className="btn small" disabled={batchBusy}

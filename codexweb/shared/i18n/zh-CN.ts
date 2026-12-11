@@ -1537,4 +1537,8 @@ export const zhCN: Record<MessageKey, string> = {
   'reading.libraryBack': '返回列表',
   'reading.libraryCount': '已收藏 {count} 条',
   'reading.turnNumber': '第 {n} 轮',
+  'sidebar.locateCurrent': '定位当前',
+  'sidebar.showMore': '展开其余 {count} 条',
+  'sidebar.showLess': '收起',
+  'agy.goalBusyResumeHint': '当前正在执行回复，可先点「保存」；等本轮回复完成后即可点击「继续目标」。',
 };

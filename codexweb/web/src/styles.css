@@ -4616,3 +4616,18 @@ dialog.knowledge-library-dialog {
   margin: 0 auto;
   padding: 6px 4px 16px;
 }
+
+/* Sidebar scalability controls: per-folder fold pill & locate-current pill */
+.sidebar-more-btn {
+  width: 100%;
+  justify-content: flex-start;
+  min-height: 26px;
+  padding: 2px 8px;
+  margin-top: 2px;
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--muted);
+  border-radius: 6px;
+}
+.sidebar-locate-pill {
+  margin-left: auto;
+}
