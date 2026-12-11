@@ -243,6 +243,11 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   const [images, setImages] = useState<ImageInput[]>([]);
   const [localError, setLocalError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [working, setWorking] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [files, setFiles] = useState(false);
@@ -787,7 +792,17 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
             onClick={() => setActions(true)}><Icon name="more" /></button>
         </div> : null}
       </header>
-      {notice ? <div className="banners"><div className="alert" role="status"><Icon name="check" />{notice}</div></div> : null}
+      {notice ? (
+        <div className="banners">
+          <div className="alert" role="status">
+            <Icon name="check" />
+            <div className="alert-body">{notice}</div>
+            <button type="button" className="btn ghost icon small alert-close" onClick={() => setNotice(null)} aria-label={t('common.close')} title={t('common.close')}>
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+        </div>
+      ) : null}
       {outline ? <div className="agy-outline">
         <input type="search" aria-label={t('search.messages')} placeholder={t('search.messages')} value={find}
           onChange={event => setFind(event.target.value)} />

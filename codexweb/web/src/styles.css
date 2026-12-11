@@ -359,6 +359,24 @@ textarea:focus {
   flex: none;
   margin-top: 2px;
 }
+.alert-body {
+  flex: 1;
+  min-width: 0;
+}
+.alert-close {
+  flex: none;
+  margin: -3px -4px -3px auto;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  color: inherit;
+  opacity: .62;
+}
+.alert-close:hover {
+  opacity: 1;
+}
 .alert.error {
   background: var(--critical-wash);
   border-color: color-mix(in srgb, var(--critical) 35%, transparent);

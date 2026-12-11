@@ -5,7 +5,6 @@ import type { CommandResult, ConsoleProject, ConversationOutlineItem, EffectiveS
 import { ApiFailure, del, get, patch, post, qs } from '../../api';
 import { useAppActive, useNavigate, useLocation } from '../../router';
 import { useCodexStatus } from '../../codexStatus';
-import { TESTED_CODEX_VERSION, codexVersionMismatch } from '../../../../shared/codex.js';
 import { Menu, type MenuItem } from '../../components/Menu';
 import { ConfirmDialog, ErrorAlert, Spinner } from '../../components/ui';
 import { textMatches } from '../../components/HighlightedText';
@@ -127,6 +126,11 @@ export function SessionView({
   const [goalBusy, setGoalBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const locatedSearch = useRef('');
   const locatedSearchNode = useRef<HTMLElement | null>(null);
   const [liveJumpTarget, setLiveJumpTarget] = useState<string | null>(null);
@@ -579,32 +583,29 @@ export function SessionView({
           </div>
         </div>
 
-        {status && (status.state !== 'ready' || !status.signedIn || codexVersionMismatch(status.version)) || actionError || notice ? (
+        {status && (status.state !== 'ready' || !status.signedIn) || actionError || notice ? (
           <div className="banners">
             {status && status.state !== 'ready' ? (
               <div className="alert warn">
                 <Icon name="alert" />
-                {t('codex.unavailable', { state: t(`codex.state.${status.state}`) })}
+                <div className="alert-body">{t('codex.unavailable', { state: t(`codex.state.${status.state}`) })}</div>
               </div>
             ) : status && !status.signedIn ? (
               <div className="alert warn">
                 <Icon name="key" />
-                {t('codex.notSignedIn')}
-              </div>
-            ) : null}
-            {status && codexVersionMismatch(status.version) ? (
-              <div className="alert">
-                <Icon name="info" />
-                {t('codex.versionMismatch', { version: status.version ?? '?', tested: TESTED_CODEX_VERSION })}
+                <div className="alert-body">{t('codex.notSignedIn')}</div>
               </div>
             ) : null}
             {notice ? (
               <div className="alert" role="status">
                 <Icon name="check" />
-                {notice}
+                <div className="alert-body">{notice}</div>
+                <button type="button" className="btn ghost icon small alert-close" onClick={() => setNotice(null)} aria-label={t('common.close')} title={t('common.close')}>
+                  <Icon name="x" size={14} />
+                </button>
               </div>
             ) : null}
-            <ErrorAlert error={actionError} />
+            <ErrorAlert error={actionError} onDismiss={() => setActionError(null)} />
           </div>
         ) : null}
 
