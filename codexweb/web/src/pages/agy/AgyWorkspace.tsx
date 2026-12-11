@@ -521,12 +521,8 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
 
   const effectiveProjectsById = useMemo(() => new Map(effectiveProjects.map(p => [p.id, p])), [effectiveProjects]);
 
-  const topCollections = useMemo(
-    () => collections.filter(folder => !folder.projectId || !effectiveProjectsById.has(folder.projectId)),
-    [collections, effectiveProjectsById],
-  );
-
   const effectiveProjectGroups = useMemo(() => {
+    const serverById = new Map(collections.map(folder => [folder.id, folder]));
     const byId = new Map<string, AgyProjectGroup>();
     for (const folder of collections) {
       if (folder.projectId && effectiveProjectsById.has(folder.projectId)) {
@@ -543,15 +539,16 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
     }
     for (const local of localProjectGroups) {
       if (!effectiveProjectsById.has(local.projectId)) continue;
-      const server = byId.get(local.id);
+      const server = byId.get(local.id) ?? serverById.get(local.id);
       if (server) {
         byId.set(local.id, {
-          ...server,
+          id: local.id,
           name: local.name,
           projectId: local.projectId,
           parentGroupId: local.parentGroupId !== undefined ? local.parentGroupId : (server.parentGroupId ?? null),
           color: local.color ?? server.color ?? null,
           sessionIds: [...new Set([...local.sessionIds, ...server.sessionIds])],
+          createdAt: server.createdAt || local.createdAt || 0,
         });
       } else {
         byId.set(local.id, local);
@@ -568,6 +565,19 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
     });
     return list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.name.localeCompare(b.name));
   }, [collections, localProjectGroups, effectiveProjectsById]);
+
+  const effectiveProjectGroupIds = useMemo(
+    () => new Set(effectiveProjectGroups.map(g => g.id)),
+    [effectiveProjectGroups],
+  );
+
+  const topCollections = useMemo(
+    () => collections.filter(folder =>
+      !effectiveProjectGroupIds.has(folder.id) &&
+      (!folder.projectId || !effectiveProjectsById.has(folder.projectId)),
+    ),
+    [collections, effectiveProjectGroupIds, effectiveProjectsById],
+  );
 
   const projectGroupsByProject = useMemo(() => {
     const map = new Map<string, AgyProjectGroup[]>();
@@ -821,10 +831,10 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
     if (!ids.length || batchBusy) return;
     setBatchBusy(true);
     try {
-      await agyRequest('/sessions/batch-metadata', { ids, archived: true });
+      await agyRequest('/sessions/batch-metadata', { ids, archived: true, pinned: false });
       const idSet = new Set(ids);
       setRows(current => current?.map(row => idSet.has(row.sessionId)
-        ? { ...row, web: { ...row.web, archived: true } } : row) ?? current);
+        ? { ...row, web: { ...row.web, archived: true, pinned: false } } : row) ?? current);
     } catch (cause) {
       setError(cause);
     } finally {
@@ -963,9 +973,9 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
     if (!ids.length || batchBusy) return;
     setBatchBusy(true);
     try {
-      await agyRequest('/sessions/batch-metadata', { ids, archived: targetArchived });
+      await agyRequest('/sessions/batch-metadata', { ids, archived: targetArchived, ...(targetArchived ? { pinned: false } : {}) });
       setRows(current => current?.map(row => selectedIds.has(row.sessionId)
-        ? { ...row, web: { ...row.web, archived: targetArchived } } : row) ?? current);
+        ? { ...row, web: { ...row.web, archived: targetArchived, ...(targetArchived ? { pinned: false } : {}) } } : row) ?? current);
       setSelectedIds(new Set());
       setSelecting(false);
     } catch (cause) {
@@ -1619,7 +1629,8 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
       <button type="button" role="menuitem" onClick={() => {
         const target = sessionMenu.session;
         setSessionMenu(null);
-        void updateMetadata(target.sessionId, { archived: !target.web?.archived }).catch(setError);
+        const nextArchived = !target.web?.archived;
+        void updateMetadata(target.sessionId, { archived: nextArchived, ...(nextArchived ? { pinned: false } : {}) }).catch(setError);
       }}><Icon name="archive" size={14} />{t(sessionMenu.session.web?.archived ? 'session.unarchive' : 'session.archive')}</button>
       <button type="button" role="menuitem" className="danger-text" disabled={Boolean(sessionMenu.session.running)} onClick={() => {
         const target = sessionMenu.session;
