@@ -35,35 +35,57 @@ window.__ModuleLoader__.load({
           const mq = window.matchMedia('(max-width: 860px)');
           const mobileStyle = document.createElement('style');
           mobileStyle.textContent = `
-            #codexweb-dsh-mobile-open {
+            html, body, *, *::before, *::after {
+              -webkit-tap-highlight-color: transparent !important;
+            }
+            button, a, summary, [role="button"] {
+              touch-action: manipulation;
+            }
+            pre, table {
+              overscroll-behavior-x: contain;
+            }
+            #codexweb-dsh-mobile-open,
+            #codexweb-dsh-mobile-fade {
               display: none;
             }
             @media (max-width: 860px) {
-              html, body, * {
-                -webkit-tap-highlight-color: transparent !important;
-              }
               html[data-codexweb-mobile-composer="collapsed"] [class$="_composerSeat"]:not([class$="_composerHero"]) {
                 display: none !important;
               }
               html[data-codexweb-mobile-composer="collapsed"] [class$="_scrollBody"] {
-                padding-bottom: max(68px, calc(58px + env(safe-area-inset-bottom))) !important;
+                padding-bottom: max(76px, calc(66px + env(safe-area-inset-bottom))) !important;
+              }
+              #codexweb-dsh-mobile-fade[data-visible="1"] {
+                display: block;
+                position: fixed;
+                inset-inline: 0;
+                bottom: 0;
+                height: calc(66px + env(safe-area-inset-bottom));
+                pointer-events: none;
+                z-index: 9998;
+                background: linear-gradient(
+                  to top,
+                  var(--dsw-alias-bg-base, #ffffff) 0%,
+                  color-mix(in srgb, var(--dsw-alias-bg-base, #ffffff) 90%, transparent) 44%,
+                  transparent 100%
+                );
               }
               #codexweb-dsh-mobile-open[data-visible="1"] {
                 position: fixed;
                 left: 50%;
                 bottom: max(10px, env(safe-area-inset-bottom));
-                transform: translateX(-50%);
+                transform: translate3d(-50%, 0, 0);
                 z-index: 9999;
                 width: min(calc(100% - 36px), 340px);
                 height: 38px;
                 padding: 0 6px 0 15px;
                 border-radius: 999px;
-                border: 0.5px solid rgba(128, 128, 128, 0.25);
-                background: color-mix(in srgb, var(--dsw-alias-bg-base, #ffffff) 92%, transparent);
+                border: 0.5px solid rgba(128, 128, 128, 0.24);
+                background: color-mix(in srgb, var(--dsw-alias-bg-base, #ffffff) 96%, transparent);
                 backdrop-filter: blur(8px);
                 -webkit-backdrop-filter: blur(8px);
                 color: var(--dsw-alias-label-secondary, #6b7280);
-                box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+                box-shadow: 0 4px 18px rgba(0, 0, 0, 0.09), 0 1px 2px rgba(0, 0, 0, 0.04);
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
@@ -71,17 +93,16 @@ window.__ModuleLoader__.load({
                 font-size: 14px;
                 cursor: pointer;
                 will-change: transform, opacity;
-                -webkit-tap-highlight-color: transparent;
                 -webkit-user-select: none;
                 user-select: none;
-                transition: transform 0.2s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.2s ease;
+                transition: transform 0.22s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.22s ease;
               }
               #codexweb-dsh-mobile-open[data-deep="1"] {
-                transform: translateX(-50%) translateY(6px) scale(0.86);
+                transform: translate3d(-50%, 6px, 0) scale(0.9);
                 opacity: 0.48;
               }
               #codexweb-dsh-mobile-open:active {
-                transform: translateX(-50%) scale(0.97);
+                transform: translate3d(-50%, 0, 0) scale(0.97);
               }
               #codexweb-dsh-mobile-open .dsh-pill-trail {
                 width: 26px;
@@ -89,12 +110,21 @@ window.__ModuleLoader__.load({
                 border-radius: 999px;
                 display: grid;
                 place-items: center;
-                background: rgba(128, 128, 128, 0.1);
+                background: rgba(128, 128, 128, 0.09);
                 flex: none;
+              }
+            }
+            @media (prefers-reduced-motion: reduce) {
+              #codexweb-dsh-mobile-open {
+                transition: none !important;
               }
             }
           `;
           document.head.append(mobileStyle);
+
+          const fadeEl = document.createElement('div');
+          fadeEl.id = 'codexweb-dsh-mobile-fade';
+          fadeEl.setAttribute('aria-hidden', 'true');
 
           const openBtn = document.createElement('button');
           openBtn.id = 'codexweb-dsh-mobile-open';
@@ -102,7 +132,7 @@ window.__ModuleLoader__.load({
           openBtn.setAttribute('aria-label', '打开输入框');
           openBtn.innerHTML = '<span>输入消息…</span><span class="dsh-pill-trail" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg></span>';
 
-          document.body.append(openBtn);
+          document.body.append(fadeEl, openBtn);
 
           let collapsed = true;
           let hadSeat = false;
@@ -129,6 +159,7 @@ window.__ModuleLoader__.load({
               hadSeat = Boolean(seat);
               delete document.documentElement.dataset.codexwebMobileComposer;
               openBtn.dataset.visible = '0';
+              fadeEl.dataset.visible = '0';
               return;
             }
             if (!hadSeat) {
@@ -138,9 +169,11 @@ window.__ModuleLoader__.load({
             if (collapsed) {
               document.documentElement.dataset.codexwebMobileComposer = 'collapsed';
               openBtn.dataset.visible = '1';
+              fadeEl.dataset.visible = '1';
             } else {
               delete document.documentElement.dataset.codexwebMobileComposer;
               openBtn.dataset.visible = '0';
+              fadeEl.dataset.visible = '0';
             }
           };
 
@@ -282,6 +315,7 @@ window.__ModuleLoader__.load({
             window.removeEventListener('resize', schedule);
             window.visualViewport?.removeEventListener('resize', schedule);
             delete document.documentElement.dataset.codexwebMobileComposer;
+            fadeEl.remove();
             openBtn.remove();
             mobileStyle.remove();
           };

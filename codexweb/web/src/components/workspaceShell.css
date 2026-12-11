@@ -76,10 +76,17 @@
   color: var(--muted);
   text-decoration: none;
   touch-action: manipulation;
+  transition: background var(--dur-fast, 140ms) ease, color var(--dur-fast, 140ms) ease, transform 90ms ease;
 }
-.workspace-rail-action:hover {
-  background: var(--surface-2);
-  color: var(--ink);
+@media (hover: hover) {
+  .workspace-rail-action:hover {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+  .workspace-rail-action[type='button']:hover { background: var(--surface-2); }
+}
+.workspace-rail-action:active {
+  transform: scale(0.93);
 }
 .workspace-rail-action[type='button'] {
   padding: 0;
@@ -87,7 +94,6 @@
   background: transparent;
   cursor: pointer;
 }
-.workspace-rail-action[type='button']:hover { background: var(--surface-2); }
 .workspace-rail-action[aria-current='page'] {
   background: var(--surface-3);
   color: var(--ink);
@@ -256,8 +262,9 @@ dialog.workspace-settings[open] {
   border: 0;
   border-inline-start: 1px solid var(--border);
   border-radius: 0;
+  animation: applePanelIn var(--dur-med, 220ms) var(--ease-spring, cubic-bezier(0.32, 0.72, 0, 1));
 }
-dialog.workspace-settings::backdrop { background: rgb(8 9 12 / 36%); backdrop-filter: none; }
+dialog.workspace-settings::backdrop { background: rgb(8 9 12 / 36%); backdrop-filter: none; animation: appleFadeIn 180ms ease-out; }
 dialog.workspace-settings[open]:has(> .dialog-navigation) {
   grid-template-rows: auto auto minmax(0, 1fr);
 }
@@ -305,14 +312,19 @@ dialog.workspace-settings[open]:has(> .dialog-navigation) {
   width: 100%;
   padding: 8px 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--bg);
   color: var(--ink);
   text-align: start;
   font: inherit;
   cursor: pointer;
+  transition: background var(--dur-fast, 140ms) ease, transform 90ms ease;
 }
-.workspace-settings-entry:hover, .workspace-settings-entry:focus-visible { background: var(--surface-2); }
+@media (hover: hover) {
+  .workspace-settings-entry:hover { background: var(--surface-2); }
+}
+.workspace-settings-entry:focus-visible { background: var(--surface-2); }
+.workspace-settings-entry:active { transform: scale(0.985); }
 .workspace-identity { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 .workspace-signout { color: var(--critical); }
 .workspace-admin-unlock .auth-card { width: 100%; max-width: none; }

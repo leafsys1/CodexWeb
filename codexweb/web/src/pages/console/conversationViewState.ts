@@ -71,6 +71,7 @@ export function useConversationPosition(id: string, initialJump = false) {
   const atBottom = useRef(!saved && !initialJump);
   const hasNewerPage = useRef(false);
   const saveTimer = useRef(0);
+  const smoothJumpUntil = useRef(0);
 
   useEffect(() => () => window.clearTimeout(saveTimer.current), []);
 
@@ -84,6 +85,8 @@ export function useConversationPosition(id: string, initialJump = false) {
   function onScroll(el: HTMLDivElement, hasNewer: boolean, transientJump = false) {
     if (!active || !el.clientHeight || restoring.current || jumpingToLatest.current || transientJump) return;
     const reachedLatest = !hasNewer && el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+    if (reachedLatest) smoothJumpUntil.current = 0;
+    if (Date.now() < smoothJumpUntil.current) return;
     follow(reachedLatest);
     if (reachedLatest) {
       window.clearTimeout(saveTimer.current);
@@ -116,7 +119,18 @@ export function useConversationPosition(id: string, initialJump = false) {
     savePosition(id, null);
     setResumeEntryId(undefined);
     const el = scroller.current;
-    if (el?.clientHeight && !hasNewerPage.current) el.scrollTop = el.scrollHeight;
+    if (el?.clientHeight && !hasNewerPage.current) {
+      jumpingToLatest.current = false;
+      const reduceMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const dist = Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop);
+      if (!reduceMotion && dist > 0 && dist < 2400 && typeof el.scrollTo === 'function') {
+        smoothJumpUntil.current = Date.now() + 1000;
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      } else {
+        smoothJumpUntil.current = 0;
+        el.scrollTop = el.scrollHeight;
+      }
+    }
   }, [follow, id]);
 
   function sync(loaded: boolean, hasNewer: boolean, transientJump = false) {

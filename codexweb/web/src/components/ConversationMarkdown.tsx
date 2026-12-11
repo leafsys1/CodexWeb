@@ -42,7 +42,11 @@ export function ConversationMarkdown({ text, workspace, visualItemId, visualRead
         void copyToClipboard(pre.querySelector('code')?.textContent ?? pre.textContent ?? '').then((ok) => {
           if (!ok) return;
           btn.textContent = t('common.copied');
-          setTimeout(() => (btn.textContent = t('common.copy')), 1400);
+          btn.classList.add('copied');
+          setTimeout(() => {
+            btn.textContent = t('common.copy');
+            btn.classList.remove('copied');
+          }, 1400);
         });
       });
       pre.appendChild(btn);

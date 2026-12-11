@@ -251,6 +251,7 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   const [showLatest, setShowLatest] = useState(false);
   const showLatestRef = useRef(false);
   const scrollFrameRef = useRef(0);
+  const smoothJumpUntilRef = useRef(0);
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_WINDOW);
   const prependScrollHeight = useRef<number | null>(null);
   const { snapshot, error, connected, action, appendOptimistic, rollbackOptimistic, retry } = useAgySession(id, onChange, onGatewayError, subscribed);
@@ -768,6 +769,8 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
           scrollFrameRef.current = requestAnimationFrame(() => {
             scrollFrameRef.current = 0;
             const atBottom = element.scrollHeight - element.clientHeight - element.scrollTop < 72;
+            if (atBottom) smoothJumpUntilRef.current = 0;
+            if (Date.now() < smoothJumpUntilRef.current) return;
             follow.current = atBottom;
             const nextShow = !atBottom && element.scrollHeight > element.clientHeight + 120;
             if (showLatestRef.current !== nextShow) {
@@ -809,7 +812,15 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
             follow.current = true;
             showLatestRef.current = false;
             setShowLatest(false);
-            element.scrollTop = element.scrollHeight;
+            const reduceMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+            const dist = Math.max(0, element.scrollHeight - element.clientHeight - element.scrollTop);
+            if (!reduceMotion && dist > 0 && dist < 2400 && typeof element.scrollTo === 'function') {
+              smoothJumpUntilRef.current = Date.now() + 1000;
+              element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' });
+            } else {
+              smoothJumpUntilRef.current = 0;
+              element.scrollTop = element.scrollHeight;
+            }
           }
         }} /> : null}
         {snapshot ? <AskInSideChat transcript={transcript} onAsk={quote => openSideChat(undefined, quote)} /> : null}
