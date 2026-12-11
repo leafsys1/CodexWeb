@@ -1,6 +1,6 @@
 import { attachMainFiles, clearSentDraft, mainComposer, setMainDraftField, updateMainComposer, useMainComposer } from './mainChatDraft';
 import { useAutoGrowTextarea } from '../../components/useAutoGrowTextarea';
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import type { ContextWindowUsage, EffectiveSettings, ModelInfo, PromptQueueState, SavedPrompt, SessionInfo, SessionSettings, SkillInfo } from '../../../../shared/api.js';
 import { AttachButton, AttachmentChip, AttachmentProgress, pasteAttachments, type Attachment } from './ComposerAttachments';
 export type { Attachment } from './ComposerAttachments';
@@ -60,6 +60,9 @@ export function Composer({
   onClientCommand,
   onRemoveQueued,
   onResumeQueue,
+  textareaRef,
+  mobileCollapsed = false,
+  onAfterSend,
 }: {
   session: SessionInfo;
   projectRoot?: string;
@@ -88,6 +91,9 @@ export function Composer({
   onClientCommand: (cmd: ClientCommand) => void;
   onRemoveQueued: (id: string) => Promise<void>;
   onResumeQueue: () => Promise<void>;
+  textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  mobileCollapsed?: boolean;
+  onAfterSend?: () => void;
 }) {
   const { t } = useI18n();
   const { draft, upload:uploading, sending:busy, error }=useMainComposer(session.id);
@@ -100,7 +106,8 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
   const [menuIndex, setMenuIndex] = useState(0);
   const [menuDismissed, setMenuDismissed] = useState(false);
-  const textarea = useRef<HTMLTextAreaElement>(null);
+  const internalTextarea = useRef<HTMLTextAreaElement>(null);
+  const textarea = textareaRef ?? internalTextarea;
   const promptHistory = usePromptHistory(session.id, textarea, setText, setError);
   const lastEditEscape=useRef(0);
   const menuList = useRef<HTMLUListElement>(null);
@@ -180,6 +187,7 @@ export function Composer({
     try {
       await fn();
       clear();
+      onAfterSend?.();
     } catch (err) {
       setError(err);
     } finally {
@@ -275,7 +283,7 @@ export function Composer({
   const sendDisabled = busy || !!uploading || (isCommand ? trimmed.length < 2 : Boolean(disabledReason) || (!trimmed && !hasExtras));
 
   return (
-    <div className="composer">
+    <div className={`composer${mobileCollapsed ? ' mobile-composer-collapsed' : ''}`}>
       <div className="composer-inner">
         {queue.queue.length > 0 ? (
           <div className="queue-list" aria-label={t('queue.title')}>
@@ -428,19 +436,21 @@ export function Composer({
                 </button>
               </>
             ) : null}
-            {canStopExecution ? <button type="button" className="btn small danger stop-btn" disabled={busy || !!disabledReason} onClick={() => void run(onStop, () => {})} aria-label={t('composer.stop')} title={t('composer.stop')}>
-              <Icon name="stop" size={14} />
+            {canStopExecution ? <button type="button" className="stop-btn" disabled={busy || !!disabledReason} onClick={() => void run(onStop, () => {})} aria-label={t('composer.stop')} title={t('composer.stop')}>
+              <Icon name="stop" size={16} />
             </button> : null}
-            <button
-              type="button"
-              className={`send-btn ${running && !sendsSteer && !isCommand ? 'queue' : ''}`}
-              onClick={() => void submit('send')}
-              disabled={sendDisabled}
-              aria-label={sendLabel}
-              title={`${sendLabel} · ${t('composer.hint')}`}
-            >
-              <Icon name={isCommand ? 'terminal' : running && !sendsSteer ? 'layers' : 'arrowUp'} size={17} />
-            </button>
+            {!canStopExecution || !sendDisabled ? (
+              <button
+                type="button"
+                className={`send-btn ${running && !sendsSteer && !isCommand ? 'queue' : ''}`}
+                onClick={() => void submit('send')}
+                disabled={sendDisabled}
+                aria-label={sendLabel}
+                title={`${sendLabel} · ${t('composer.hint')}`}
+              >
+                <Icon name={isCommand ? 'terminal' : 'arrowUp'} size={17} />
+              </button>
+            ) : null}
           </div>
         </div>
         <ErrorAlert error={error} />

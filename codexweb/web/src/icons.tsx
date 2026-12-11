@@ -92,7 +92,11 @@ export function Icon({ name, size = 18, ...rest }: { name: IconName; size?: numb
       focusable="false"
       {...rest}
     >
-      <path d={PATHS[name]} />
+      {name === 'stop' ? (
+        <rect x="7" y="7" width="10" height="10" rx="2.4" fill="currentColor" stroke="none" />
+      ) : (
+        <path d={PATHS[name]} />
+      )}
     </svg>
   );
 }

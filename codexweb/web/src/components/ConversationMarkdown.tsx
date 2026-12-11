@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { copyToClipboard } from '../clipboard';
 import { ImageViewer, type ImageSource } from './ImageViewer';
 import { FilePreviewDialog } from './FilePreviewDialog';
 import { filePreviewSource, type FilePreviewSource } from '../filePreview';
@@ -38,7 +39,8 @@ export function ConversationMarkdown({ text, workspace, visualItemId, visualRead
       btn.className = 'code-copy';
       btn.textContent = t('common.copy');
       btn.addEventListener('click', () => {
-        void navigator.clipboard?.writeText(pre.querySelector('code')?.textContent ?? pre.textContent ?? '').then(() => {
+        void copyToClipboard(pre.querySelector('code')?.textContent ?? pre.textContent ?? '').then((ok) => {
+          if (!ok) return;
           btn.textContent = t('common.copied');
           setTimeout(() => (btn.textContent = t('common.copy')), 1400);
         });

@@ -1,7 +1,8 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import type { ConsoleProject, FileEntry } from '../../../../shared/api.js';
 import { ApiFailure, uploadFiles } from '../../api';
 import { useSignedInKey } from '../../auth';
+import { copyToClipboard, registerCopyableMessage } from '../../clipboard';
 import { ConversationMarkdown } from '../../components/ConversationMarkdown';
 import { ReadableImage } from '../../components/ImageViewer';
 import { Menu } from '../../components/Menu';
@@ -17,8 +18,10 @@ import { ConversationOutlineRail, type OutlineRailItem } from '../console/Conver
 import { downloadText } from '../console/exportMarkdown';
 import { FilesPanel } from '../console/FilesPanel';
 import { LatestMessagesButton } from '../console/LatestMessagesButton';
+import { MobileComposerPill, useMobileComposer } from '../../components/MobileComposerDock';
 import { validTime } from '../console/messageTimes';
 import { AgyMentionDialog, AgySkillsDialog } from './AgyComposerDialogs';
+import { AgyConfigPicker } from './AgyConfigPicker';
 import { AgySecurityPresetButton } from './AgySecurityPreset';
 import { AgySideChatPanel, type AgySideChatRequest } from './AgySideChatPanel';
 import { AgySubagentsButton } from './AgySubagentsPanel';
@@ -82,8 +85,46 @@ function CollapsibleThought({ role, text }: { role: 'thinking' | 'plan'; text?: 
   </details>;
 }
 
-const ConversationMessage = memo(function ConversationMessage({ item, sessionId, root, folder, onCopy, onEditRerun }: {
+/** Collect only each turn's final assistant output (excluding intermediate thinking/tool/narration steps). */
+function buildFinalOutputCopyMap(messages: AgyMessage[]): Map<string, string> {
+  const map = new Map<string, string>();
+  let i = 0;
+  while (i < messages.length) {
+    let end = i + 1;
+    while (end < messages.length && messages[end]!.role !== 'user') end++;
+    // Find the last non-empty assistant message in this turn, even if trailing thinking/plan/tool markers follow it.
+    let lastAssistant = -1;
+    for (let j = end - 1; j >= i; j--) {
+      const m = messages[j]!;
+      if (m.role === 'assistant' && m.text?.trim()) {
+        lastAssistant = j;
+        break;
+      }
+    }
+    if (lastAssistant >= 0) {
+      const trailing: AgyMessage[] = [];
+      for (let j = lastAssistant; j >= i; j--) {
+        const m = messages[j]!;
+        if (m.role === 'assistant') {
+          if (m.text?.trim()) trailing.push(m);
+        } else {
+          break;
+        }
+      }
+      if (trailing.length > 0) {
+        const last = trailing[0]!;
+        const fullText = trailing.reverse().map(m => m.text!.trim()).join('\n\n');
+        map.set(last.id, fullText);
+      }
+    }
+    i = end;
+  }
+  return map;
+}
+
+const ConversationMessage = memo(function ConversationMessage({ item, sessionId, root, folder, copyOutputText, onCopy, onEditRerun }: {
   item: AgyMessage; sessionId: string; root: string | null; folder: string | null;
+  copyOutputText?: string;
   onCopy: (text: string) => void;
   onEditRerun: (item: { id: string; text: string }) => void;
 }) {
@@ -103,7 +144,7 @@ const ConversationMessage = memo(function ConversationMessage({ item, sessionId,
     ? { at: item.timestamp, kind: item.role === 'user' ? 'started' : 'completed' } : null} />;
   if (item.role === 'user') {
     const isOptimistic = item.id.startsWith('optimistic-');
-    return <div className="msg-user-block agy-user">
+    return <div className="msg-user-block agy-user" ref={el => registerCopyableMessage(el, item.text)}>
       <div className="msg-user agy-plain">{item.text}{images}</div>
       <footer className="agy-message-footer">
         {item.text ? <>
@@ -122,10 +163,20 @@ const ConversationMessage = memo(function ConversationMessage({ item, sessionId,
       </footer>
     </div>;
   }
-  return <div className="msg-agent">
+  return <div className="msg-agent" ref={el => registerCopyableMessage(el, copyOutputText)}>
     {item.text ? <ConversationMarkdown text={item.text} workspace={{ root, base: folder }} /> : null}
     {images}
-    {time ? <footer className="agy-message-footer">{time}</footer> : null}
+    {copyOutputText || time ? <footer className="agy-message-footer">
+      {copyOutputText ? <button className={`btn ghost small msg-copy-pill${copied ? ' copied' : ''}`} type="button" title={t(copied ? 'common.copied' : 'common.copy')}
+        aria-label={t(copied ? 'common.copied' : 'common.copy')} onClick={() => {
+          void copyToClipboard(copyOutputText).then(ok => {
+            if (!ok) return;
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+          });
+        }}><Icon name={copied ? 'check' : 'copy'} size={14} /><span>{t(copied ? 'common.copied' : 'common.copy')}</span></button> : null}
+      {time}
+    </footer> : null}
   </div>;
 });
 
@@ -198,6 +249,8 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   const [deleting, setDeleting] = useState(false);
   const [composerDialog, setComposerDialog] = useState<'mention' | 'skills' | null>(null);
   const [showLatest, setShowLatest] = useState(false);
+  const showLatestRef = useRef(false);
+  const scrollFrameRef = useRef(0);
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_WINDOW);
   const prependScrollHeight = useRef<number | null>(null);
   const { snapshot, error, connected, action, appendOptimistic, rollbackOptimistic, retry } = useAgySession(id, onChange, onGatewayError, subscribed);
@@ -207,7 +260,17 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   const sendingRef = useRef(false);
   const picker = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const [composerReveal, setComposerReveal] = useState(0);
   useAutoGrowTextarea(textarea, draft.text, snapshot !== null && isCurrent);
+  const agyEmpty = Boolean(snapshot?.loaded && !snapshot.handoff && snapshot.messages.length === 0 && !snapshot.busy);
+  const mobileComposer = useMobileComposer({
+    sessionKey: `agy:${id}`,
+    loaded: Boolean(snapshot?.loaded),
+    isEmpty: agyEmpty,
+    transcriptRef: transcript,
+    textareaRef: textarea,
+    revealSignal: composerReveal,
+  });
 
   const relative = root && snapshot ? relativeWorkspacePath(root, snapshot.cwd) : null;
   const projectRoot = project && root ? `${root.replace(/[/\\]+$/, '')}/${project.path}` : undefined;
@@ -265,7 +328,7 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   }, []);
 
   const handleCopyPrompt = useCallback((text: string) => {
-    void navigator.clipboard?.writeText(text).then(() => setNotice(t('copy.done')));
+    void copyToClipboard(text).then(ok => { if (ok) setNotice(t('copy.done')); });
   }, [t]);
 
   const handleOpenEditRerun = useCallback((target: { id: string; text: string }) => {
@@ -539,6 +602,7 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
         enqueue: willQueue,
         steer: willSteer,
       });
+      mobileComposer.collapseAfterSend();
     } catch (cause) {
       if (optimisticId) rollbackOptimistic(optimisticId);
       setLocalError(cause);
@@ -581,6 +645,7 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
 
   function attachPath(path: string) {
     setDraft(old => old.paths.includes(path) ? old : { ...old, paths: [...old.paths, path] });
+    setComposerReveal(n => n + 1);
   }
 
   function addSkill(skill: AgySkillInfo) {
@@ -627,6 +692,7 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   }
 
   const allMessages = snapshot?.messages ?? [];
+  const finalOutputCopy = useMemo(() => buildFinalOutputCopyMap(allMessages), [allMessages]);
   const hiddenCount = Math.max(0, allMessages.length - visibleLimit);
   // Memoize windowed transcript list independently from composer `draft` so typing is 60fps
   const renderedMessages = useMemo(() => {
@@ -641,14 +707,15 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
           else messageNodes.current.delete(item.id);
         }}>
         <ConversationMessage item={item} sessionId={id} root={root} folder={relative}
+          copyOutputText={finalOutputCopy.get(item.id)}
           onCopy={handleCopyPrompt} onEditRerun={handleOpenEditRerun} />
       </article>;
     });
-  }, [allMessages, visibleLimit, id, root, relative, handleCopyPrompt, handleOpenEditRerun]);
+  }, [allMessages, finalOutputCopy, visibleLimit, id, root, relative, handleCopyPrompt, handleOpenEditRerun]);
 
   const composerOptions = snapshot?.configOptions.filter(option => option.type === 'select' && Array.isArray(option.options)) ?? [];
-  const mode = composerOptions.find(option => option.category === 'mode' || option.id === 'mode') ?? composerOptions.at(-1);
   const canStopExecution = Boolean(snapshot?.busy || goal?.status === 'active');
+  const agyCollapsed = mobileComposer.collapsed && !(snapshot?.permissions.length);
   const primaryLabel = canSteerNow ? t('agy.steerSend') : (snapshot?.busy || snapshot?.queue.length) ? t('composer.queue') : t('composer.send');
 
   return <>
@@ -694,12 +761,20 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
           {item.text!.trim().slice(0, 140)}
         </button>)}</div>
       </div> : null}
-      <div className="transcript-area agy-transcript-area">
+      <div className={`transcript-area agy-transcript-area${agyCollapsed ? ' mobile-composer-reading' : ''}`}>
         <div className="transcript" ref={transcript} onScroll={event => {
           const element = event.currentTarget;
-          const atBottom = element.scrollHeight - element.clientHeight - element.scrollTop < 72;
-          follow.current = atBottom;
-          setShowLatest(!atBottom && element.scrollHeight > element.clientHeight + 120);
+          if (scrollFrameRef.current) return;
+          scrollFrameRef.current = requestAnimationFrame(() => {
+            scrollFrameRef.current = 0;
+            const atBottom = element.scrollHeight - element.clientHeight - element.scrollTop < 72;
+            follow.current = atBottom;
+            const nextShow = !atBottom && element.scrollHeight > element.clientHeight + 120;
+            if (showLatestRef.current !== nextShow) {
+              showLatestRef.current = nextShow;
+              setShowLatest(nextShow);
+            }
+          });
         }}>
           <div className="transcript-inner">
             {error ? <>
@@ -732,13 +807,26 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
           const element = transcript.current;
           if (element) {
             follow.current = true;
+            showLatestRef.current = false;
             setShowLatest(false);
             element.scrollTop = element.scrollHeight;
           }
         }} /> : null}
         {snapshot ? <AskInSideChat transcript={transcript} onAsk={quote => openSideChat(undefined, quote)} /> : null}
+        {snapshot && agyCollapsed ? (
+          <MobileComposerPill
+            dockRef={mobileComposer.dockRef}
+            onOpen={() => mobileComposer.openComposer(true)}
+            draftPreview={draft.text}
+            attachmentCount={images.length + draft.paths.length + draft.skills.length}
+            running={snapshot.busy}
+            canStop={canStopExecution}
+            stopDisabled={!connected || working || snapshot.cancelling}
+            onStop={() => void perform('cancel')}
+          />
+        ) : null}
       </div>
-      {snapshot ? <div className="composer">
+      {snapshot ? <div className={`composer${agyCollapsed ? ' mobile-composer-collapsed' : ''}`}>
         <div className="composer-inner">
           {subscribed && !connected && !error ? <Spinner label={t('agy.reconnecting')} /> : null}
           <ErrorAlert error={localError} />
@@ -794,7 +882,7 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
           <form className="composer-card" onSubmit={event => { event.preventDefault(); void send('auto'); }}
             onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
             onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void attach(Array.from(event.dataTransfer.files)); } }}>
-            <textarea ref={textarea} rows={2} value={draft.text} maxLength={200_000}
+            <textarea ref={textarea} rows={2} enterKeyHint="send" value={draft.text} maxLength={200_000}
               placeholder={snapshot.busy ? t('agy.steerPlaceholder') : t('agy.prompt')}
               aria-label={snapshot.busy ? t('agy.steerPlaceholder') : t('agy.prompt')}
               onChange={event => setDraft(old => ({ ...old, text: event.target.value }))}
@@ -824,52 +912,62 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
             <div className="composer-bar">
               <input type="file" hidden multiple ref={picker} accept={relative === null ? Array.from(imageTypes).join(',') : undefined}
                 onChange={pickAttachments} />
-              <button type="button" className="btn ghost small" disabled={!snapshot.loaded}
-                title={t(projectRoot ? 'projects.skills' : 'composer.useSkill')} aria-label={t(projectRoot ? 'projects.skills' : 'composer.useSkill')}
-                onClick={() => setComposerDialog('skills')}>
-                <Icon name="sparkle" size={15} /><span className="hide-mobile">{t(projectRoot ? 'projects.skills' : 'composer.useSkill')}</span>
-              </button>
-              {relative !== null ? <button type="button" className="btn ghost icon small" title={t('composer.mentionFile')}
-                aria-label={t('composer.mentionFile')} onClick={() => setComposerDialog('mention')}>
-                <Icon name="at" size={15} />
-              </button> : null}
               {relative !== null || imagesAllowed ? <button className="btn ghost icon small" type="button" disabled={attaching}
                 title={t('composer.attach')} aria-label={t('composer.attach')} onClick={() => picker.current?.click()}><Icon name="clip" /></button> : null}
-              {allCommands.length ? <Menu label={t('agy.commands')} icon="terminal" items={allCommands.map(command => ({
-                label: '/' + command.name,
-                onSelect: () => draftCommand(command.name),
-              }))} /> : null}
-              {goalAvailable ? <button type="button" className="btn small" aria-label={t('agy.goalMode')} title={t('agy.goalMode')}
-                disabled={!connected || !snapshot.loaded} onClick={openGoalEditor}>
-                <Icon name="target" size={15} /><span className="hide-mobile">{t('agy.goalMode')}</span>
-              </button> : null}
-              {composerOptions.map(option => <Fragment key={option.id}>
-                <select title={option.name} aria-label={option.name} value={option.currentValue}
-                  disabled={!connected || snapshot.busy || snapshot.configuring || working}
-                  onChange={event => void perform('config', { configId: option.id, value: event.target.value })}>
-                  {option.options.map(value => 'options' in value
-                    ? <optgroup key={value.name} label={value.name}>{value.options.map(item => <option key={item.value} value={item.value}>{item.name}</option>)}</optgroup>
-                    : <option key={value.value} value={value.value}>{value.name}</option>)}
-                </select>
-                {option === mode ? <AgySecurityPresetButton composer onGatewayError={onGatewayError} /> : null}
-              </Fragment>)}
-              {!mode ? <AgySecurityPresetButton composer onGatewayError={onGatewayError} /> : null}
+              <span className="agy-desktop-tools">
+                <button type="button" className="btn ghost small" disabled={!snapshot.loaded}
+                  title={t(projectRoot ? 'projects.skills' : 'composer.useSkill')} aria-label={t(projectRoot ? 'projects.skills' : 'composer.useSkill')}
+                  onClick={() => setComposerDialog('skills')}>
+                  <Icon name="sparkle" size={15} /><span className="hide-mobile">{t(projectRoot ? 'projects.skills' : 'composer.useSkill')}</span>
+                </button>
+                {relative !== null ? <button type="button" className="btn ghost icon small" title={t('composer.mentionFile')}
+                  aria-label={t('composer.mentionFile')} onClick={() => setComposerDialog('mention')}>
+                  <Icon name="at" size={15} />
+                </button> : null}
+                {allCommands.length ? <Menu label={t('agy.commands')} icon="terminal" items={allCommands.map(command => ({
+                  label: '/' + command.name,
+                  onSelect: () => draftCommand(command.name),
+                }))} /> : null}
+                {goalAvailable ? <button type="button" className="btn ghost small" aria-label={t('agy.goalMode')} title={t('agy.goalMode')}
+                  disabled={!connected || !snapshot.loaded} onClick={openGoalEditor}>
+                  <Icon name="target" size={15} /><span className="hide-mobile">{t('agy.goalMode')}</span>
+                </button> : null}
+              </span>
+              <span className="agy-mobile-tools">
+                <Menu label={t('composer.addContext')} icon="plus" items={[
+                  { label: t(projectRoot ? 'projects.skills' : 'composer.useSkill'), icon: 'sparkle', disabled: !snapshot.loaded, onSelect: () => setComposerDialog('skills') },
+                  ...(relative !== null ? [{ label: t('composer.mentionFile'), icon: 'at' as const, onSelect: () => setComposerDialog('mention') }] : []),
+                  ...(goalAvailable ? [{ label: t('agy.goalMode'), icon: 'target' as const, disabled: !connected || !snapshot.loaded, onSelect: openGoalEditor }] : []),
+                  ...allCommands.slice(0, 8).map(command => ({
+                    label: '/' + command.name,
+                    icon: 'terminal' as const,
+                    onSelect: () => draftCommand(command.name),
+                  })),
+                ]} />
+              </span>
+              <AgyConfigPicker
+                options={composerOptions}
+                disabled={!connected || snapshot.busy || snapshot.configuring || working}
+                onChange={(configId, value) => void perform('config', { configId, value })}
+                footer={<div className="agy-mobile-security-slot"><AgySecurityPresetButton composer onGatewayError={onGatewayError} /></div>}
+              />
+              <span className="agy-desktop-tools"><AgySecurityPresetButton composer onGatewayError={onGatewayError} /></span>
               {snapshot.usage ? <ContextWindowMeter usage={{ usedTokens: snapshot.usage.used, maxTokens: snapshot.usage.size }} /> : null}
               {attaching ? <Spinner /> : null}
               <span className="spacer" />
-              {snapshot.busy ? <button type="button" className="btn ghost small" disabled={!canSend || isSlash}
+              {snapshot.busy ? <button type="button" className="btn ghost small agy-queue-btn" disabled={!canSend || isSlash}
                 title={t('composer.queueHint')} onClick={() => void send('queue')}>
                 <Icon name="layers" size={14} /><span className="hide-mobile">{t('composer.queue')}</span>
               </button> : null}
-              {canStopExecution ? <button className="btn small danger stop-btn" type="button"
+              {canStopExecution ? <button className="stop-btn" type="button"
                 title={t('composer.stop')} aria-label={t('composer.stop')}
                 disabled={!connected || working || snapshot.cancelling} onClick={() => void perform('cancel')}>
-                <Icon name="stop" size={14} />
+                <Icon name="stop" size={16} />
               </button> : null}
-              <button className={`send-btn${!canSteerNow && (snapshot.busy || snapshot.queue.length) ? ' queue' : ''}`}
+              {!canStopExecution || canSend ? <button className={`send-btn${!canSteerNow && (snapshot.busy || snapshot.queue.length) ? ' queue' : ''}`}
                 type="submit" disabled={!canSend} aria-label={primaryLabel} title={primaryLabel}>
-                <Icon name={canSteerNow ? 'arrowUp' : (snapshot.busy || snapshot.queue.length) ? 'layers' : 'arrowUp'} size={17} />
-              </button>
+                <Icon name="arrowUp" size={17} />
+              </button> : null}
             </div>
           </form>
         </div>

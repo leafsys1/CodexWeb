@@ -116,8 +116,10 @@ export function ConversationOutlineRail({ blocks, revision, scroller, onJump, on
     if (!el) return;
     let frame = 0;
     const update = () => {
+      if (!rail.current || rail.current.clientHeight === 0) return;
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
+        if (!rail.current || rail.current.clientHeight === 0) return;
         const top = el.getBoundingClientRect().top + Math.min(150, el.clientHeight / 3);
         let id: number | null = null; let key: string | null = null; let isLive = false;
         for (const node of el.querySelectorAll<HTMLElement>('[data-outline-entry], [data-live-turn]')) {

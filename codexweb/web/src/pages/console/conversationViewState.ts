@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppActive } from '../../router';
 
 type ReadingPosition = { entryId?: number; offset: number; top: number };
@@ -70,8 +70,12 @@ export function useConversationPosition(id: string, initialJump = false) {
   const jumpingToLatest = useRef(false);
   const atBottom = useRef(!saved && !initialJump);
   const hasNewerPage = useRef(false);
+  const saveTimer = useRef(0);
+
+  useEffect(() => () => window.clearTimeout(saveTimer.current), []);
 
   const follow = useCallback((value: boolean) => {
+    if (atBottom.current === value) return;
     atBottom.current = value;
     setFollowing(value);
   }, []);
@@ -82,24 +86,30 @@ export function useConversationPosition(id: string, initialJump = false) {
     const reachedLatest = !hasNewer && el.scrollHeight - el.scrollTop - el.clientHeight < 8;
     follow(reachedLatest);
     if (reachedLatest) {
-      savePosition(id, null);
+      window.clearTimeout(saveTimer.current);
+      if (positions.get(id) !== null) savePosition(id, null);
       if (resumeEntryId !== undefined) setResumeEntryId(undefined);
       return;
     }
-    const top = el.getBoundingClientRect().top;
-    const anchor = Array.from(el.querySelectorAll<HTMLElement>('[data-entry-id]')).find(node => {
-      const rect = node.getBoundingClientRect();
-      return rect.height > 0 && rect.bottom > top && rect.top < top + el.clientHeight;
-    });
-    const entryId = Number(anchor?.dataset.entryId);
-    savePosition(id, {
-      entryId: Number.isSafeInteger(entryId) && entryId > 0 ? entryId : undefined,
-      offset: anchor ? anchor.getBoundingClientRect().top - top : 0,
-      top: el.scrollTop,
-    });
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      if (!el.isConnected || !el.clientHeight || restoring.current || jumpingToLatest.current) return;
+      const top = el.getBoundingClientRect().top;
+      const anchor = Array.from(el.querySelectorAll<HTMLElement>('[data-entry-id]')).find(node => {
+        const rect = node.getBoundingClientRect();
+        return rect.height > 0 && rect.bottom > top && rect.top < top + el.clientHeight;
+      });
+      const entryId = Number(anchor?.dataset.entryId);
+      savePosition(id, {
+        entryId: Number.isSafeInteger(entryId) && entryId > 0 ? entryId : undefined,
+        offset: anchor ? anchor.getBoundingClientRect().top - top : 0,
+        top: el.scrollTop,
+      });
+    }, 180);
   }
 
   const resetToLatest = useCallback(() => {
+    window.clearTimeout(saveTimer.current);
     restoring.current = false;
     jumpingToLatest.current = true;
     follow(true);

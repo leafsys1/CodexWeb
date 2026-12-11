@@ -28,6 +28,7 @@ import { SideChatPanel, type SideChatRequest } from './SideChatPanel';
 import { saveSidePanel, sidePanelState, useConversationPosition } from './conversationViewState';
 import { SubagentsButton } from './SubagentsPanel';
 import { LatestMessagesButton } from './LatestMessagesButton';
+import { MobileComposerPill, useMobileComposer } from '../../components/MobileComposerDock';
 
 type Started = { requestId: string; turnId: string | null };
 
@@ -366,6 +367,7 @@ export function SessionView({
 
   const attach = (e: FileEntry) => {
     addMainAttachment(session.id,{path:e.path,name:e.name,size:e.size??0});
+    setComposerReveal(n => n + 1);
   };
 
   // Pause the persistent objective before interrupting the current native turn.
@@ -471,6 +473,18 @@ export function SessionView({
   ];
 
   const isEmpty = stream.loaded && stream.entries.length === 0 && !stream.live;
+  const composerTextarea = useRef<HTMLTextAreaElement>(null);
+  const [composerReveal, setComposerReveal] = useState(0);
+  const draftText = useMainDraftField(session.id, 'text');
+  const mobileComposer = useMobileComposer({
+    sessionKey: session.id,
+    loaded: stream.loaded,
+    isEmpty,
+    transcriptRef: scroller,
+    textareaRef: composerTextarea,
+    revealSignal: composerReveal,
+  });
+  const hasMainAttachments = attachments.length + mentions.length;
 
   return (
     <AsyncQuestionsProvider key={session.id} sessionId={session.id} onAnswer={ctx.answerAsync}>
@@ -563,7 +577,7 @@ export function SessionView({
             <span>{searchTarget && !searchTarget.outline ? t('search.context', { query: searchTarget.query }) : t('outline.context')}</span>
           </div>
         ) : null}
-        <div className="transcript-area">
+        <div className={`transcript-area${mobileComposer.collapsed ? ' mobile-composer-reading' : ''}`}>
           <div
             className="transcript"
             ref={scroller}
@@ -603,6 +617,18 @@ export function SessionView({
               }} />
             : null}
           {canOpenSideChat ? <AskInSideChat transcript={scroller} onAsk={(quote) => openSideChat(undefined, quote)} /> : null}
+          {mobileComposer.collapsed ? (
+            <MobileComposerPill
+              dockRef={mobileComposer.dockRef}
+              onOpen={() => mobileComposer.openComposer(true)}
+              draftPreview={draftText}
+              attachmentCount={hasMainAttachments}
+              running={running}
+              canStop={running || goal?.status === 'active'}
+              stopDisabled={Boolean(disabledReason)}
+              onStop={() => void act(stopExecution)}
+            />
+          ) : null}
         </div>
 
         <Composer
@@ -640,12 +666,15 @@ export function SessionView({
           onResumeQueue={async () => {
             await post(`/api/sessions/${session.id}/queue/resume`);
           }}
+          textareaRef={composerTextarea}
+          mobileCollapsed={mobileComposer.collapsed}
+          onAfterSend={mobileComposer.collapseAfterSend}
         />
       </div>
       {sideRequest ? (
         <SideChatPanel parent={{ ...session, running }} models={models} workspaceRoot={workspaceRoot} request={sideRequest} onClose={closeSideChat} disabledReason={disabledReason} liveUpdates={liveUpdates} />
       ) : filesOpen && session.workspacePath !== null ? (
-        <FilesPanel panelId={`workspace-files-panel-${session.id}`} startPath={session.workspacePath} sessionId={session.id} workspaceRoot={workspaceRoot} onAttach={attach} onReference={entry => setMentions(prev => prev.some(x => x.path === entry.path) ? prev : [...prev, {path:entry.path,name:entry.name}])} onClose={() => {
+        <FilesPanel panelId={`workspace-files-panel-${session.id}`} startPath={session.workspacePath} sessionId={session.id} workspaceRoot={workspaceRoot} onAttach={attach} onReference={entry => { setMentions(prev => prev.some(x => x.path === entry.path) ? prev : [...prev, {path:entry.path,name:entry.name}]); setComposerReveal(n => n + 1); }} onClose={() => {
           setFilesVisible(false);
           requestAnimationFrame(() => document.getElementById(`session-files-toggle-${session.id}`)?.focus({ preventScroll: true }));
         }} />

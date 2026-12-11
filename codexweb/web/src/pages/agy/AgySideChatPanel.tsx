@@ -1,7 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { copyToClipboard, registerCopyableMessage } from '../../clipboard';
 import { ConversationMarkdown } from '../../components/ConversationMarkdown';
 import { ReadableImage } from '../../components/ImageViewer';
 import { MessageTime } from '../../components/MessageTime';
+import { MobileComposerPill, useMobileComposer } from '../../components/MobileComposerDock';
 import { PanelResizer } from '../../components/PanelResizer';
 import { usePanelWidth } from '../../components/panelSizing';
 import { ErrorAlert, Modal, Spinner } from '../../components/ui';
@@ -11,6 +13,7 @@ import { Icon } from '../../icons';
 import { ContextWindowMeter } from '../console/ContextWindowMeter';
 import { validTime } from '../console/messageTimes';
 import '../console/sideChat.css';
+import { AgyConfigPicker } from './AgyConfigPicker';
 import { AGY_API, agyRequest, agySessionPath, type AgySession, type AgySnapshot } from './api';
 import { CodexHandoffHistory } from './CodexHandoff';
 import { forgetAgySnapshot, useAgySession } from './useAgySession';
@@ -60,11 +63,46 @@ function withQuote(question: string, quote?: string) {
   return quote ? quote.split(/\r?\n/).map(line => `> ${line}`).join('\n') + '\n\n' + question : question;
 }
 
-const SideChatMessageItem = memo(function SideChatMessageItem({ item, sessionId, root, folder, onCopy, onEditRerun }: {
+function buildSideFinalOutputMap(messages: AgySnapshot['messages']): Map<string, string> {
+  const map = new Map<string, string>();
+  let i = 0;
+  while (i < messages.length) {
+    let end = i + 1;
+    while (end < messages.length && messages[end]!.role !== 'user') end++;
+    let lastAssistant = -1;
+    for (let j = end - 1; j >= i; j--) {
+      const m = messages[j]!;
+      if (m.role === 'assistant' && m.text?.trim()) {
+        lastAssistant = j;
+        break;
+      }
+    }
+    if (lastAssistant >= 0) {
+      const trailing: AgySnapshot['messages'] = [];
+      for (let j = lastAssistant; j >= i; j--) {
+        const m = messages[j]!;
+        if (m.role === 'assistant') {
+          if (m.text?.trim()) trailing.push(m);
+        } else {
+          break;
+        }
+      }
+      if (trailing.length > 0) {
+        const last = trailing[0]!;
+        map.set(last.id, trailing.reverse().map(m => m.text!.trim()).join('\n\n'));
+      }
+    }
+    i = end;
+  }
+  return map;
+}
+
+const SideChatMessageItem = memo(function SideChatMessageItem({ item, sessionId, root, folder, copyOutputText, onCopy, onEditRerun }: {
   item: AgySnapshot['messages'][number];
   sessionId: string;
   root: string | null;
   folder: string | null;
+  copyOutputText?: string;
   onCopy: (text: string) => void;
   onEditRerun: (target: { id: string; text: string }) => void;
 }) {
@@ -110,10 +148,20 @@ const SideChatMessageItem = memo(function SideChatMessageItem({ item, sessionId,
       </footer>
     </div>;
   }
-  return <div className="msg-agent">
+  return <div className="msg-agent" ref={el => registerCopyableMessage(el, copyOutputText)}>
     {item.text ? <ConversationMarkdown text={item.text} workspace={{ root, base: folder }} /> : null}
     {images}
-    {stamp ? <footer className="agy-message-footer">{stamp}</footer> : null}
+    {copyOutputText || stamp ? <footer className="agy-message-footer">
+      {copyOutputText ? <button className={`btn ghost small msg-copy-pill${copied ? ' copied' : ''}`} type="button" title={t(copied ? 'common.copied' : 'common.copy')}
+        aria-label={t(copied ? 'common.copied' : 'common.copy')} onClick={() => {
+          void copyToClipboard(copyOutputText).then(ok => {
+            if (!ok) return;
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+          });
+        }}><Icon name={copied ? 'check' : 'copy'} size={14} /><span>{t(copied ? 'common.copied' : 'common.copy')}</span></button> : null}
+      {stamp}
+    </footer> : null}
   </div>;
 });
 
@@ -143,6 +191,15 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
   const follow = useRef(true);
   const sendingRef = useRef(false);
   useAutoGrowTextarea(textarea, text, snapshot !== null);
+  const agySideEmpty = Boolean(snapshot?.loaded && !snapshot.handoff && snapshot.messages.length === 0 && !snapshot.busy);
+  const mobileComposer = useMobileComposer({
+    sessionKey: `agy-side:${sessionId}`,
+    loaded: Boolean(snapshot?.loaded),
+    isEmpty: agySideEmpty || Boolean(quote),
+    transcriptRef: transcript,
+    textareaRef: textarea,
+    revealSignal: quote ? quote.length : 0,
+  });
 
   useEffect(() => {
     if (initialPrompt) setText(initialPrompt);
@@ -189,6 +246,7 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
     }
     try {
       await action('prompt', { prompt: payload, images: [], enqueue: queueing });
+      mobileComposer.collapseAfterSend();
     } catch (cause) {
       if (optimisticId) rollbackOptimistic(optimisticId);
       setLocalError(cause);
@@ -199,7 +257,7 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
   }
 
   const handleCopyPrompt = useCallback((value: string) => {
-    void navigator.clipboard?.writeText(value);
+    void copyToClipboard(value);
   }, []);
 
   const handleOpenEditRerun = useCallback((target: { id: string; text: string }) => {
@@ -253,31 +311,49 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
     }
   }, [editRerunTarget, editRerunBusy, sessionId, parentId, snapshot?.busy, snapshot?.title, snapshot?.web?.title, onReplaced, onForked]);
 
-  const renderedSideMessages = useMemo(() => (snapshot?.messages ?? []).map(item => (
+  const sideMessages = snapshot?.messages ?? [];
+  const sideFinalCopy = useMemo(() => buildSideFinalOutputMap(sideMessages), [sideMessages]);
+  const renderedSideMessages = useMemo(() => sideMessages.map(item => (
     <SideChatMessageItem key={item.id} item={item} sessionId={sessionId} root={root} folder={folder}
+      copyOutputText={sideFinalCopy.get(item.id)}
       onCopy={handleCopyPrompt} onEditRerun={handleOpenEditRerun} />
-  )), [snapshot?.messages, sessionId, root, folder, handleCopyPrompt, handleOpenEditRerun]);
+  )), [sideMessages, sideFinalCopy, sessionId, root, folder, handleCopyPrompt, handleOpenEditRerun]);
 
   const composerOptions = snapshot?.configOptions.filter(option => option.type === 'select' && Array.isArray(option.options)) ?? [];
   const canSend = Boolean(connected && snapshot?.loaded && !snapshot.configuring && text.trim());
   const queueing = Boolean(snapshot?.busy || snapshot?.queue.length);
 
+  const agySideCollapsed = mobileComposer.collapsed && !(snapshot?.permissions.length);
+
   return <div className="side-chat-body">
-    <div className="transcript" ref={transcript} onScroll={event => {
-      const el = event.currentTarget;
-      follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 72;
-    }}>
-      <div className="transcript-inner">
-        {error ? <><ErrorAlert error={error} /><button type="button" className="btn small" onClick={retry}>{t('common.retry')}</button></> : null}
-        {!snapshot && !error ? <Spinner label={t('common.loading')} /> : null}
-        {snapshot?.handoff ? <CodexHandoffHistory id={sessionId} info={snapshot.handoff} /> : null}
-        {snapshot && !snapshot.handoff && !snapshot.messages.length && !error ? <p className="empty">{t('agy.sideChat.empty')}</p> : null}
-        {renderedSideMessages}
-        {snapshot?.error ? <p className="alert error" role="alert">{snapshot.error}</p> : null}
-        {snapshot?.busy ? <Spinner label={t('sessions.running')} /> : null}
+    <div className={`side-chat-transcript-area${agySideCollapsed ? ' mobile-composer-reading' : ''}`}>
+      <div className="transcript" ref={transcript} onScroll={event => {
+        const el = event.currentTarget;
+        follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 72;
+      }}>
+        <div className="transcript-inner">
+          {error ? <><ErrorAlert error={error} /><button type="button" className="btn small" onClick={retry}>{t('common.retry')}</button></> : null}
+          {!snapshot && !error ? <Spinner label={t('common.loading')} /> : null}
+          {snapshot?.handoff ? <CodexHandoffHistory id={sessionId} info={snapshot.handoff} /> : null}
+          {snapshot && !snapshot.handoff && !snapshot.messages.length && !error ? <p className="empty">{t('agy.sideChat.empty')}</p> : null}
+          {renderedSideMessages}
+          {snapshot?.error ? <p className="alert error" role="alert">{snapshot.error}</p> : null}
+          {snapshot?.busy ? <Spinner label={t('sessions.running')} /> : null}
+        </div>
       </div>
+      {snapshot && agySideCollapsed ? (
+        <MobileComposerPill
+          dockRef={mobileComposer.dockRef}
+          onOpen={() => mobileComposer.openComposer(true)}
+          draftPreview={text}
+          running={snapshot.busy}
+          canStop={snapshot.busy}
+          stopDisabled={!connected || working || snapshot.cancelling}
+          onStop={() => void perform('cancel')}
+        />
+      ) : null}
     </div>
-    {snapshot ? <div className="composer side-chat-composer">
+    {snapshot ? <div className={`composer side-chat-composer${agySideCollapsed ? ' mobile-composer-collapsed' : ''}`}>
       <div className="composer-inner">
         <ErrorAlert error={localError} />
         {snapshot.permissions.map(permission => <div className="alert warn agy-approval" key={permission.id}>
@@ -299,7 +375,7 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
           <p>{quote}</p>
         </div> : null}
         <form className="composer-card" onSubmit={event => { event.preventDefault(); void send(); }}>
-          <textarea ref={textarea} value={text} maxLength={200_000} placeholder={t('agy.sideChat.placeholder')}
+          <textarea ref={textarea} enterKeyHint="send" value={text} maxLength={200_000} placeholder={t('agy.sideChat.placeholder')}
             aria-label={t('agy.sideChat.placeholder')}
             onChange={event => setText(event.target.value)}
             onKeyDown={event => {
@@ -309,24 +385,21 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
               }
             }} />
           <div className="composer-bar">
-            {composerOptions.map(option => <select key={option.id}
-              title={snapshot.busy ? `${option.name} (${t('sessions.running')})` : option.name}
-              aria-label={option.name} value={option.currentValue}
+            <AgyConfigPicker
+              options={composerOptions}
               disabled={!connected || snapshot.busy || snapshot.configuring || working}
-              onChange={event => void perform('config', { configId: option.id, value: event.target.value })}>
-              {option.options.map(value => 'options' in value
-                ? <optgroup key={value.name} label={value.name}>{value.options.map(item => <option key={item.value} value={item.value}>{item.name}</option>)}</optgroup>
-                : <option key={value.value} value={value.value}>{value.name}</option>)}
-            </select>)}
+              onChange={(configId, value) => void perform('config', { configId, value })}
+            />
             {snapshot.usage ? <ContextWindowMeter usage={{ usedTokens: snapshot.usage.used, maxTokens: snapshot.usage.size }} /> : null}
             <span className="spacer" />
-            {snapshot.busy ? <button type="button" className="btn small" disabled={!connected || working || snapshot.cancelling}
+            {snapshot.busy ? <button type="button" className="stop-btn" disabled={!connected || working || snapshot.cancelling}
+              aria-label={t('sideChat.stop')} title={t('sideChat.stop')}
               onClick={() => void perform('cancel')}>
-              <Icon name="stop" size={14} />{t('sideChat.stop')}
+              <Icon name="stop" size={15} />
             </button> : null}
-            <button type="submit" className="btn primary small" disabled={!canSend}>
-              <Icon name={queueing ? 'listCheck' : 'send'} size={14} />{t(queueing ? 'composer.queue' : 'sideChat.send')}
-            </button>
+            {!snapshot.busy || canSend ? <button type="submit" className="send-btn" disabled={!canSend} aria-label={t(queueing ? 'composer.queue' : 'sideChat.send')} title={t(queueing ? 'composer.queue' : 'sideChat.send')}>
+              <Icon name="arrowUp" size={16} />
+            </button> : null}
           </div>
         </form>
       </div>

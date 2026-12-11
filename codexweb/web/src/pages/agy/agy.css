@@ -553,7 +553,7 @@
 }
 .agy-retained[data-current='false'] {
   visibility: hidden;
-  content-visibility: hidden;
+  contain: strict;
   pointer-events: none;
   z-index: 0;
 }
@@ -703,14 +703,56 @@
   .agy-console .sidebar-foot { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   .agy-session .composer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 }
+.agy-desktop-tools { display: contents; }
+.agy-mobile-tools,
+.agy-mobile-security-slot { display: none; }
+.picker-group-label {
+  padding: 6px 10px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.picker-footer-slot {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.picker-footer-slot .agy-security-trigger {
+  width: 100%;
+  justify-content: space-between;
+  border-radius: 10px;
+  min-height: 36px;
+}
+
 @media (max-width: 640px) {
-  .agy-session .session-head { padding: 4px 6px; gap: 4px; }
+  .agy-desktop-tools { display: none; }
+  .agy-mobile-tools { display: contents; }
+  .agy-mobile-security-slot { display: block; }
+  .agy-session .session-head { padding: 3px 8px; gap: 4px; min-height: 42px; }
   .agy-session .session-head .folder { display: none; }
-  .agy-session .session-head .titles > h2 { max-width: 100%; font-size: 14px; }
-  .agy-session .session-header-actions { gap: 3px; }
-  .agy-session .session-header-actions .btn.small { min-height: 34px; min-width: 34px; padding-inline: 7px; }
-  .agy-session .transcript { padding: 10px 10px 14px; }
-  .agy-session .composer { padding: 6px 8px max(10px, env(safe-area-inset-bottom)); }
+  .agy-session .session-head .titles > h2 { max-width: 100%; font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em; }
+  .agy-session .session-header-actions { gap: 2px; }
+  .agy-session .session-header-actions .btn.small {
+    min-height: 34px;
+    height: 34px;
+    min-width: 34px;
+    width: 34px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--muted);
+    box-shadow: none;
+    border-radius: 9px;
+  }
+  .agy-session .session-header-actions .btn.small[aria-pressed="true"],
+  .agy-session .session-header-actions .btn.small[aria-expanded="true"] {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+  .agy-session .transcript { padding: 14px 16px 18px; }
+  .agy-session .composer { padding: 4px 10px max(10px, env(safe-area-inset-bottom)); }
   .agy-session .composer-card textarea,
   .agy-console .side-chat-composer textarea,
   .agy-console .sidebar .search input,
@@ -719,25 +761,53 @@
   .agy-form select {
     font-size: max(16px, var(--reading-size, 16px));
   }
+  .agy-session .composer-card textarea {
+    min-height: 44px;
+    padding: 10px 14px 4px;
+  }
   .agy-session .composer-bar {
-    gap: 5px;
-    flex-wrap: wrap;
+    gap: 4px;
+    flex-wrap: nowrap;
     align-items: center;
+    padding: 4px 8px 6px;
   }
-  .agy-session .composer-bar select,
-  .agy-console .side-chat-composer .composer-bar select {
-    max-width: 112px;
-    min-height: 34px;
-    font-size: 13px;
-    padding-inline: 6px;
+  .agy-session .composer-bar .agy-queue-btn {
+    display: none;
   }
-  .agy-session .composer-bar .btn.small {
-    min-height: 34px;
-    padding-inline: 8px;
-  }
+  .agy-session .composer-bar .btn.small,
   .agy-session .composer-bar .btn.icon.small {
     min-width: 34px;
+    width: 34px;
     min-height: 34px;
+    height: 34px;
+    padding: 0;
+    border-radius: 999px;
+  }
+  .agy-session .composer-bar .picker {
+    max-width: min(56%, 200px);
+    min-width: 0;
+  }
+  .agy-session .composer-bar .picker > .chip-btn {
+    min-width: 0;
+    max-width: 100%;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border-color: transparent;
+    background: var(--surface-2);
+    font-size: 13px;
+  }
+  .agy-session .composer-bar .picker-model {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .agy-session .composer-bar .picker-effort {
+    display: none;
+  }
+  .agy-session .composer-bar .context-window-meter {
+    display: none;
   }
   .agy-goal-bar {
     padding: 8px 10px;

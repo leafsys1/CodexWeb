@@ -133,15 +133,17 @@ export const AGY_GROUP_COLORS = [
   { id: 'cyan', label: 'Cyan', hex: '#06b6d4' },
 ] as const;
 
-export function AgyGroupDialog({ projectName, initial, onClose, onSave }: {
+export function AgyGroupDialog({ projectName, parentGroupName, defaultColor, initial, onClose, onSave }: {
   projectName: string;
+  parentGroupName?: string;
+  defaultColor?: string | null;
   initial?: { name: string; color?: string | null };
   onClose: () => void;
   onSave: (value: { name: string; color: string | null }) => void;
 }) {
   const { t } = useI18n();
   const [name, setName] = useState(initial?.name ?? '');
-  const [color, setColor] = useState<string | null>(initial?.color ?? 'blue');
+  const [color, setColor] = useState<string | null>(initial?.color ?? defaultColor ?? 'blue');
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -151,7 +153,13 @@ export function AgyGroupDialog({ projectName, initial, onClose, onSave }: {
     onClose();
   }
 
-  return <Modal title={initial ? t('agy.group.rename') : t('agy.group.createInProject', { name: projectName })} onClose={onClose}>
+  const title = initial
+    ? t('agy.group.rename')
+    : parentGroupName
+      ? t('agy.group.createInGroup', { name: parentGroupName })
+      : t('agy.group.createInProject', { name: projectName });
+
+  return <Modal title={title} onClose={onClose}>
     <form onSubmit={submit}>
       <p className="muted" style={{ marginTop: 0 }}>{t('agy.group.hint')}</p>
       <div className="field">

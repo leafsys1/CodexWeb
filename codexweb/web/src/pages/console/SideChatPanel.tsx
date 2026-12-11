@@ -24,6 +24,7 @@ import { attachSideFiles, discardSideDraft, emptyDraft, sideComposer, updateSide
 import { forgetConversationView, saveSidePanel, sidePanelState, useConversationPosition } from './conversationViewState';
 import { RetainedConversation } from './RetainedConversation';
 import { LatestMessagesButton } from './LatestMessagesButton';
+import { MobileComposerPill, useMobileComposer } from '../../components/MobileComposerDock';
 import './sideChat.css';
 
 export interface SideChatRequest {
@@ -475,6 +476,7 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
       if (running && canSteer && mode !== 'queue' && !draft.attachments.length) await steerText(text);
       else await sendText(text, draft.attachments);
       if (sideComposer(session.id).draft === draft) updateSideComposer(session.id, { draft: emptyDraft });
+      mobileComposer.collapseAfterSend();
     } catch (error) { updateSideComposer(session.id, { error }); }
     finally { updateSideComposer(session.id, { sending: false }); }
   }
@@ -491,9 +493,18 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
 
   const sendsSteer = running && canSteer && !draft.attachments.length;
   const sendLabel = t(running && !sendsSteer ? 'composer.queue' : 'composer.send');
+  const sideEmpty = stream.loaded && !stream.entries.length && !running;
+  const mobileComposer = useMobileComposer({
+    sessionKey: `side:${session.id}`,
+    loaded: stream.loaded,
+    isEmpty: sideEmpty || Boolean(draft.quote),
+    transcriptRef: scroller,
+    textareaRef: input,
+    revealSignal: draft.quote ? draft.quote.length : 0,
+  });
 
   return <AsyncQuestionsProvider sessionId={session.id} onAnswer={ctx.answerAsync}>
-    <div className="side-chat-transcript-area">
+    <div className={`side-chat-transcript-area${mobileComposer.collapsed ? ' mobile-composer-reading' : ''}`}>
       <div className="side-chat-history transcript" ref={scroller}
         onScroll={event => position.onScroll(event.currentTarget, stream.hasNewer, !stream.loaded)}>
         <div className="transcript-inner">
@@ -511,8 +522,20 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
       {stream.loaded && (stream.hasNewer || !position.following)
         ? <LatestMessagesButton onClick={resetToLatest} />
         : null}
+      {mobileComposer.collapsed ? (
+        <MobileComposerPill
+          dockRef={mobileComposer.dockRef}
+          onOpen={() => mobileComposer.openComposer(true)}
+          draftPreview={draft.text}
+          attachmentCount={draft.attachments.length}
+          running={running}
+          canStop={running}
+          stopDisabled={busy || !!disabledReason}
+          onStop={() => void stop()}
+        />
+      ) : null}
     </div>
-    <form className="side-chat-composer composer" onSubmit={event => { event.preventDefault(); void submit(); }}>
+    <form className={`side-chat-composer composer${mobileComposer.collapsed ? ' mobile-composer-collapsed' : ''}`} onSubmit={event => { event.preventDefault(); void submit(); }}>
       {stream.queue.queue.length ? <div className="queue-list" aria-label={t('queue.title')}>
         <div className="queue-head"><Icon name="layers" size={14} />{t(stream.queue.paused ? 'queue.paused'
           : stream.queue.waitingForMemory ? 'queue.waitingForMemory'
@@ -571,10 +594,10 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
             aria-label={t('composer.queue')} title={t('composer.queueHint')}>
             <Icon name="layers" size={14} /><span className="phone-compact-label">{t('composer.queue')}</span>
           </button> : null}
-          {running ? <button className="btn ghost small" type="button" disabled={busy || !!disabledReason} onClick={() => void stop()} aria-label={t('sideChat.stop')} title={t('sideChat.stop')}><Icon name="stop" size={15} /></button> : null}
-          <button type="submit" className={`send-btn${running && !sendsSteer ? ' queue' : ''}`} disabled={sendDisabled} aria-label={sendLabel} title={`${sendLabel} · ${t('composer.hint')}`}>
-            <Icon name={running && !sendsSteer ? 'layers' : 'arrowUp'} size={17} />
-          </button>
+          {running ? <button className="stop-btn" type="button" disabled={busy || !!disabledReason} onClick={() => void stop()} aria-label={t('sideChat.stop')} title={t('sideChat.stop')}><Icon name="stop" size={16} /></button> : null}
+          {!running || !sendDisabled ? <button type="submit" className={`send-btn${running && !sendsSteer ? ' queue' : ''}`} disabled={sendDisabled} aria-label={sendLabel} title={`${sendLabel} · ${t('composer.hint')}`}>
+            <Icon name="arrowUp" size={17} />
+          </button> : null}
         </div>
       </div>
     </form>

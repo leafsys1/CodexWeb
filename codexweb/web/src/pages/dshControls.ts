@@ -26,6 +26,10 @@ function findMenuCommand(doc: Document, labels: Set<string>) {
 
 /** Drive the controls in the same-origin DSH iframe, including its own sign-in flow. */
 export async function openDshControl(frame: HTMLIFrameElement, control: DshControl, signal: AbortSignal): Promise<boolean> {
+  const docRoot = frame.contentDocument?.documentElement;
+  const wasHidden = docRoot?.dataset.codexwebHideSidebar === '1';
+  if (wasHidden && docRoot) delete docRoot.dataset.codexwebHideSidebar;
+  try {
   const deadline = performance.now() + 3000;
   let clicked: HTMLButtonElement | undefined;
   while (!signal.aborted && performance.now() < deadline) {
@@ -60,4 +64,7 @@ export async function openDshControl(frame: HTMLIFrameElement, control: DshContr
     await new Promise(resolve => setTimeout(resolve, 40));
   }
   return false;
+  } finally {
+    if (wasHidden && docRoot) docRoot.dataset.codexwebHideSidebar = '1';
+  }
 }

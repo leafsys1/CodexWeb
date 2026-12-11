@@ -1,6 +1,7 @@
 import type { MainDraft } from './mainChatDraft';
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ReadableImage } from '../../components/ImageViewer';
+import { copyToClipboard, registerCopyableMessage } from '../../clipboard';
 import { ConversationMarkdown } from '../../components/ConversationMarkdown';
 import type { ApprovalDecision, ApprovalInfo, AutoReview, ConversationOutlineItem, MediaRef, PendingQuestion, SessionInfo, TranscriptEntry, TurnEndData, TurnKind } from '../../../../shared/api.js';
 import type { FileUpdateChange, ThreadItem, TurnPlanStep, UserInput } from '../../../../shared/codex.js';
@@ -59,38 +60,43 @@ function Markdown({ text, ctx, visualItemId, visualReady }: { text: string; ctx:
   }} visualItemId={visualItemId} visualReady={visualReady} />;
 }
 
-function CopyText({ text }: { text: string }) {
+function CopyText({ text, showLabel = false }: { text: string; showLabel?: boolean }) {
   const { t } = useI18n();
   const [done, setDone] = useState(false);
   return (
     <button
       type="button"
-      className="btn ghost icon small msg-copy"
+      className={showLabel ? `btn ghost small msg-copy msg-copy-pill${done ? ' copied' : ''}` : `btn ghost icon small msg-copy${done ? ' copied' : ''}`}
       disabled={!text}
-      aria-label={t('common.copy')}
+      aria-label={t(done ? 'common.copied' : 'common.copy')}
       title={done ? t('common.copied') : t('common.copy')}
       onClick={() =>
-        void navigator.clipboard?.writeText(text).then(() => {
+        void copyToClipboard(text).then((ok) => {
+          if (!ok) return;
           setDone(true);
-          setTimeout(() => setDone(false), 1400);
+          setTimeout(() => setDone(false), 1500);
         })
       }
     >
-      <Icon name={done ? 'check' : 'copy'} size={15} />
+      <Icon name={done ? 'check' : 'copy'} size={14} />
+      {showLabel ? <span>{t(done ? 'common.copied' : 'common.copy')}</span> : null}
     </button>
   );
 }
 
-function MessageActions({ text, stamp, showTime = true, onEdit, editReason }: {
+function MessageActions({ text, stamp, showTime = true, showCopy = true, copyLabel = false, onEdit, editReason }: {
   text: string;
   stamp?: MessageStamp | null;
   showTime?: boolean;
+  showCopy?: boolean;
+  copyLabel?: boolean;
   onEdit?: () => void;
   editReason?: string;
 }) {
   const {t}=useI18n();
-  return <div className="message-actions">
-    <CopyText text={text} />
+  if (!showCopy && !onEdit && !editReason && (!showTime || !stamp)) return null;
+  return <div className={`message-actions${copyLabel ? ' always-visible' : ''}`}>
+    {showCopy ? <CopyText text={text} showLabel={copyLabel} /> : null}
     {onEdit || editReason ? (
       <button type="button" className="btn ghost icon small msg-edit" aria-label={editReason ?? t('turn.editMessage')}
         title={editReason ?? t('turn.editMessage')} aria-disabled={Boolean(editReason)} onClick={editReason ? undefined : onEdit}>
@@ -277,11 +283,20 @@ export const ItemView = memo(function ItemView({
         {questions.map((question, index) => <p key={index}>{question.title}</p>)}
       </div> : <AsyncQuestions sessionId={ctx.session.id} itemId={item.id} questions={questions} autoOpen={live && done} onAnswer={ctx.answerAsync} />}<MessageActions text={String(item.text ?? '')} stamp={stamp} /></div>;
       const finalMessage = final || item.phase === 'final_answer';
+      const replyText = String(item.text ?? '');
       return (
-        <div className="msg-agent">
-          <Markdown text={String(item.text ?? '')} ctx={ctx} visualItemId={item.id} visualReady={done} />
+        <div className="msg-agent" ref={el => registerCopyableMessage(el, finalMessage ? replyText : undefined)}>
+          <Markdown text={replyText} ctx={ctx} visualItemId={item.id} visualReady={done} />
           {partial ? <div className="muted">{t('turn.partial')}</div> : null}
-          {done || stamp ? <MessageActions text={String(item.text ?? '')} stamp={stamp} showTime={!finalMessage} /> : null}
+          {done || stamp ? (
+            <MessageActions
+              text={replyText}
+              stamp={stamp}
+              showTime={!finalMessage}
+              showCopy={finalMessage}
+              copyLabel={finalMessage}
+            />
+          ) : null}
         </div>
       );
     }

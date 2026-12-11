@@ -73,6 +73,7 @@ export interface AgyCollection {
   id: string;
   name: string;
   projectId?: string | null;
+  parentGroupId?: string | null;
   color?: string | null;
   createdAt: number;
   updatedAt: number;

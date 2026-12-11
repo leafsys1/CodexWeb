@@ -31,6 +31,7 @@ interface AgyProjectGroup {
   id: string;
   name: string;
   projectId: string;
+  parentGroupId?: string | null;
   color?: string | null;
   sessionIds: string[];
   createdAt: number;
@@ -48,7 +49,7 @@ type CreateDialog =
   | { kind: 'collect'; ids: string[] }
   | { kind: 'rename-collection'; folder: AgyCollection }
   | { kind: 'dissolve-collection'; folder: AgyCollection }
-  | { kind: 'create-group'; project: ConsoleProject }
+  | { kind: 'create-group'; project: ConsoleProject; parentGroup?: AgyProjectGroup }
   | { kind: 'rename-group'; group: AgyProjectGroup; project: ConsoleProject }
   | { kind: 'dissolve-group'; group: AgyProjectGroup };
 
@@ -76,6 +77,7 @@ function readProjectGroups(owner: string): AgyProjectGroup[] {
       id: rec.id,
       name: rec.name.trim(),
       projectId: rec.projectId,
+      parentGroupId: typeof rec.parentGroupId === 'string' && rec.parentGroupId ? rec.parentGroupId : null,
       color: typeof rec.color === 'string' ? rec.color : null,
       sessionIds,
       createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : 0,
@@ -86,6 +88,7 @@ function readProjectGroups(owner: string): AgyProjectGroup[] {
 
 type AgyDragItem =
   | { kind: 'project'; id: string }
+  | { kind: 'group'; id: string; projectId: string }
   | { kind: 'session'; id: string; groupKey: string };
 
 type AgyDropTarget = {
@@ -531,6 +534,7 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
           id: folder.id,
           name: folder.name,
           projectId: folder.projectId,
+          parentGroupId: folder.parentGroupId ?? null,
           color: folder.color ?? null,
           sessionIds: folder.sessionIds,
           createdAt: folder.createdAt || 0,
@@ -544,6 +548,8 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
         byId.set(local.id, {
           ...server,
           name: local.name,
+          projectId: local.projectId,
+          parentGroupId: local.parentGroupId !== undefined ? local.parentGroupId : (server.parentGroupId ?? null),
           color: local.color ?? server.color ?? null,
           sessionIds: [...new Set([...local.sessionIds, ...server.sessionIds])],
         });
@@ -551,7 +557,16 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
         byId.set(local.id, local);
       }
     }
-    return [...byId.values()].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.name.localeCompare(b.name));
+    // Enforce max 2 levels and same-project parent integrity
+    const list = [...byId.values()].map(grp => {
+      if (!grp.parentGroupId || grp.parentGroupId === grp.id) return grp.parentGroupId ? { ...grp, parentGroupId: null } : grp;
+      const parent = byId.get(grp.parentGroupId);
+      if (!parent || parent.projectId !== grp.projectId || parent.parentGroupId) {
+        return { ...grp, parentGroupId: null };
+      }
+      return grp;
+    });
+    return list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.name.localeCompare(b.name));
   }, [collections, localProjectGroups, effectiveProjectsById]);
 
   const projectGroupsByProject = useMemo(() => {
@@ -560,6 +575,28 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
       const list = map.get(grp.projectId) ?? [];
       list.push(grp);
       map.set(grp.projectId, list);
+    }
+    return map;
+  }, [effectiveProjectGroups]);
+
+  const topGroupsByProject = useMemo(() => {
+    const map = new Map<string, AgyProjectGroup[]>();
+    for (const grp of effectiveProjectGroups) {
+      if (grp.parentGroupId) continue;
+      const list = map.get(grp.projectId) ?? [];
+      list.push(grp);
+      map.set(grp.projectId, list);
+    }
+    return map;
+  }, [effectiveProjectGroups]);
+
+  const subgroupsByParent = useMemo(() => {
+    const map = new Map<string, AgyProjectGroup[]>();
+    for (const grp of effectiveProjectGroups) {
+      if (!grp.parentGroupId) continue;
+      const list = map.get(grp.parentGroupId) ?? [];
+      list.push(grp);
+      map.set(grp.parentGroupId, list);
     }
     return map;
   }, [effectiveProjectGroups]);
@@ -651,17 +688,20 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
     if (targetParentId) setNodeExpanded(targetParentId, true);
   }, [isProjectAncestor, rawProjectsById, owner, setNodeExpanded]);
 
-  const createProjectGroup = useCallback((targetProjectId: string, name: string, color: string | null) => {
+  const createProjectGroup = useCallback((targetProjectId: string, name: string, color: string | null, parentGroupId?: string | null) => {
     const id = 'grp_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
     const createdAt = Date.now();
-    const created: AgyProjectGroup = { id, name, projectId: targetProjectId, color, sessionIds: [], createdAt };
+    const safeParent = parentGroupId && !projectGroupById.get(parentGroupId)?.parentGroupId ? parentGroupId : null;
+    const created: AgyProjectGroup = { id, name, projectId: targetProjectId, parentGroupId: safeParent, color, sessionIds: [], createdAt };
     updateLocalProjectGroups(prev => [...prev, created]);
     setNodeExpanded(targetProjectId, true);
+    if (safeParent) setNodeExpanded(projectGroupNodeId(safeParent), true);
     setNodeExpanded(projectGroupNodeId(id), true);
-    void agyRequest<{ collections: AgyCollection[] }>('/collections', { action: 'create', id, name, projectId: targetProjectId, color })
-      .then(res => setCollections(res.collections))
+    void agyRequest<{ collections: AgyCollection[] }>('/collections', {
+      action: 'create', id, name, projectId: targetProjectId, parentGroupId: safeParent, color,
+    }).then(res => setCollections(res.collections))
       .catch(() => { /* local group persists immediately even before backend restart */ });
-  }, [updateLocalProjectGroups, setNodeExpanded]);
+  }, [projectGroupById, updateLocalProjectGroups, setNodeExpanded]);
 
   const renameProjectGroup = useCallback((groupId: string, name: string, color: string | null) => {
     updateLocalProjectGroups(prev => {
@@ -677,8 +717,38 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
       .catch(() => {});
   }, [projectGroupById, updateLocalProjectGroups]);
 
+  const reparentProjectGroup = useCallback((groupId: string, targetProjectId: string, targetParentGroupId: string | null) => {
+    const moving = projectGroupById.get(groupId);
+    if (!moving) return;
+    const childList = subgroupsByParent.get(groupId) ?? [];
+    // Cannot nest a group that already has child subgroups (strictly max 2 levels), or nest into itself / a level-2 group.
+    if (targetParentGroupId) {
+      const targetParent = projectGroupById.get(targetParentGroupId);
+      if (!targetParent || targetParent.id === groupId || targetParent.parentGroupId || childList.length > 0) return;
+    }
+    const nextProjectId = targetParentGroupId ? (projectGroupById.get(targetParentGroupId)?.projectId ?? targetProjectId) : targetProjectId;
+    const childIds = new Set(childList.map(c => c.id));
+    updateLocalProjectGroups(prev => {
+      const hasMoving = prev.some(g => g.id === groupId);
+      const base = hasMoving ? prev : [...prev, moving];
+      return base.map(g => {
+        if (g.id === groupId) return { ...g, projectId: nextProjectId, parentGroupId: targetParentGroupId };
+        if (childIds.has(g.id)) return { ...g, projectId: nextProjectId };
+        return g;
+      });
+    });
+    setNodeExpanded(nextProjectId, true);
+    if (targetParentGroupId) setNodeExpanded(projectGroupNodeId(targetParentGroupId), true);
+    void agyRequest<{ collections: AgyCollection[] }>('/collections', {
+      action: 'rename', id: groupId, name: moving.name, projectId: nextProjectId, parentGroupId: targetParentGroupId,
+    }).then(res => setCollections(res.collections)).catch(() => {});
+  }, [projectGroupById, subgroupsByParent, updateLocalProjectGroups, setNodeExpanded]);
+
   const dissolveProjectGroup = useCallback((groupId: string) => {
-    updateLocalProjectGroups(prev => prev.filter(g => g.id !== groupId));
+    // Promote any child subgroups safely to level-1 groups; conversations return to the project.
+    updateLocalProjectGroups(prev => prev
+      .filter(g => g.id !== groupId)
+      .map(g => g.parentGroupId === groupId ? { ...g, parentGroupId: null } : g));
     void agyRequest<{ collections: AgyCollection[] }>('/collections', { action: 'dissolve', id: groupId })
       .then(res => setCollections(res.collections))
       .catch(() => {});
@@ -735,13 +805,16 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
       id: group.id,
       name: group.name,
       projectId: group.projectId,
+      parentGroupId: group.parentGroupId ?? null,
       color: group.color ?? null,
       sessionIds: [sessionId],
     }).then(res => setCollections(res.collections)).catch(() => {});
   }, [collectionBySession, owner, setNodeExpanded, updateLocalProjectGroups]);
 
   const archiveGroupSessions = useCallback(async (group: AgyProjectGroup) => {
-    const ids = group.sessionIds.filter(sid => {
+    const childGroups = subgroupsByParent.get(group.id) ?? [];
+    const allIds = [...new Set([...group.sessionIds, ...childGroups.flatMap(c => c.sessionIds)])];
+    const ids = allIds.filter(sid => {
       const row = rows?.find(r => r.sessionId === sid);
       return row && !row.web?.archived;
     });
@@ -757,7 +830,7 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
     } finally {
       setBatchBusy(false);
     }
-  }, [rows, batchBusy]);
+  }, [rows, batchBusy, subgroupsByParent]);
 
   const assignSessionToProject = useCallback((sessionId: string, targetProjectId: string | null, insertRelative?: { targetId: string; after: boolean; siblingIds: string[] }) => {
     removeSessionFromProjectGroup(sessionId);
@@ -1019,27 +1092,50 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
     </div>;
   }
 
-  function renderProjectGroup(grp: AgyProjectGroup, project: ConsoleProject): ReactNode {
+  function renderProjectGroup(grp: AgyProjectGroup, project: ConsoleProject, level: 1 | 2): ReactNode {
     const nodeKey = projectGroupNodeId(grp.id);
     const groupSessions = sortGroupSessions(
       nodeKey,
       grp.sessionIds.map(sid => matchesById.get(sid)).filter((item): item is AgySession => Boolean(item)),
     );
-    const filteredOut = (statusFilter !== 'all' || archived || Boolean(term)) && !groupSessions.length
-      && !(term && !archived && statusFilter === 'all' && grp.name.toLocaleLowerCase().includes(term));
+    const childGroups = level === 1 ? (subgroupsByParent.get(grp.id) ?? []) : [];
+    const childMatchSessions = childGroups.flatMap(c =>
+      c.sessionIds.map(sid => matchesById.get(sid)).filter((item): item is AgySession => Boolean(item)),
+    );
+    const totalCount = groupSessions.length + childMatchSessions.length;
+    const runningCount = groupSessions.reduce((acc, s) => acc + (s.running ? 1 : 0), 0)
+      + childMatchSessions.reduce((acc, s) => acc + (s.running ? 1 : 0), 0);
+    const needsAttention = groupSessions.some(s => s.needsApproval) || childMatchSessions.some(s => s.needsApproval);
+    const nameMatchesTerm = Boolean(term && !archived && statusFilter === 'all' && (
+      grp.name.toLocaleLowerCase().includes(term)
+      || childGroups.some(c => c.name.toLocaleLowerCase().includes(term))
+    ));
+    const filteredOut = (statusFilter !== 'all' || archived || Boolean(term)) && totalCount === 0 && !nameMatchesTerm;
     if (filteredOut) return null;
     const expanded = expansion[nodeKey] !== false;
     const siblingIds = groupSessions.map(s => s.sessionId);
-    const runningCount = groupSessions.reduce((acc, s) => acc + (s.running ? 1 : 0), 0);
-    const needsAttention = groupSessions.some(s => s.needsApproval);
     const colorHex = (grp.color && GROUP_COLOR_HEX[grp.color]) || '#94a3b8';
     const menuOpen = groupMenu?.group.id === grp.id;
     const dropInside = dropTarget?.kind === 'group' && dropTarget.id === grp.id ? 'inside' : undefined;
-    return <div className="agy-group-block" key={grp.id} data-menu-open={menuOpen ? 'true' : 'false'}
+    const canAcceptDraggedGroup = (cur: AgyDragItem | null) => {
+      if (!cur || cur.kind !== 'group' || level !== 1 || cur.id === grp.id) return false;
+      const draggedChildren = subgroupsByParent.get(cur.id) ?? [];
+      return draggedChildren.length === 0;
+    };
+    return <div className={`agy-group-block${level === 2 ? ' agy-subgroup-block' : ''}`} key={grp.id}
+      data-group-level={level} data-menu-open={menuOpen ? 'true' : 'false'}
       style={{ '--agy-group-color': colorHex } as CSSProperties}>
-      <div className="agy-group-row" data-drop={dropInside}
+      <div className="agy-group-row" draggable data-drop={dropInside}
+        onDragStart={event => {
+          if (!canStartRowDrag(event)) { event.preventDefault(); return; }
+          dragItem.current = { kind: 'group', id: grp.id, projectId: project.id };
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', grp.id);
+        }}
         onDragOver={event => {
-          if (dragItem.current?.kind !== 'session') return;
+          const cur = dragItem.current;
+          if (!cur) return;
+          if (cur.kind !== 'session' && !canAcceptDraggedGroup(cur)) return;
           event.preventDefault();
           event.dataTransfer.dropEffect = 'move';
           setDropTarget(prev => prev?.kind === 'group' && prev.id === grp.id ? prev : { kind: 'group', id: grp.id, position: 'inside' });
@@ -1050,16 +1146,21 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
         }}
         onDrop={event => {
           const cur = dragItem.current;
-          if (!cur || cur.kind !== 'session') return;
+          if (!cur) return;
           event.preventDefault();
-          moveSessionToProjectGroup(cur.id, grp);
+          if (cur.kind === 'session') {
+            moveSessionToProjectGroup(cur.id, grp);
+          } else if (canAcceptDraggedGroup(cur)) {
+            reparentProjectGroup(cur.id, project.id, grp.id);
+          }
           clearDrag();
         }}
+        onDragEnd={clearDrag}
         onContextMenu={event => {
           event.preventDefault();
           setGroupMenu({ group: grp, project, x: event.clientX, y: event.clientY });
         }}>
-        <button type="button" className="btn ghost agy-group-toggle" aria-expanded={expanded}
+        <button type="button" className="btn ghost agy-group-toggle project-folder-toggle" aria-expanded={expanded}
           title={`${project.name} / ${grp.name}`} onClick={() => setNodeExpanded(nodeKey, !expanded)}>
           <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={11} />
           <span className="agy-group-dot" style={{ background: colorHex }} aria-hidden="true" />
@@ -1068,7 +1169,7 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
           <span className="agy-folder-counts">
             {runningCount > 0 ? <span className="agy-folder-running"><span className="agy-live-dot" />{runningCount}</span> : null}
             {needsAttention ? <span className="agy-group-warn-dot" title={t('sessions.needsYou')} /> : null}
-            <span className="agy-folder-total">{groupSessions.length}</span>
+            <span className="agy-folder-total">{totalCount}</span>
           </span>
         </button>
         {!archived ? <button type="button" className="btn ghost icon small agy-folder-icon-btn"
@@ -1087,8 +1188,9 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
         </button>
       </div>
       <div className="agy-group-sessions" hidden={!expanded}>
+        {childGroups.map(child => renderProjectGroup(child, project, 2))}
         {groupSessions.map(session => renderSession(session, nodeKey, siblingIds))}
-        {!groupSessions.length && !archived && statusFilter === 'all' ? <p className="muted agy-group-empty">{t('agy.group.empty')}</p> : null}
+        {!groupSessions.length && !childGroups.length && !archived && statusFilter === 'all' ? <p className="muted agy-group-empty">{t('agy.group.empty')}</p> : null}
       </div>
     </div>;
   }
@@ -1096,7 +1198,7 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
   function renderProjectTree(project: ConsoleProject, siblings: ConsoleProject[], depth: number): ReactNode {
     const sessions = sortGroupSessions(project.id, groups.get(project.id) ?? []);
     const siblingIds = sessions.map(s => s.sessionId);
-    const pGroups = projectGroupsByProject.get(project.id) ?? [];
+    const pGroups = topGroupsByProject.get(project.id) ?? [];
     const children = (childrenByParent.get(project.id) ?? []).filter(projectVisible);
     const expanded = expansion[project.id] !== false;
     const controls = 'agy-project-sessions-' + project.id;
@@ -1104,7 +1206,7 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
     const menuOpen = projectMenu?.project.id === project.id;
     const dropPos = dropTarget?.kind === 'project' && dropTarget.id === project.id ? dropTarget.position : undefined;
     const computeProjectDropPos = (event: DragEvent): 'before' | 'inside' | 'after' => {
-      if (dragItem.current?.kind === 'session') return 'inside';
+      if (dragItem.current?.kind === 'session' || dragItem.current?.kind === 'group') return 'inside';
       const rect = event.currentTarget.getBoundingClientRect();
       const ratio = (event.clientY - rect.top) / Math.max(1, rect.height);
       if (ratio < 0.25) return 'before';
@@ -1141,6 +1243,8 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
         const position = computeProjectDropPos(event);
         if (cur.kind === 'session') {
           assignSessionToProject(cur.id, project.id);
+        } else if (cur.kind === 'group') {
+          reparentProjectGroup(cur.id, project.id, null);
         } else if (cur.kind === 'project' && cur.id !== project.id && !isProjectAncestor(cur.id, project.id)) {
           if (position === 'inside') {
             setProjectParent(cur.id, project.id);
@@ -1185,7 +1289,7 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
         </button>
       </div>
       <div id={controls} className="agy-project-sessions" hidden={!expanded}>
-        {pGroups.map(grp => renderProjectGroup(grp, project))}
+        {pGroups.map(grp => renderProjectGroup(grp, project, 1))}
         {sessions.map(session => renderSession(session, project.id, siblingIds))}
         {children.map(child => renderProjectTree(child, children, depth + 1))}
         {rows && !pGroups.length && !sessions.length && !children.length ? <p className="muted agy-project-empty">{t('projects.empty')}</p> : null}
@@ -1409,8 +1513,10 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
       }}
       onCreate={snap => sessionCreated(snap, dialog?.kind === 'session' ? dialog.groupId : undefined)} onError={onGatewayError} /> : null}
     {dialog?.kind === 'create-group' ? <AgyGroupDialog projectName={dialog.project.name}
+      parentGroupName={dialog.parentGroup?.name}
+      defaultColor={dialog.parentGroup?.color}
       onClose={() => setDialog(null)}
-      onSave={({ name, color }) => createProjectGroup(dialog.project.id, name, color)} /> : null}
+      onSave={({ name, color }) => createProjectGroup(dialog.project.id, name, color, dialog.parentGroup?.id ?? null)} /> : null}
     {dialog?.kind === 'rename-group' ? <AgyGroupDialog projectName={dialog.project.name}
       initial={{ name: dialog.group.name, color: dialog.group.color }}
       onClose={() => setDialog(null)}
@@ -1563,12 +1669,23 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
         setNodeExpanded(projectGroupNodeId(group.id), true);
         setDialog({ kind: 'session', project, groupId: group.id });
       }}><Icon name="plus" size={14} />{t('agy.group.newSession')}</button>
+      {!groupMenu.group.parentGroupId ? <button type="button" role="menuitem" onClick={() => {
+        const { group, project } = groupMenu;
+        setGroupMenu(null);
+        setNodeExpanded(project.id, true);
+        setNodeExpanded(projectGroupNodeId(group.id), true);
+        setDialog({ kind: 'create-group', project, parentGroup: group });
+      }}><Icon name="layers" size={14} />{t('agy.group.createSub')}</button> : <button type="button" role="menuitem" onClick={() => {
+        const { group, project } = groupMenu;
+        setGroupMenu(null);
+        reparentProjectGroup(group.id, project.id, null);
+      }}><Icon name="arrowUp" size={14} />{t('agy.group.promote')}</button>}
       <button type="button" role="menuitem" onClick={() => {
         const { group, project } = groupMenu;
         setGroupMenu(null);
         setDialog({ kind: 'rename-group', group, project });
       }}><Icon name="edit" size={14} />{t('agy.group.rename')}</button>
-      {groupMenu.group.sessionIds.some(sid => {
+      {[...groupMenu.group.sessionIds, ...(subgroupsByParent.get(groupMenu.group.id) ?? []).flatMap(c => c.sessionIds)].some(sid => {
         const r = rows?.find(item => item.sessionId === sid);
         return r && !r.web?.archived;
       }) ? <button type="button" role="menuitem" disabled={batchBusy} onClick={() => {

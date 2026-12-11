@@ -19,6 +19,14 @@ function sanitizeProjectId(value) {
   return trimmed;
 }
 
+function sanitizeParentGroupId(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') throw new HttpError(400, 'Invalid parent group id');
+  const trimmed = value.trim();
+  if (!SAFE_ID.test(trimmed)) throw new HttpError(400, 'Invalid parent group id');
+  return trimmed;
+}
+
 function sanitizeColor(value) {
   if (value === undefined || value === null || value === '') return null;
   if (typeof value === 'string' && ALLOWED_COLORS.has(value)) return value;
@@ -50,6 +58,7 @@ export class AgyCollectionStore {
         id: f.id,
         name: f.name,
         projectId: typeof f.projectId === 'string' && f.projectId ? f.projectId : null,
+        parentGroupId: typeof f.parentGroupId === 'string' && f.parentGroupId ? f.parentGroupId : null,
         color: typeof f.color === 'string' && ALLOWED_COLORS.has(f.color) ? f.color : null,
         createdAt: f.createdAt || 0,
         updatedAt: f.updatedAt || 0,
@@ -71,11 +80,16 @@ export class AgyCollectionStore {
       const id = typeof body.id === 'string' && SAFE_ID.test(body.id) ? body.id : randomUUID();
       const name = sanitizeName(body.name);
       const projectId = sanitizeProjectId(body.projectId);
+      let parentGroupId = sanitizeParentGroupId(body.parentGroupId);
+      if (parentGroupId === id || (parentGroupId && folders[parentGroupId]?.parentGroupId)) {
+        parentGroupId = null; // Enforce max 2 levels
+      }
       const color = sanitizeColor(body.color);
       folders[id] = {
         id,
         name,
         ...(projectId ? { projectId } : {}),
+        ...(parentGroupId ? { parentGroupId } : {}),
         ...(color ? { color } : {}),
         createdAt: folders[id]?.createdAt || now,
         updatedAt: now,
@@ -91,6 +105,8 @@ export class AgyCollectionStore {
       const existing = folders[id];
       const name = existing ? existing.name : sanitizeName(body.name);
       const projectId = Object.hasOwn(body, 'projectId') ? sanitizeProjectId(body.projectId) : (existing?.projectId || null);
+      let parentGroupId = Object.hasOwn(body, 'parentGroupId') ? sanitizeParentGroupId(body.parentGroupId) : (existing?.parentGroupId || null);
+      if (parentGroupId === id || (parentGroupId && folders[parentGroupId]?.parentGroupId)) parentGroupId = null;
       const color = Object.hasOwn(body, 'color') ? sanitizeColor(body.color) : (existing?.color || null);
       const moving = new Set(sessionIds);
       for (const folder of Object.values(folders)) {
@@ -102,6 +118,7 @@ export class AgyCollectionStore {
         id,
         name,
         ...(projectId ? { projectId } : {}),
+        ...(parentGroupId ? { parentGroupId } : {}),
         ...(color ? { color } : {}),
         createdAt: existing?.createdAt || now,
         updatedAt: now,
@@ -125,6 +142,12 @@ export class AgyCollectionStore {
         if (pid) next.projectId = pid;
         else delete next.projectId;
       }
+      if (Object.hasOwn(body, 'parentGroupId')) {
+        const pgid = sanitizeParentGroupId(body.parentGroupId);
+        const hasChildren = Object.values(folders).some(f => f && f.parentGroupId === id);
+        if (pgid && pgid !== id && !hasChildren && !folders[pgid]?.parentGroupId) next.parentGroupId = pgid;
+        else delete next.parentGroupId;
+      }
       folders[id] = next;
       await this.metadata.update('folders', folders);
       return { collections: this.#format(folders), folderId: id };
@@ -147,6 +170,13 @@ export class AgyCollectionStore {
       const id = typeof body.id === 'string' ? body.id : '';
       if (!folders[id]) throw new HttpError(404, 'Collection not found');
       delete folders[id];
+      // Promote any child subgroups back to level-1 groups safely
+      for (const folder of Object.values(folders)) {
+        if (folder && folder.parentGroupId === id) {
+          delete folder.parentGroupId;
+          folder.updatedAt = now;
+        }
+      }
       // Replace the full folders map cleanly
       await this.metadata.replace?.('folders', folders);
       if (!this.metadata.replace) {

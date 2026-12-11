@@ -97,6 +97,12 @@ export function WorkspaceShell({ auth, onAuth, onSignOut }: {
     dsh: (target: string, replace?: boolean) => goFrom('dsh', target, replace),
     agy: (target: string, replace?: boolean) => goFrom('agy', target, replace),
   }), [goFrom]);
+  const routeValues = useMemo(() => ({
+    codex: { address: requestedApp === 'codex' ? address : addresses.codex, active: active === 'codex', navigate: scoped.codex },
+    dsh: { address: requestedApp === 'dsh' ? address : addresses.dsh, active: active === 'dsh', navigate: scoped.dsh },
+    agy: { address: requestedApp === 'agy' ? address : addresses.agy, active: active === 'agy', navigate: scoped.agy },
+  }), [requestedApp, address, addresses, active, scoped]);
+
   const closeSettings = () => {
     // Legacy admin URLs also use the drawer. Return to the exact app address underneath it.
     navigate(addresses[active], true);
@@ -144,7 +150,7 @@ export function WorkspaceShell({ auth, onAuth, onSignOut }: {
       {apps.map(app => visited.has(app) || active === app ? (
         <div className="workspace-layer" key={app} data-workspace-app={app} data-active={active === app}
           aria-hidden={active === app ? undefined : true} inert={active !== app}>
-          <AppRouteContext.Provider value={{ address: requestedApp === app ? address : addresses[app], active: active === app, navigate: scoped[app] }}>
+          <AppRouteContext.Provider value={routeValues[app]}>
             {app === 'codex' ? <ConsolePage /> : app === 'dsh' ? <DshPage ref={dsh} active={active === app} /> : (
               <Suspense fallback={<main className="center-page"><Spinner label={t('common.loading')} /></main>}>
                 <AgyPage active={active === app} admin={auth.admin} />
