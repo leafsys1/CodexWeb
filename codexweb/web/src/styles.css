@@ -3640,19 +3640,202 @@ dialog.file-preview-dialog { width:min(1400px,calc(100vw - 20px)); height:calc(1
   }
 }
 
-/* Mobile transcript scroll performance & stable docked composer (<= 860px) */
+/* Mobile Liquid Glass steady pill & zero-reflow composer overlay (<= 860px) */
 .side-chat-transcript-area > .transcript {
   flex: 1;
   min-height: 0;
   width: 100%;
 }
+.mobile-glass-dock {
+  display: none;
+}
 @media (max-width: 860px) {
+  .main,
+  .side-chat-body,
+  .retained-side-conversation {
+    position: relative;
+  }
   .transcript {
     contain: layout style;
     -webkit-overflow-scrolling: touch;
   }
   .transcript-entry {
     contain: layout style;
+  }
+  .transcript-area > .transcript > .transcript-inner,
+  .side-chat-transcript-area > .transcript > .transcript-inner {
+    padding-bottom: max(116px, calc(106px + env(safe-area-inset-bottom)));
+  }
+  .mobile-composer-reading::after {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: calc(66px + env(safe-area-inset-bottom));
+    pointer-events: none;
+    z-index: 12;
+    background: linear-gradient(
+      to top,
+      var(--surface) 0%,
+      color-mix(in srgb, var(--surface) 90%, transparent) 44%,
+      transparent 100%
+    );
+  }
+  .mobile-composer-reading > .transcript > .transcript-inner {
+    padding-bottom: max(76px, calc(66px + env(safe-area-inset-bottom)));
+  }
+  /* GPU-composited bottom overlay: zero flex reflow of .transcript when opening or dismissing. */
+  .main > .composer,
+  .side-chat-body > .composer,
+  .retained-side-conversation > .composer {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    z-index: 20;
+    background: linear-gradient(
+      to top,
+      var(--surface) 78%,
+      color-mix(in srgb, var(--surface) 88%, transparent) 92%,
+      transparent 100%
+    );
+    will-change: transform, opacity;
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+    visibility: visible;
+    transition:
+      transform 0.2s cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 0.16s ease,
+      visibility 0s linear 0s;
+  }
+  .main > .composer.mobile-composer-collapsed,
+  .side-chat-body > .composer.mobile-composer-collapsed,
+  .retained-side-conversation > .composer.mobile-composer-collapsed {
+    transform: translate3d(0, 12px, 0);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: none;
+  }
+  .mobile-composer-reading > .btn.latest-message-jump {
+    bottom: max(58px, calc(48px + env(safe-area-inset-bottom)));
+  }
+  .mobile-composer-reading > .ask-in-side-chat {
+    bottom: max(58px, calc(48px + env(safe-area-inset-bottom)));
+  }
+  .mobile-glass-dock {
+    position: absolute;
+    left: 50%;
+    bottom: max(10px, env(safe-area-inset-bottom));
+    transform: translate3d(-50%, 0, 0);
+    z-index: 15;
+    display: flex;
+    justify-content: center;
+    width: min(calc(100% - 36px), 340px);
+    pointer-events: none;
+    contain: layout style;
+  }
+  .mobile-glass-pill {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: 38px;
+    padding: 0 6px 0 15px;
+    gap: 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--surface) 96%, transparent);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 0.5px solid color-mix(in srgb, var(--ink) 14%, transparent);
+    box-shadow:
+      0 4px 18px rgba(0, 0, 0, 0.09),
+      0 1px 2px rgba(0, 0, 0, 0.04);
+    transition: transform 0.12s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .mobile-glass-pill:active {
+    transform: scale(0.97);
+  }
+  .mobile-glass-pill.running {
+    border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  }
+  .mobile-glass-trigger {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--muted);
+    font: inherit;
+    font-size: 14px;
+    text-align: start;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .mobile-glass-pill.has-draft .mobile-glass-trigger {
+    color: var(--ink);
+  }
+  .mobile-glass-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mobile-glass-trail {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--ink) 7%, transparent);
+    color: var(--muted);
+  }
+  .mobile-glass-pill.has-draft .mobile-glass-trail {
+    background: color-mix(in srgb, var(--ink) 14%, transparent);
+    color: var(--ink);
+  }
+  .mobile-glass-stop {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    border: 0;
+    background: var(--ink);
+    color: var(--surface);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    padding: 0;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 10%, transparent);
+    transition: transform 0.12s ease, opacity 0.15s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .mobile-glass-stop:active {
+    transform: scale(0.9);
+  }
+  .mobile-glass-stop:disabled {
+    opacity: 0.35;
+  }
+}
+@media (prefers-color-scheme: dark) and (max-width: 860px) {
+  :root:not([data-theme='light']) .mobile-glass-pill {
+    background: color-mix(in srgb, var(--surface-2) 90%, transparent);
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.34);
+  }
+}
+@media (max-width: 860px) {
+  :root[data-theme='dark'] .mobile-glass-pill {
+    background: color-mix(in srgb, var(--surface-2) 90%, transparent);
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.34);
   }
 }
 
