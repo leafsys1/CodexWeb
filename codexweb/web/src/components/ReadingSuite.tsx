@@ -39,8 +39,8 @@ interface HeadingItem {
 }
 
 /**
- * Tracks scroll progress inside a transcript container via a GPU-composited hairline bar
- * and gently tucks the mobile top app-switcher bar while scrolling down to read.
+ * Tracks scroll progress inside a transcript container via a pure GPU-composited
+ * hairline bar (zero layout reflow, zero document mutations while scrolling).
  */
 export function useImmersiveReadingScroll(
   scroller: RefObject<HTMLDivElement | null>,
@@ -48,54 +48,33 @@ export function useImmersiveReadingScroll(
   active: boolean,
 ) {
   useEffect(() => {
-    const root = document.documentElement;
-    if (!active) {
-      delete root.dataset.readingImmersive;
-      return;
-    }
+    if (!active) return;
     const el = scroller.current;
     if (!el) return;
-    let lastTop = el.scrollTop;
-    let downAccum = 0;
-    let upAccum = 0;
     let frame = 0;
-    const mobileMq = window.matchMedia('(max-width: 640px)');
+    let lastRatio = -1;
+    let lastVisible = false;
 
     const update = () => {
       frame = 0;
-      const top = el.scrollTop;
-      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
       const bar = progressRef.current;
-      if (bar) {
-        if (maxScroll > 140) {
-          const ratio = Math.max(0, Math.min(1, top / maxScroll));
+      if (!bar) return;
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (maxScroll > 140) {
+        const ratio = Math.max(0, Math.min(1, el.scrollTop / maxScroll));
+        if (!lastVisible) {
           bar.style.opacity = '1';
-          bar.style.transform = `scaleX(${ratio.toFixed(4)})`;
-        } else {
-          bar.style.opacity = '0';
-          bar.style.transform = 'scaleX(0)';
+          lastVisible = true;
         }
-      }
-      const delta = top - lastTop;
-      lastTop = top;
-      if (!mobileMq.matches) {
-        if (root.dataset.readingImmersive) delete root.dataset.readingImmersive;
-        return;
-      }
-      if (top < 48 || maxScroll < 200) {
-        downAccum = 0;
-        upAccum = 0;
-        delete root.dataset.readingImmersive;
-        return;
-      }
-      if (delta > 0) {
-        downAccum += delta;
-        upAccum = 0;
-        if (downAccum > 56 && top > 110) root.dataset.readingImmersive = '1';
-      } else if (delta < 0) {
-        upAccum += -delta;
-        downAccum = 0;
-        if (upAccum > 28) delete root.dataset.readingImmersive;
+        if (Math.abs(ratio - lastRatio) >= 0.002) {
+          bar.style.transform = `scaleX(${ratio.toFixed(4)})`;
+          lastRatio = ratio;
+        }
+      } else if (lastVisible || lastRatio !== 0) {
+        bar.style.opacity = '0';
+        bar.style.transform = 'scaleX(0)';
+        lastVisible = false;
+        lastRatio = 0;
       }
     };
 
@@ -107,7 +86,6 @@ export function useImmersiveReadingScroll(
     return () => {
       if (frame) cancelAnimationFrame(frame);
       el.removeEventListener('scroll', onScroll);
-      delete root.dataset.readingImmersive;
     };
   }, [scroller, progressRef, active]);
 }

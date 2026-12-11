@@ -184,30 +184,17 @@
 @media (max-width: 640px) {
   .workspace-shell {
     --workspace-rail-width: 0px;
-    --workspace-topbar-height: calc(42px + env(safe-area-inset-top));
+    --workspace-topbar-height: calc(36px + env(safe-area-inset-top));
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
   }
   .workspace-rail {
     flex-direction: row;
     align-items: center;
-    padding: max(3px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 3px max(10px, env(safe-area-inset-left));
+    padding: max(2px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left));
     border-inline-end: 0;
     border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
-    min-height: 42px;
-    transition: opacity 180ms ease;
-  }
-  :root[data-reading-immersive='1'] .workspace-shell {
-    --workspace-topbar-height: env(safe-area-inset-top);
-  }
-  :root[data-reading-immersive='1'] .workspace-rail {
-    height: env(safe-area-inset-top);
-    min-height: 0;
-    padding-block: 0;
-    border-bottom-width: 0;
-    opacity: 0;
-    overflow: hidden;
-    pointer-events: none;
+    min-height: 36px;
   }
   .workspace-rail-apps, .workspace-rail-bottom {
     display: flex;
@@ -216,37 +203,37 @@
     gap: 4px;
   }
   .workspace-rail-action {
-    inline-size: 36px;
-    block-size: 34px;
-    border-radius: 10px;
+    inline-size: 32px;
+    block-size: 30px;
+    border-radius: 9px;
   }
   .workspace-rail-action .brand-logo,
   .workspace-app-mark {
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
   }
   .workspace-rail-action[aria-current='page'] {
     background: color-mix(in srgb, var(--surface-3) 80%, transparent);
   }
   .workspace-rail-action[aria-current='page']::before {
-    inset-inline-start: 9px;
-    inset-inline-end: 9px;
-    bottom: -3px;
+    inset-inline-start: 8px;
+    inset-inline-end: 8px;
+    bottom: -2px;
     width: auto;
-    height: 2.5px;
-    border-radius: 3px 3px 0 0;
+    height: 2px;
+    border-radius: 2px 2px 0 0;
   }
   .workspace-rail-usage > .chip-btn {
-    inline-size: 34px;
-    block-size: 34px;
+    inline-size: 30px;
+    block-size: 30px;
     padding: 0;
   }
   .workspace-rail-usage-ring {
-    inline-size: 30px;
-    block-size: 30px;
+    inline-size: 26px;
+    block-size: 26px;
   }
   .workspace-rail-usage-percent {
-    font-size: 8.5px;
+    font-size: 8px;
   }
   .workspace-rail-tooltip { display: none; }
   .workspace-layer .sidebar, .workspace-layer .scrim {
