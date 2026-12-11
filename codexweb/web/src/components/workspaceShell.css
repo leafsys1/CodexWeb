@@ -30,34 +30,33 @@
   padding: 0;
   border-radius: 9px;
 }
-.workspace-rail-usage-value {
+.workspace-rail-usage-ring {
+  --usage-ink: var(--accent-ink);
+  position: relative;
   display: grid;
-  justify-items: center;
-  gap: 2px;
-  font-size: 10px;
-  line-height: 1.15;
-  color: var(--muted);
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  flex: none;
+  color: var(--usage-ink);
 }
-.workspace-rail-usage-value strong {
-  font-size: 13px;
+.workspace-rail-usage-ring[data-severity='warn'] { --usage-ink: var(--warning-ink); }
+.workspace-rail-usage-ring[data-severity='bad'] { --usage-ink: var(--critical-ink); }
+.workspace-rail-usage-ring::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(var(--usage-ink) var(--usage-remaining), var(--meter-track) 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
+}
+.workspace-rail-usage-percent {
+  font-size: 9px;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
-  color: var(--ink);
-}
-.workspace-rail-usage-value[data-severity='warn'] strong { color: var(--warning); }
-.workspace-rail-usage-value[data-severity='bad'] strong { color: var(--critical); }
-.workspace-rail-usage-track {
-  display: block;
-  width: 24px;
-  height: 3px;
-  border-radius: 3px;
-  background: var(--meter-track);
-  overflow: hidden;
-}
-.workspace-rail-usage-track > span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent-ink);
+  white-space: nowrap;
 }
 .workspace-rail-usage > .popover-panel {
   display: grid;
@@ -157,7 +156,7 @@
     inset-inline-start: var(--workspace-rail-width);
   }
   .workspace-layer .sidebar {
-    inline-size: min(320px, calc(100vw - var(--workspace-rail-width) - 20px));
+    inline-size: min(max(320px, var(--session-sidebar-min, 0px)), calc(100vw - var(--workspace-rail-width) - 20px));
   }
   .workspace-layer .files-panel {
     max-inline-size: calc(100vw - var(--workspace-rail-width));
@@ -197,10 +196,9 @@
     border-radius: 3px 3px 0 0;
   }
   .workspace-rail-usage > .chip-btn {
-    inline-size: auto;
-    min-inline-size: 38px;
+    inline-size: 38px;
     block-size: 36px;
-    padding: 0 6px;
+    padding: 0;
   }
   .workspace-rail-tooltip { display: none; }
   .workspace-layer .sidebar, .workspace-layer .scrim {
@@ -208,7 +206,7 @@
     top: var(--workspace-topbar-height);
   }
   .workspace-layer .sidebar {
-    inline-size: min(320px, 86vw);
+    inline-size: min(100vw, max(min(320px, 86vw), var(--session-sidebar-min, 0px)));
   }
   .workspace-layer .files-panel {
     top: var(--workspace-topbar-height);

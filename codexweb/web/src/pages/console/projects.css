@@ -221,8 +221,8 @@
 /* Compact, neutral outline tree: keep hierarchy visible instead of stacking cards. */
 .project-sidebar .sidebar-head { gap:6px; padding:8px 8px 6px; }
 .project-sidebar-top { gap:5px; }
-.project-sidebar-top .project-session-filter { flex:1; min-width:0; padding:1px; }
-.project-sidebar-top .project-session-filter button { font-size:calc(12px * var(--font-scale)); white-space:nowrap; min-width:0; padding:4px 5px; line-height:1.25; }
+.project-sidebar-top .project-session-filter { flex:none; padding:1px; }
+.project-sidebar-top .project-session-filter button { font-size:calc(12px * var(--font-scale)); white-space:nowrap; min-inline-size:max-content; padding:4px 5px; line-height:1.25; }
 .project-sidebar .project-new-project { flex:none; color:var(--ink); font-weight:500; gap:4px; padding:4px 5px; min-height:28px; white-space:nowrap; font-size:calc(12px * var(--font-scale)); }
 .project-sidebar .search input { height:31px; min-height:31px; border-radius:7px; padding-block:4px; font-size:calc(12px * var(--font-scale)); }
 .project-sidebar .search svg { top:7px; left:8px; }

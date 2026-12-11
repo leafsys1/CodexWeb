@@ -4,6 +4,7 @@ import { fmtRelative } from '../format';
 import { useI18n } from '../i18n';
 import { LimitMeter } from '../pages/admin/charts';
 import { Popover } from './Popover';
+import { RailUsageRing } from './RailUsageRing';
 
 function reportedWindow(window: RateLimitWindow | null | undefined): window is RateLimitWindow {
   return window != null && Number.isFinite(window.usedPercent);
@@ -18,15 +19,11 @@ export function CodexRailUsage() {
   const compact = primary ?? secondary;
   const used = compact ? Math.max(0, Math.min(100, compact.usedPercent)) : null;
   const severity = used === null ? '' : limitSeverity(used);
+  const remaining = used === null ? null : Math.round(100 - used);
+  const label = t('workspace.codexUsage');
 
-  return <Popover label={t('workspace.codexUsage')} className="workspace-rail-usage" placement="top"
-    trigger={<span className="workspace-rail-usage-value" data-severity={severity}>
-      <strong>{used === null ? '—' : `${100 - Math.round(used)}%`}</strong>
-      <span>{t('workspace.codexUsageLeft')}</span>
-      {used !== null ? <span className="workspace-rail-usage-track" aria-hidden="true">
-        <span style={{ width: `${100 - used}%` }} />
-      </span> : null}
-    </span>}>
+  return <Popover label={label} triggerLabel={remaining === null ? label : `${label} · ${t('agy.account.remaining', { percent: remaining })}`}
+    className="workspace-rail-usage" placement="top" trigger={<RailUsageRing remaining={remaining} severity={severity} />}>
     {() => <>
       <strong>{t('workspace.codexUsage')}</strong>
       {primary ? <LimitMeter label={t('codex.limitPrimary')} window={primary} showRemaining /> : null}

@@ -5,6 +5,7 @@ import { Icon } from '../icons';
 import { navigate } from '../router';
 import { agyRequest, type AgyAccountUsage, type AgyQuotaBucket } from '../pages/agy/api';
 import { Popover } from './Popover';
+import { RailUsageRing } from './RailUsageRing';
 
 function quotaSeverity(remainingPercent: number): '' | 'warn' | 'bad' {
   if (remainingPercent <= 10) return 'bad';
@@ -13,9 +14,9 @@ function quotaSeverity(remainingPercent: number): '' | 'warn' | 'bad' {
 }
 
 function lowestRemaining(data: AgyAccountUsage | null): number | null {
-  const buckets = data?.usage?.groups.flatMap(g => g.buckets) ?? [];
-  if (!buckets.length) return null;
-  return Math.min(...buckets.map(b => b.remainingPercent));
+  const values = data?.usage?.groups.flatMap(group => group.buckets.map(bucket => bucket.remainingPercent))
+    .filter(Number.isFinite) ?? [];
+  return values.length ? Math.round(Math.max(0, Math.min(100, ...values))) : null;
 }
 
 function BucketBar({ bucket }: { bucket: AgyQuotaBucket }) {
@@ -69,15 +70,10 @@ export function AgyRailUsage() {
 
   const minRemaining = lowestRemaining(data);
   const severity = minRemaining === null ? '' : quotaSeverity(minRemaining);
+  const label = t('agy.account.usageTitle');
 
-  return <Popover label={t('agy.account.usageTitle')} className="workspace-rail-usage" placement="top"
-    trigger={<span className="workspace-rail-usage-value" data-severity={severity}>
-      <strong>{minRemaining === null ? '—' : `${Math.round(minRemaining)}%`}</strong>
-      <span>{t('workspace.codexUsageLeft')}</span>
-      {minRemaining !== null ? <span className="workspace-rail-usage-track" aria-hidden="true">
-        <span style={{ width: `${Math.max(0, Math.min(100, minRemaining))}%` }} />
-      </span> : null}
-    </span>}>
+  return <Popover label={label} triggerLabel={minRemaining === null ? label : `${label} · ${t('agy.account.remaining', { percent: minRemaining })}`}
+    className="workspace-rail-usage" placement="top" trigger={<RailUsageRing remaining={minRemaining} severity={severity} />}>
     {close => <div className="agy-usage-popover">
       <div className="agy-usage-popover-head">
         <strong>{t('agy.account.title')}</strong>

@@ -5,7 +5,7 @@ import { useSignedInKey } from '../../auth';
 import { ContextMenu } from '../../components/ContextMenu';
 import { Menu } from '../../components/Menu';
 import { PanelResizer } from '../../components/PanelResizer';
-import { usePanelWidth } from '../../components/panelSizing';
+import { useSessionSidebarWidth } from '../../components/panelSizing';
 import { ConfirmDialog, ErrorAlert, Modal, Spinner } from '../../components/ui';
 import { fmtRelative } from '../../format';
 import { useI18n } from '../../i18n';
@@ -208,7 +208,7 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
   const { t, lang } = useI18n();
   const key = useSignedInKey();
   const owner = `agy.${key?.id ?? 'default'}`;
-  const panel = usePanelWidth('sessions');
+  const panel = useSessionSidebarWidth();
   const location = useLocation();
   const [pathname, queryString] = location.split('?');
   const active = agySessionId(pathname ?? '');
@@ -1217,11 +1217,11 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
   }, [rows, effectiveProjects, effectiveProjectsById, root, sessionProjectOverrides]);
 
   return <main className={`console agy-console${sidebar ? '' : ' sidebar-collapsed'}`}
-    style={{ '--session-sidebar-width': `${panel.width}px` } as CSSProperties}>
+    style={{ '--session-sidebar-width': `${panel.width}px`, '--session-sidebar-min': `${panel.min}px` } as CSSProperties}>
     {mobile ? <div className="scrim" onClick={() => setMobile(false)} /> : null}
     <aside id="agy-sidebar" className={`sidebar${mobile ? ' open' : ''}`} aria-label={t('sessions.title')}>
       <div className="sidebar-head">
-        <div className="agy-sidebar-top">
+        <div className="agy-sidebar-top session-sidebar-toolbar" ref={panel.toolbarRef}>
           <div className="seg agy-session-filter" role="group" aria-label={t('sessions.title')}>
             <button type="button" aria-pressed={!archived} onClick={() => { setArchived(false); setSelectedIds(new Set()); }}>{t('sessions.active')}</button>
             <button type="button" aria-pressed={archived} onClick={() => { setArchived(true); setSelectedIds(new Set()); }}>{t('sessions.archived')}</button>

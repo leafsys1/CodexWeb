@@ -16,7 +16,7 @@ import { ContextMenu } from '../../components/ContextMenu';
 import { SessionView } from './SessionView';
 import { RetainedConversation } from './RetainedConversation';
 import { PanelResizer } from '../../components/PanelResizer';
-import { usePanelWidth } from '../../components/panelSizing';
+import { useSessionSidebarWidth } from '../../components/panelSizing';
 import { AddProjectDialog, ProjectSettingsDialog } from './ProjectDialogs';
 import { SessionCollectionDialog } from './SessionCollectionDialog';
 import { AttentionLabelDialog } from './AttentionLabelDialog';
@@ -57,7 +57,7 @@ export function ConsolePage() {
   const navigate = useNavigate();
   const active = useAppActive();
   const { t, lang } = useI18n();
-  const panel = usePanelWidth('sessions');
+  const panel = useSessionSidebarWidth();
   // Importing Codex sessions reaches folders anywhere on the host: full-console keys only.
   const key = useSignedInKey();
   const canImport = key?.access !== 'folder';
@@ -810,12 +810,12 @@ export function ConsolePage() {
   };
 
   return (
-    <div className={`console ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`} style={{ '--session-sidebar-width': `${panel.width}px` } as CSSProperties}>
+    <div className={`console ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`} style={{ '--session-sidebar-width': `${panel.width}px`, '--session-sidebar-min': `${panel.min}px` } as CSSProperties}>
       {sidebarOpen ? <div className="scrim only-mobile" onClick={closeSidebar} /> : null}
       <aside id="session-sidebar" className={`sidebar project-sidebar ${sidebarOpen ? 'open' : ''}`} aria-label={t('sessions.title')} aria-hidden={!sidebarExpanded} inert={!sidebarExpanded}>
         <PanelResizer edge="right" controls="session-sidebar" label={t('layout.resizeSessions')} {...panel} onChange={panel.setWidth} onReset={panel.reset} />
         <div className="sidebar-head">
-          <div className="project-sidebar-top">
+          <div className="project-sidebar-top session-sidebar-toolbar" ref={panel.toolbarRef}>
             <div className="seg project-session-filter" role="group" aria-label={t('sessions.title')}>
               <button type="button" aria-pressed={!archived} onClick={()=>setArchived(false)}>{t('sessions.active')}</button>
               <button type="button" aria-pressed={archived} onClick={()=>setArchived(true)}>{t('sessions.archived')}</button>

@@ -539,6 +539,11 @@ textarea:focus {
   flex-direction: column;
   gap: 10px;
 }
+.session-sidebar-toolbar {
+  inline-size: max-content;
+  flex-wrap: nowrap;
+}
+.session-sidebar-toolbar > * { flex-shrink: 0; }
 .search {
   position: relative;
 }
