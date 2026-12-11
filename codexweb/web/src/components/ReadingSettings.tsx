@@ -1,22 +1,34 @@
 import { useState } from 'react';
 import { FONT_SIZES, getFontSize, setFontSize, type FontSize } from '../fontSize';
-import { READING_DENSITIES, READING_MODES, READING_SIZES, defaultReadingPreferences, getReadingPreferences, setReadingPreferences, type ReadingPreferences } from '../readingPreferences';
+import { READING_DENSITIES, READING_MODES, READING_SIZES, defaultReadingPreferences, setReadingPreferences, useReadingPreferences, type ReadingPreferences } from '../readingPreferences';
 import { useI18n } from '../i18n';
 
 export function ReadingControls() {
   const { t } = useI18n();
-  const [preferences, setPreferences] = useState(getReadingPreferences);
+  const [preferences, update] = useReadingPreferences();
   const [uiSize, setUiSize] = useState<FontSize>(getFontSize);
-  const update = (patch: Partial<ReadingPreferences>) => {
-    const next = { ...preferences, ...patch };
-    setReadingPreferences(next); setPreferences(next);
-  };
   const reset = () => {
     const next = defaultReadingPreferences();
-    setReadingPreferences(next); setPreferences(next);
+    setReadingPreferences(next);
     setFontSize('100'); setUiSize('100');
   };
   return <div className="workspace-reading-controls">
+      <div className="reading-pure-row">
+        <div>
+          <strong>{t('reading.pureMode')}</strong>
+          <div className="muted small-text">{t('reading.pureModeHint')}</div>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          className="switch"
+          aria-checked={preferences.pureReading}
+          aria-label={t('reading.pureMode')}
+          onClick={() => update({ pureReading: !preferences.pureReading })}
+        >
+          <span className="knob" />
+        </button>
+      </div>
       <fieldset className="reading-fieldset">
         <legend>{t('reading.mode')}</legend>
         <div className="reading-mode-grid">

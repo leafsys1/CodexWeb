@@ -195,6 +195,19 @@
     border-inline-end: 0;
     border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
     min-height: 42px;
+    transition: opacity 180ms ease;
+  }
+  :root[data-reading-immersive='1'] .workspace-shell {
+    --workspace-topbar-height: env(safe-area-inset-top);
+  }
+  :root[data-reading-immersive='1'] .workspace-rail {
+    height: env(safe-area-inset-top);
+    min-height: 0;
+    padding-block: 0;
+    border-bottom-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
   }
   .workspace-rail-apps, .workspace-rail-bottom {
     display: flex;

@@ -101,7 +101,7 @@ function Appearance() {
         setTheme(value);
         updateTheme(value);
       }}>
-        {(['system', 'light', 'dark'] as const).map(value => <option key={value} value={value}>{t(`theme.${value}`)}</option>)}
+        {(['system', 'light', 'paper', 'dark'] as const).map(value => <option key={value} value={value}>{t(`theme.${value}`)}</option>)}
       </select></label>
       <label>{t('lang.label')}<select value={lang} onChange={event => setLang(event.target.value === 'zh-CN' ? 'zh-CN' : 'en')}>
         <option value="en">{t('lang.en')}</option>

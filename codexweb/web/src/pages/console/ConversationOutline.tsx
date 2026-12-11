@@ -5,10 +5,11 @@ import { useI18n } from '../../i18n';
 import type { LiveTurn } from './useSessionStream';
 
 /** Keep the rail's DOM bounded while retaining access to every turn in dense sessions. */
-export function ConversationOutline({ sessionId, revision, live, scroller, onJump, onLive, onTurns }: {
+export function ConversationOutline({ sessionId, revision, live, scroller, onJump, onLive, onTurns, onItems }: {
   sessionId: string; revision: number; live: LiveTurn | null;
   scroller: RefObject<HTMLDivElement | null>; onJump: (entryId: number) => void; onLive: () => void;
   onTurns?: (turns: ReadonlyMap<string, Pick<ConversationOutlineItem, 'ended' | 'entryId'>>) => void;
+  onItems?: (items: OutlineRailItem[]) => void;
 }) {
   const [items, setItems] = useState<ConversationOutlineItem[]>([]);
   const [failed, setFailed] = useState(false);
@@ -47,6 +48,9 @@ export function ConversationOutline({ sessionId, revision, live, scroller, onJum
     }
     return result;
   }, [items, live]);
+  useEffect(() => {
+    onItems?.(blocks);
+  }, [blocks, onItems]);
   return <ConversationOutlineRail key={sessionId} blocks={blocks} revision={revision} scroller={scroller}
     onJump={onJump} onLive={onLive} failed={failed} onRetry={() => setRetry(value => value + 1)} />;
 }

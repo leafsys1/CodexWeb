@@ -7,6 +7,7 @@ import type { ApprovalDecision, ApprovalInfo, AutoReview, ConversationOutlineIte
 import type { FileUpdateChange, ThreadItem, TurnPlanStep, UserInput } from '../../../../shared/codex.js';
 import { fileUrl, post } from '../../api';
 import { ErrorAlert, Spinner } from '../../components/ui';
+import { SaveKnowledgeButton } from '../../components/ReadingSuite';
 import { MessageTime } from '../../components/MessageTime';
 import { fmtBytes, fmtCompact, fmtDuration, fmtRelative } from '../../format';
 import { useSignedInKey } from '../../auth';
@@ -84,19 +85,21 @@ function CopyText({ text, showLabel = false }: { text: string; showLabel?: boole
   );
 }
 
-function MessageActions({ text, stamp, showTime = true, showCopy = true, copyLabel = false, onEdit, editReason }: {
+function MessageActions({ text, stamp, showTime = true, showCopy = true, copyLabel = false, saveCard, onEdit, editReason }: {
   text: string;
   stamp?: MessageStamp | null;
   showTime?: boolean;
   showCopy?: boolean;
   copyLabel?: boolean;
+  saveCard?: { app: 'codex' | 'agy'; sessionId: string; sessionTitle: string; messageKey: string } | null;
   onEdit?: () => void;
   editReason?: string;
 }) {
   const {t}=useI18n();
-  if (!showCopy && !onEdit && !editReason && (!showTime || !stamp)) return null;
+  if (!showCopy && !saveCard && !onEdit && !editReason && (!showTime || !stamp)) return null;
   return <div className={`message-actions${copyLabel ? ' always-visible' : ''}`}>
     {showCopy ? <CopyText text={text} showLabel={copyLabel} /> : null}
+    {saveCard && text ? <SaveKnowledgeButton app={saveCard.app} sessionId={saveCard.sessionId} sessionTitle={saveCard.sessionTitle} messageKey={saveCard.messageKey} markdown={text} /> : null}
     {onEdit || editReason ? (
       <button type="button" className="btn ghost icon small msg-edit" aria-label={editReason ?? t('turn.editMessage')}
         title={editReason ?? t('turn.editMessage')} aria-disabled={Boolean(editReason)} onClick={editReason ? undefined : onEdit}>
@@ -295,6 +298,12 @@ export const ItemView = memo(function ItemView({
               showTime={!finalMessage}
               showCopy={finalMessage}
               copyLabel={finalMessage}
+              saveCard={finalMessage ? {
+                app: 'codex',
+                sessionId: ctx.session.id,
+                sessionTitle: ctx.session.title || ctx.session.id,
+                messageKey: item.id,
+              } : null}
             />
           ) : null}
         </div>

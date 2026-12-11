@@ -19,6 +19,17 @@ import { downloadText } from '../console/exportMarkdown';
 import { FilesPanel } from '../console/FilesPanel';
 import { LatestMessagesButton } from '../console/LatestMessagesButton';
 import { MobileComposerPill, useMobileComposer } from '../../components/MobileComposerDock';
+import {
+  KnowledgeLibraryDialog,
+  ReadingNavigatorButton,
+  ReadingProgressBar,
+  ReadingStudioButton,
+  SaveKnowledgeButton,
+  useImmersiveReadingScroll,
+  useTranscriptHighlights,
+  type ReadingTurnItem,
+} from '../../components/ReadingSuite';
+import { flashReadingTarget } from '../../readingKnowledge';
 import { validTime } from '../console/messageTimes';
 import { AgyMentionDialog, AgySkillsDialog } from './AgyComposerDialogs';
 import { AgyConfigPicker } from './AgyConfigPicker';
@@ -122,8 +133,8 @@ function buildFinalOutputCopyMap(messages: AgyMessage[]): Map<string, string> {
   return map;
 }
 
-const ConversationMessage = memo(function ConversationMessage({ item, sessionId, root, folder, copyOutputText, onCopy, onEditRerun }: {
-  item: AgyMessage; sessionId: string; root: string | null; folder: string | null;
+const ConversationMessage = memo(function ConversationMessage({ item, sessionId, sessionTitle, root, folder, copyOutputText, onCopy, onEditRerun }: {
+  item: AgyMessage; sessionId: string; sessionTitle: string; root: string | null; folder: string | null;
   copyOutputText?: string;
   onCopy: (text: string) => void;
   onEditRerun: (item: { id: string; text: string }) => void;
@@ -167,14 +178,17 @@ const ConversationMessage = memo(function ConversationMessage({ item, sessionId,
     {item.text ? <ConversationMarkdown text={item.text} workspace={{ root, base: folder }} /> : null}
     {images}
     {copyOutputText || time ? <footer className="agy-message-footer">
-      {copyOutputText ? <button className={`btn ghost small msg-copy-pill${copied ? ' copied' : ''}`} type="button" title={t(copied ? 'common.copied' : 'common.copy')}
-        aria-label={t(copied ? 'common.copied' : 'common.copy')} onClick={() => {
-          void copyToClipboard(copyOutputText).then(ok => {
-            if (!ok) return;
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1500);
-          });
-        }}><Icon name={copied ? 'check' : 'copy'} size={14} /><span>{t(copied ? 'common.copied' : 'common.copy')}</span></button> : null}
+      {copyOutputText ? <>
+        <button className={`btn ghost small msg-copy-pill${copied ? ' copied' : ''}`} type="button" title={t(copied ? 'common.copied' : 'common.copy')}
+          aria-label={t(copied ? 'common.copied' : 'common.copy')} onClick={() => {
+            void copyToClipboard(copyOutputText).then(ok => {
+              if (!ok) return;
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            });
+          }}><Icon name={copied ? 'check' : 'copy'} size={14} /><span>{t(copied ? 'common.copied' : 'common.copy')}</span></button>
+        <SaveKnowledgeButton app="agy" sessionId={sessionId} sessionTitle={sessionTitle} messageKey={item.id} markdown={copyOutputText} />
+      </> : null}
       {time}
     </footer> : null}
   </div>;
@@ -248,6 +262,8 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   const [actions, setActions] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [composerDialog, setComposerDialog] = useState<'mention' | 'skills' | null>(null);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const progressBarRef = useRef<HTMLDivElement>(null);
   const [showLatest, setShowLatest] = useState(false);
   const showLatestRef = useRef(false);
   const scrollFrameRef = useRef(0);
@@ -264,14 +280,17 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   const [composerReveal, setComposerReveal] = useState(0);
   useAutoGrowTextarea(textarea, draft.text, snapshot !== null && isCurrent);
   const agyEmpty = Boolean(snapshot?.loaded && !snapshot.handoff && snapshot.messages.length === 0 && !snapshot.busy);
+  const agySessionKey = `agy:${id}`;
   const mobileComposer = useMobileComposer({
-    sessionKey: `agy:${id}`,
+    sessionKey: agySessionKey,
     loaded: Boolean(snapshot?.loaded),
     isEmpty: agyEmpty,
     transcriptRef: transcript,
     textareaRef: textarea,
     revealSignal: composerReveal,
   });
+  useImmersiveReadingScroll(transcript, progressBarRef, isCurrent);
+  useTranscriptHighlights(transcript, agySessionKey, snapshot?.messages.length ?? 0);
 
   const relative = root && snapshot ? relativeWorkspacePath(root, snapshot.cwd) : null;
   const projectRoot = project && root ? `${root.replace(/[/\\]+$/, '')}/${project.path}` : undefined;
@@ -707,12 +726,28 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
           if (element) messageNodes.current.set(item.id, element);
           else messageNodes.current.delete(item.id);
         }}>
-        <ConversationMessage item={item} sessionId={id} root={root} folder={relative}
+        <ConversationMessage item={item} sessionId={id} sessionTitle={title} root={root} folder={relative}
           copyOutputText={finalOutputCopy.get(item.id)}
           onCopy={handleCopyPrompt} onEditRerun={handleOpenEditRerun} />
       </article>;
     });
-  }, [allMessages, finalOutputCopy, visibleLimit, id, root, relative, handleCopyPrompt, handleOpenEditRerun]);
+  }, [allMessages, finalOutputCopy, visibleLimit, id, title, root, relative, handleCopyPrompt, handleOpenEditRerun]);
+
+  const navigatorTurns = useMemo<ReadingTurnItem[]>(() => outlineItems.map((item, idx) => ({
+    key: item.key,
+    index: idx,
+    prompt: item.prompt || t('outline.automatic'),
+    response: item.response,
+    createdAt: item.createdAt,
+    onJump: () => {
+      const msgIdx = item.entryId - 1;
+      const message = snapshot?.messages[msgIdx];
+      if (message) {
+        jumpToMessageIndex(msgIdx, message.id);
+        window.setTimeout(() => flashReadingTarget(messageNodes.current.get(message.id) ?? null), 120);
+      }
+    },
+  })), [outlineItems, snapshot?.messages, t]);
 
   const composerOptions = snapshot?.configOptions.filter(option => option.type === 'select' && Array.isArray(option.options)) ?? [];
   const canStopExecution = Boolean(snapshot?.busy || goal?.status === 'active');
@@ -730,6 +765,8 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
             <span className="session-workdir" title={snapshot.cwd}>{project ? project.name : snapshot.cwd}</span></div> : null}
         </div>
         {snapshot ? <div className="session-header-actions">
+          <ReadingNavigatorButton scroller={transcript} sessionKey={agySessionKey} turns={navigatorTurns} onOpenLibrary={() => setLibraryOpen(true)} />
+          <ReadingStudioButton onOpenLibrary={() => setLibraryOpen(true)} />
           <button type="button" className="btn ghost icon small" title={t('outline.title')} aria-label={t('outline.title')}
             aria-pressed={outline} onClick={() => setOutline(value => !value)}><Icon name="search" /></button>
           <AgySubagentsButton sessionId={id} running={snapshot.busy} root={root} folder={relative}
@@ -763,6 +800,7 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
         </button>)}</div>
       </div> : null}
       <div className={`transcript-area agy-transcript-area${agyCollapsed ? ' mobile-composer-reading' : ''}`}>
+        <ReadingProgressBar barRef={progressBarRef} />
         <div className="transcript" ref={transcript} onScroll={event => {
           const element = event.currentTarget;
           if (scrollFrameRef.current) return;
@@ -823,7 +861,8 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
             }
           }
         }} /> : null}
-        {snapshot ? <AskInSideChat transcript={transcript} onAsk={quote => openSideChat(undefined, quote)} /> : null}
+        {snapshot ? <AskInSideChat transcript={transcript} onAsk={quote => openSideChat(undefined, quote)}
+          highlightContext={{ sessionKey: agySessionKey, app: 'agy', sessionId: id, sessionTitle: title }} /> : null}
         {snapshot && agyCollapsed ? (
           <MobileComposerPill
             dockRef={mobileComposer.dockRef}
@@ -1019,6 +1058,7 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
           onClick={() => { setActions(false); void perform('prompt', { prompt: '/compact' }); }}>{t('session.compact')}</button> : null}
       </div>
     </Modal> : null}
+    <KnowledgeLibraryDialog open={libraryOpen} onClose={() => setLibraryOpen(false)} />
     {deleting ? <ConfirmDialog title={t('session.delete')} message={t('agy.deleteConfirm', { title })}
       confirmLabel={t('common.delete')} danger onClose={() => setDeleting(false)} onConfirm={async () => {
         await agyRequest(agySessionPath(id, 'delete'), {});

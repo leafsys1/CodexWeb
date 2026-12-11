@@ -20,7 +20,7 @@ import { CommandResultDialog, DiffDialog, FeedbackDialog, FolderDialog, GoalDial
 import { History, LiveTurnView, PendingQuestions, useHistoryWithoutLiveItems, type ViewContext } from './Transcript';
 import { useSessionStream } from './useSessionStream';
 import { GoalBar } from './GoalBar';
-import { ConversationOutline } from './ConversationOutline';
+import { ConversationOutline, type OutlineRailItem } from './ConversationOutline';
 import { AsyncQuestionsProvider } from './Questions';
 import { asyncQuestions } from './asyncQuestions';
 import { AskInSideChat } from './AskInSideChat';
@@ -29,6 +29,15 @@ import { saveSidePanel, sidePanelState, useConversationPosition } from './conver
 import { SubagentsButton } from './SubagentsPanel';
 import { LatestMessagesButton } from './LatestMessagesButton';
 import { MobileComposerPill, useMobileComposer } from '../../components/MobileComposerDock';
+import {
+  KnowledgeLibraryDialog,
+  ReadingNavigatorButton,
+  ReadingProgressBar,
+  ReadingStudioButton,
+  useImmersiveReadingScroll,
+  useTranscriptHighlights,
+  type ReadingTurnItem,
+} from '../../components/ReadingSuite';
 
 type Started = { requestId: string; turnId: string | null };
 
@@ -474,8 +483,12 @@ export function SessionView({
 
   const isEmpty = stream.loaded && stream.entries.length === 0 && !stream.live;
   const composerTextarea = useRef<HTMLTextAreaElement>(null);
+  const progressBarRef = useRef<HTMLDivElement>(null);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [outlineItems, setOutlineItems] = useState<OutlineRailItem[]>([]);
   const [composerReveal, setComposerReveal] = useState(0);
   const draftText = useMainDraftField(session.id, 'text');
+  const codexSessionKey = `codex:${session.id}`;
   const mobileComposer = useMobileComposer({
     sessionKey: session.id,
     loaded: stream.loaded,
@@ -484,6 +497,27 @@ export function SessionView({
     textareaRef: composerTextarea,
     revealSignal: composerReveal,
   });
+  useImmersiveReadingScroll(scroller, progressBarRef, appActive);
+  useTranscriptHighlights(scroller, codexSessionKey, stream.entries.length);
+  const navigatorTurns = useMemo<ReadingTurnItem[]>(() => outlineItems.map((item, idx) => ({
+    key: item.key,
+    index: idx,
+    prompt: item.prompt.trim() || t(item.kind === 'auto' ? 'outline.goal' : 'outline.automatic'),
+    response: item.response,
+    createdAt: item.createdAt,
+    onJump: () => {
+      if (item.entryId) {
+        setLiveJumpTarget(null);
+        onOutlineJump(item.entryId);
+      } else {
+        resetToLatest();
+        pauseFollowing();
+        locatedLiveNode.current = null;
+        setLiveJumpTarget(stream.live?.requestId ?? null);
+        navigate(`/s/${session.id}`);
+      }
+    },
+  })), [outlineItems, onOutlineJump, pauseFollowing, resetToLatest, navigate, session.id, stream.live?.requestId, t]);
   const hasMainAttachments = attachments.length + mentions.length;
 
   return (
@@ -507,6 +541,8 @@ export function SessionView({
             </div>
           </div>
           <div className="session-header-actions">
+          <ReadingNavigatorButton scroller={scroller} sessionKey={codexSessionKey} turns={navigatorTurns} onOpenLibrary={() => setLibraryOpen(true)} />
+          <ReadingStudioButton onOpenLibrary={() => setLibraryOpen(true)} />
           {goal && !showGoalBar ? (
             <button type="button" className="btn ghost small goal-pill hide-mobile" aria-label={t('session.goal')} onClick={() => setDialog('goal')} title={goal.objective}>
               <Icon name="target" size={15} />
@@ -578,6 +614,7 @@ export function SessionView({
           </div>
         ) : null}
         <div className={`transcript-area${mobileComposer.collapsed ? ' mobile-composer-reading' : ''}`}>
+          <ReadingProgressBar barRef={progressBarRef} />
           <div
             className="transcript"
             ref={scroller}
@@ -606,6 +643,7 @@ export function SessionView({
 
           <ConversationOutline sessionId={session.id} scroller={scroller} live={stream.live}
             onTurns={setTurnOutline}
+            onItems={setOutlineItems}
             revision={stream.entries.filter(e => e.kind === 'turnEnd').at(-1)?.id ?? 0}
             onJump={(entryId) => { setLiveJumpTarget(null); onOutlineJump(entryId); }}
             onLive={() => { resetToLatest(); pauseFollowing(); locatedLiveNode.current = null; setLiveJumpTarget(stream.live?.requestId ?? null); navigate(`/s/${session.id}`); }} />
@@ -616,7 +654,9 @@ export function SessionView({
                 if (searchTarget) navigate(`/s/${session.id}`);
               }} />
             : null}
-          {canOpenSideChat ? <AskInSideChat transcript={scroller} onAsk={(quote) => openSideChat(undefined, quote)} /> : null}
+          <AskInSideChat transcript={scroller}
+            onAsk={canOpenSideChat ? (quote) => openSideChat(undefined, quote) : undefined}
+            highlightContext={{ sessionKey: codexSessionKey, app: 'codex', sessionId: session.id, sessionTitle: session.title || t('sessions.untitled') }} />
           {mobileComposer.collapsed ? (
             <MobileComposerPill
               dockRef={mobileComposer.dockRef}
@@ -741,6 +781,7 @@ export function SessionView({
           }}
         />
       ) : null}
+      <KnowledgeLibraryDialog open={libraryOpen} onClose={() => setLibraryOpen(false)} />
     </AsyncQuestionsProvider>
   );
 }
