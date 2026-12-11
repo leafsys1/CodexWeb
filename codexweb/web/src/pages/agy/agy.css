@@ -782,7 +782,7 @@
     background: var(--surface-2);
     color: var(--ink);
   }
-  .agy-session .transcript { padding: 14px 16px 18px; }
+  .agy-session .transcript { padding: 10px 24px 16px 12px; }
   .agy-session .composer { padding: 4px 10px max(10px, env(safe-area-inset-bottom)); }
   .agy-session .composer-card textarea,
   .agy-console .side-chat-composer textarea,
