@@ -261,7 +261,7 @@ export function useMobileComposer({
     };
 
     const onClickCapture = (event: MouseEvent) => {
-      if (Date.now() < swallowClickUntilRef.current) {
+      if (Date.now() < swallowClickUntilRef.current && event.target instanceof Node && el.contains(event.target)) {
         event.preventDefault();
         event.stopPropagation();
         swallowClickUntilRef.current = 0;
@@ -284,7 +284,7 @@ export function useMobileComposer({
     el.addEventListener('touchmove', onTouchMove, { passive: true });
     el.addEventListener('touchend', onTouchEnd, { passive: true });
     el.addEventListener('touchcancel', onTouchCancel, { passive: true });
-    el.addEventListener('click', onClickCapture, { capture: true });
+    window.addEventListener('click', onClickCapture, { capture: true });
     el.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       window.clearTimeout(idleTimer);
@@ -292,7 +292,7 @@ export function useMobileComposer({
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchCancel);
-      el.removeEventListener('click', onClickCapture, true);
+      window.removeEventListener('click', onClickCapture, true);
       el.removeEventListener('scroll', onScroll);
     };
   }, [isMobile, open, isEmpty, transcriptRef, collapseComposer]);

@@ -1,3 +1,7 @@
+html, body, *, *::before, *::after {
+  -webkit-tap-highlight-color: transparent;
+}
+
 /* Tokens: neutral surfaces + one blue accent; chart colours from the validated palette. */
 :root {
   --font-scale: 1;

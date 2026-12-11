@@ -39,6 +39,9 @@ window.__ModuleLoader__.load({
               display: none;
             }
             @media (max-width: 860px) {
+              html, body, * {
+                -webkit-tap-highlight-color: transparent !important;
+              }
               html[data-codexweb-mobile-composer="collapsed"] [class$="_composerSeat"]:not([class$="_composerHero"]) {
                 display: none !important;
               }
