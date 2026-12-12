@@ -2,7 +2,9 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  max-width: 100%;
   min-height: 0;
+  overflow-x: hidden;
   position: relative;
   width: var(--side-chat-width, 460px);
   border-left: 1px solid var(--border-strong);
@@ -28,8 +30,8 @@
 .side-chat-picker .picker-model { overflow: hidden; text-overflow: ellipsis; }
 .side-chat-picker .picker-effort, .side-chat-picker .chip-btn svg { flex: none; }
 .side-chat-status { padding: 16px; }
-.side-chat-conversation { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.retained-side-conversation { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.side-chat-conversation { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; max-width: 100%; overflow-x: hidden; }
+.retained-side-conversation { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; min-width: 0; max-width: 100%; overflow-x: hidden; }
 .side-chat-tabs { display: flex; flex: 0 0 auto; gap: 4px; padding: 4px 8px; overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; border-bottom: 1px solid var(--border); scrollbar-width: thin; }
 .side-chat-tab { display: inline-flex; flex: none; align-items: center; max-width: min(190px, 75%); color: var(--muted); border-radius: 8px; transition: background var(--dur-fast, 140ms) ease, color var(--dur-fast, 140ms) ease; }
 @media (hover: hover) {
@@ -50,5 +52,7 @@
   .retained-conversation:has(> .side-chat-panel) > .main { display: none; }
   .side-chat-panel { width: 100%; border-left: 0; animation: applePanelIn var(--dur-med, 220ms) var(--ease-spring, cubic-bezier(0.32, 0.72, 0, 1)); }
   .side-chat-panel > .panel-resizer { display: none; }
+  .side-chat-transcript-area > .transcript { padding: 12px 16px 16px; }
 }
-.side-chat-transcript-area { position: relative; display: flex; flex: 1; min-height: 0; }
+.side-chat-transcript-area { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; max-width: 100%; overflow-x: hidden; }
+.side-chat-transcript-area > .transcript { min-width: 0; max-width: 100%; overflow-x: hidden; touch-action: pan-y; overscroll-behavior-x: none; }

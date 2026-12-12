@@ -21,7 +21,6 @@ import { isVisualizationFrame } from './visualizationFrame.js';
 import { registerFileRoutes } from './routes/files.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerSessionRoutes } from './routes/sessions.js';
-import { registerSessionCollectionRoutes } from './routes/sessionCollections.js';
 import { registerSetupRoutes } from './routes/setup.js';
 
 const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -180,7 +179,6 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
   registerAuthRoutes(app, deps);
   registerSetupRoutes(app, deps);
   registerSessionRoutes(app, deps);
-  registerSessionCollectionRoutes(app, deps);
   registerVisualizationRoutes(app, deps);
   registerFileRoutes(app, deps);
   registerProjectRoutes(app, deps);
@@ -202,7 +200,12 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
       wildcard: true,
       setHeaders(res, filePath) {
         const hashed = filePath.includes(`${path.sep}assets${path.sep}`);
-        res.header('Cache-Control', hashed ? 'public, max-age=31536000, immutable' : 'no-cache');
+        if (hashed) {
+          res.header('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          res.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+          res.header('Pragma', 'no-cache');
+        }
       },
     });
   }
@@ -211,7 +214,11 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
   for (const route of APP_ROUTES) {
     app.get(route, { config: { auth: 'public' } }, (_req, reply) => {
       if (!hasWeb) return reply.status(404).type('text/plain; charset=utf-8').send('Web UI not built: run `npm run build`.');
-      return reply.header('Cache-Control', 'no-cache').sendFile('index.html');
+      return reply
+        .header('Cache-Control', 'no-store, no-cache, must-revalidate')
+        .header('Pragma', 'no-cache')
+        .header('Expires', '0')
+        .sendFile('index.html');
     });
   }
 

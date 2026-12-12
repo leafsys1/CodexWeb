@@ -250,14 +250,24 @@ export function ReadingNavigatorButton({
   sessionKey,
   turns,
   onOpenLibrary,
+  open: controlledOpen,
+  onOpenChange,
 }: {
   scroller: RefObject<HTMLDivElement | null>;
   sessionKey: string;
   turns: ReadingTurnItem[];
   onOpenLibrary?: () => void;
+  open?: boolean;
+  onOpenChange?: (next: boolean) => void;
 }) {
   const { t, lang } = useI18n();
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen !== undefined ? controlledOpen : internalOpen;
+  const setOpen = (next: boolean) => {
+    if (next) setQuery('');
+    if (onOpenChange) onOpenChange(next);
+    if (controlledOpen === undefined) setInternalOpen(next);
+  };
   const [tab, setTab] = useState<'turns' | 'headings' | 'highlights'>('turns');
   const [query, setQuery] = useState('');
   const [headings, setHeadings] = useState<HeadingItem[]>([]);

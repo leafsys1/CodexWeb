@@ -38,7 +38,7 @@ import { AgySideChatPanel, type AgySideChatRequest } from './AgySideChatPanel';
 import { AgySubagentsButton } from './AgySubagentsPanel';
 import {
   AGY_API, agyRequest, agySessionPath, relativeWorkspacePath,
-  type AgyMessage, type AgySkillInfo, type AgySnapshot, type AgyTool,
+  type AgyMessage, type AgySkillInfo, type AgySnapshot, type AgyTool, type HandoffMessage,
 } from './api';
 import { CodexHandoffHistory } from './CodexHandoff';
 import { forgetAgySnapshot, useAgySession } from './useAgySession';
@@ -154,7 +154,7 @@ const ConversationMessage = memo(function ConversationMessage({ item, sessionId,
   const time = item.timestamp === null ? null : <MessageTime stamp={validTime(item.timestamp)
     ? { at: item.timestamp, kind: item.role === 'user' ? 'started' : 'completed' } : null} />;
   if (item.role === 'user') {
-    const isOptimistic = item.id.startsWith('optimistic-');
+    const canEditRerun = !item.id.startsWith('optimistic-') && !item.id.startsWith('handoff:');
     return <div className="msg-user-block agy-user" ref={el => registerCopyableMessage(el, item.text)}>
       <div className="msg-user agy-plain">{item.text}{images}</div>
       <footer className="agy-message-footer">
@@ -165,7 +165,7 @@ const ConversationMessage = memo(function ConversationMessage({ item, sessionId,
               setCopied(true);
               window.setTimeout(() => setCopied(false), 1500);
             }}><Icon name={copied ? 'check' : 'copy'} size={15} /></button>
-          {!isOptimistic ? <button className="btn ghost icon small" type="button" title={t('agy.editRerun')}
+          {canEditRerun ? <button className="btn ghost icon small" type="button" title={t('agy.editRerun')}
             aria-label={t('agy.editRerun')} onClick={() => onEditRerun({ id: item.id, text: item.text! })}>
             <Icon name="edit" size={15} />
           </button> : null}
@@ -200,8 +200,8 @@ const emptyDraft: Draft = { text: '', paths: [], skills: [] };
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const imageLimit = 6 * 1024 * 1024;
 const MAX_GOAL_CHARS = 10000;
-const INITIAL_WINDOW = 80;
-const WINDOW_STEP = 80;
+const INITIAL_WINDOW = 120;
+const WINDOW_STEP = 120;
 
 function readDraft(key: string): Draft {
   try {
@@ -268,14 +268,47 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   const [deleting, setDeleting] = useState(false);
   const [composerDialog, setComposerDialog] = useState<'mention' | 'skills' | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [navigatorOpen, setNavigatorOpen] = useState(false);
+  const [handoffMessages, setHandoffMessages] = useState<AgyMessage[]>([]);
+  const [handoffError, setHandoffError] = useState(false);
   const progressBarRef = useRef<HTMLDivElement>(null);
   const [showLatest, setShowLatest] = useState(false);
   const showLatestRef = useRef(false);
   const scrollFrameRef = useRef(0);
   const smoothJumpUntilRef = useRef(0);
+  const autoLoadAtRef = useRef(0);
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_WINDOW);
   const prependScrollHeight = useRef<number | null>(null);
   const { snapshot, error, connected, action, appendOptimistic, rollbackOptimistic, retry } = useAgySession(id, onChange, onGatewayError, subscribed);
+  const handoffCount = snapshot?.handoff?.count ?? 0;
+  useEffect(() => {
+    if (!snapshot?.handoff) {
+      setHandoffMessages([]);
+      setHandoffError(false);
+      return;
+    }
+    const controller = new AbortController();
+    setHandoffError(false);
+    void agyRequest<{ messages: HandoffMessage[] }>(agySessionPath(id, 'handoff'), undefined, controller.signal)
+      .then(result => {
+        if (controller.signal.aborted) return;
+        const converted: AgyMessage[] = (result.messages ?? []).map((msg, idx) => ({
+          id: `handoff:${idx}`,
+          role: msg.role,
+          text: msg.text,
+          timestamp: null,
+        }));
+        setHandoffMessages(converted);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setHandoffError(true);
+      });
+    return () => controller.abort();
+  }, [id, handoffCount, snapshot?.handoff]);
+  const allMessages = useMemo(
+    () => (handoffMessages.length ? [...handoffMessages, ...(snapshot?.messages ?? [])] : (snapshot?.messages ?? [])),
+    [handoffMessages, snapshot?.messages],
+  );
   const transcript = useRef<HTMLDivElement>(null);
   const messageNodes = useRef(new Map<string, HTMLElement>());
   const follow = useRef(true);
@@ -295,7 +328,7 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
     revealSignal: composerReveal,
   });
   useImmersiveReadingScroll(transcript, progressBarRef, isCurrent);
-  useTranscriptHighlights(transcript, agySessionKey, snapshot?.messages.length ?? 0);
+  useTranscriptHighlights(transcript, agySessionKey, allMessages.length);
 
   const relative = root && snapshot ? relativeWorkspacePath(root, snapshot.cwd) : null;
   const projectRoot = project && root ? `${root.replace(/[/\\]+$/, '')}/${project.path}` : undefined;
@@ -305,8 +338,8 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   const isSlash = trimmedDraft.startsWith('/');
   const canSend = Boolean(connected && snapshot?.loaded && !snapshot.configuring && !attaching && (trimmedDraft || hasAttachments));
   const canSteerNow = Boolean(snapshot?.busy && !snapshot.queue.length && !isSlash && !images.length);
-  const matches = useMemo(() => (snapshot?.messages ?? []).filter(item => item.text && (!find.trim()
-    ? item.role === 'user' : item.text.toLocaleLowerCase().includes(find.trim().toLocaleLowerCase()))), [snapshot?.messages, find]);
+  const matches = useMemo(() => allMessages.filter(item => item.text && (!find.trim()
+    ? item.role === 'user' : item.text.toLocaleLowerCase().includes(find.trim().toLocaleLowerCase()))), [allMessages, find]);
   const slash = /^\/([\w:/.-]*)$/.exec(draft.text)?.[1];
   const clientSlashCommands = useMemo(() => [
     { name: 'copy', description: t('cmd.copy'), hint: '' },
@@ -420,13 +453,13 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
 
   const outlineCache = useRef<{ sig: string; items: OutlineRailItem[] }>({ sig: '', items: [] });
   const outlineItems = useMemo(() => {
-    const msgs = snapshot?.messages ?? [];
+    const msgs = allMessages;
     let userCount = 0;
     let lastUserId = '';
     for (let i = 0; i < msgs.length; i++) {
       if (msgs[i]!.role === 'user') { userCount++; lastUserId = msgs[i]!.id; }
     }
-    const sig = `${userCount}:${lastUserId}:${snapshot?.busy ? '1' : '0'}`;
+    const sig = `${handoffMessages.length}:${msgs.length}:${userCount}:${lastUserId}:${snapshot?.busy ? '1' : '0'}`;
     if (outlineCache.current.sig === sig) return outlineCache.current.items;
     const items: OutlineRailItem[] = [];
     for (let i = 0; i < msgs.length; i++) {
@@ -435,13 +468,19 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
         const entryId = i + 1;
         items.push({ key: message.id, entryId, firstId: entryId, lastId: entryId, kind: 'prompt',
           prompt: message.text?.trim().slice(0, 160) || t('agy.imageAttachment'), response: '', createdAt: message.timestamp ?? null });
-      } else if (message.role === 'assistant' && message.text && items.length) {
-        items[items.length - 1]!.response = message.text.slice(0, 300);
+      } else if (message.role === 'assistant' && message.text) {
+        if (!items.length) {
+          const entryId = i + 1;
+          items.push({ key: message.id, entryId, firstId: entryId, lastId: entryId, kind: 'prompt',
+            prompt: message.text.trim().slice(0, 160), response: message.text.slice(0, 300), createdAt: message.timestamp ?? null });
+        } else {
+          items[items.length - 1]!.response = message.text.slice(0, 300);
+        }
       }
     }
     outlineCache.current = { sig, items };
     return items;
-  }, [snapshot?.messages, snapshot?.busy, t]);
+  }, [allMessages, handoffMessages.length, snapshot?.busy, t]);
 
   const hasSubagentHint = useMemo(() => {
     for (const m of snapshot?.messages ?? []) {
@@ -454,21 +493,26 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   }, [snapshot?.messages]);
 
   const jumpToMessageIndex = useCallback((index: number, messageId: string) => {
-    const total = snapshot?.messages.length ?? 0;
+    const total = allMessages.length;
     const needed = total - index;
     follow.current = false;
     setShowLatest(true);
     if (needed > visibleLimit) {
+      prependScrollHeight.current = null;
       setVisibleLimit(needed + 20);
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-          messageNodes.current.get(messageId)?.scrollIntoView({ block: 'start' });
+          const node = messageNodes.current.get(messageId) ?? null;
+          node?.scrollIntoView({ block: 'start' });
+          flashReadingTarget(node);
         });
       });
     } else {
-      messageNodes.current.get(messageId)?.scrollIntoView({ block: 'start' });
+      const node = messageNodes.current.get(messageId) ?? null;
+      node?.scrollIntoView({ block: 'start' });
+      flashReadingTarget(node);
     }
-  }, [snapshot?.messages.length, visibleLimit]);
+  }, [allMessages.length, visibleLimit]);
 
   useEffect(() => {
     try {
@@ -706,7 +750,7 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   }
 
   function exportConversation() {
-    const body = (snapshot?.messages ?? []).map(item => {
+    const body = allMessages.map(item => {
       if (item.role === 'user') return '## ' + t('search.user') + '\n\n' + (item.text ?? '');
       if (item.role === 'assistant') return '## Antigravity\n\n' + (item.text ?? '');
       if (item.role === 'plan') return '## ' + t('composer.plan') + '\n\n' + (item.text ?? '');
@@ -716,27 +760,36 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
     downloadText(title.replace(/[^\p{L}\p{N}._ -]/gu, '-').slice(0, 100) + '.md', ['# ' + title, ...body].join('\n\n'));
   }
 
-  const allMessages = snapshot?.messages ?? [];
   const finalOutputCopy = useMemo(() => buildFinalOutputCopyMap(allMessages), [allMessages]);
   const hiddenCount = Math.max(0, allMessages.length - visibleLimit);
+  const hiddenCountRef = useRef(hiddenCount);
+  hiddenCountRef.current = hiddenCount;
   // Memoize windowed transcript list independently from composer `draft` so typing is 60fps
   const renderedMessages = useMemo(() => {
     const start = Math.max(0, allMessages.length - visibleLimit);
+    const handoffBoundary = handoffMessages.length;
     return allMessages.slice(start).map((item, offset) => {
       const index = start + offset;
+      const showDivider = handoffBoundary > 0 && index === handoffBoundary;
+      const isOutlineTarget = item.role === 'user' || (index === 0 && item.role === 'assistant');
       return <article className="transcript-entry" key={item.id}
-        data-outline-entry={item.role === 'user' ? index + 1 : undefined}
-        data-outline-key={item.role === 'user' ? item.id : undefined}
+        data-outline-entry={isOutlineTarget ? index + 1 : undefined}
+        data-outline-key={isOutlineTarget ? item.id : undefined}
         ref={element => {
           if (element) messageNodes.current.set(item.id, element);
           else messageNodes.current.delete(item.id);
         }}>
+        {showDivider ? (
+          <div className="agy-handoff-divider" role="separator">
+            <span>{t('agy.handoff.divider', { count: handoffBoundary })}</span>
+          </div>
+        ) : null}
         <ConversationMessage item={item} sessionId={id} sessionTitle={title} root={root} folder={relative}
           copyOutputText={finalOutputCopy.get(item.id)}
           onCopy={handleCopyPrompt} onEditRerun={handleOpenEditRerun} />
       </article>;
     });
-  }, [allMessages, finalOutputCopy, visibleLimit, id, title, root, relative, handleCopyPrompt, handleOpenEditRerun]);
+  }, [allMessages, handoffMessages.length, finalOutputCopy, visibleLimit, id, title, root, relative, handleCopyPrompt, handleOpenEditRerun, t]);
 
   const navigatorTurns = useMemo<ReadingTurnItem[]>(() => outlineItems.map((item, idx) => ({
     key: item.key,
@@ -746,13 +799,10 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
     createdAt: item.createdAt,
     onJump: () => {
       const msgIdx = item.entryId - 1;
-      const message = snapshot?.messages[msgIdx];
-      if (message) {
-        jumpToMessageIndex(msgIdx, message.id);
-        window.setTimeout(() => flashReadingTarget(messageNodes.current.get(message.id) ?? null), 120);
-      }
+      const message = allMessages[msgIdx];
+      if (message) jumpToMessageIndex(msgIdx, message.id);
     },
-  })), [outlineItems, snapshot?.messages, t]);
+  })), [outlineItems, allMessages, jumpToMessageIndex, t]);
 
   const composerOptions = snapshot?.configOptions.filter(option => option.type === 'select' && Array.isArray(option.options)) ?? [];
   const canStopExecution = Boolean(snapshot?.busy || goal?.status === 'active');
@@ -770,7 +820,9 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
             <span className="session-workdir" title={snapshot.cwd}>{project ? project.name : snapshot.cwd}</span></div> : null}
         </div>
         {snapshot ? <div className="session-header-actions">
-          <ReadingNavigatorButton scroller={transcript} sessionKey={agySessionKey} turns={navigatorTurns} onOpenLibrary={() => setLibraryOpen(true)} />
+          <ReadingNavigatorButton scroller={transcript} sessionKey={agySessionKey} turns={navigatorTurns}
+            open={navigatorOpen} onOpenChange={setNavigatorOpen}
+            onOpenLibrary={() => setLibraryOpen(true)} />
           <ReadingStudioButton onOpenLibrary={() => setLibraryOpen(true)} />
           <button type="button" className="btn ghost icon small hide-mobile" title={t('outline.title')} aria-label={t('outline.title')}
             aria-pressed={outline} onClick={() => setOutline(value => !value)}><Icon name="search" /></button>
@@ -830,6 +882,13 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
               showLatestRef.current = nextShow;
               setShowLatest(nextShow);
             }
+            if (!atBottom && element.scrollTop < 260 && hiddenCountRef.current > 0) {
+              const now = Date.now();
+              if (now - autoLoadAtRef.current > 260) {
+                autoLoadAtRef.current = now;
+                loadOlderMessages();
+              }
+            }
           });
         }}>
           <div className="transcript-inner">
@@ -840,23 +899,25 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
                 : <button type="button" className="btn" onClick={retry}>{t('common.retry')}</button>}
             </> : null}
             {!snapshot && !error ? <Spinner label={t('common.loading')} /> : null}
-            {snapshot?.handoff ? <CodexHandoffHistory id={id} info={snapshot.handoff} /> : null}
+            {snapshot?.handoff && handoffError && !handoffMessages.length ? <CodexHandoffHistory id={id} info={snapshot.handoff} /> : null}
+            {snapshot?.handoff?.truncated && hiddenCount === 0 ? <p className="hint">{t('agy.handoff.truncated')}</p> : null}
             {snapshot?.handoff?.pending ? <p className="hint">{t('agy.handoff.pending')}</p> : null}
             {hiddenCount > 0 ? <div className="agy-load-older">
               <button type="button" className="btn small" onClick={loadOlderMessages}>
                 {t('session.loadOlder')} ({hiddenCount})
               </button>
             </div> : null}
-            {snapshot && !snapshot.handoff && !snapshot.messages.length && !error ? <p className="empty">{t('agy.emptyTranscript')}</p> : null}
+            {snapshot && !snapshot.handoff && !allMessages.length && !error ? <p className="empty">{t('agy.emptyTranscript')}</p> : null}
             {renderedMessages}
             {snapshot?.error ? <p className="alert error" role="alert">{snapshot.error}</p> : null}
             {snapshot?.busy ? <Spinner label={t('sessions.running')} /> : null}
           </div>
         </div>
         {isCurrent ? <ConversationOutlineRail blocks={outlineItems} revision={outlineItems.length} scroller={transcript}
+          onOpenFullNavigator={() => setNavigatorOpen(true)}
           onJump={entryId => {
             const idx = entryId - 1;
-            const message = snapshot?.messages[idx];
+            const message = allMessages[idx];
             if (message) jumpToMessageIndex(idx, message.id);
           }} /> : null}
         {showLatest ? <LatestMessagesButton onClick={() => {

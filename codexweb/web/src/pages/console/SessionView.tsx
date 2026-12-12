@@ -489,6 +489,7 @@ export function SessionView({
   const composerTextarea = useRef<HTMLTextAreaElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [navigatorOpen, setNavigatorOpen] = useState(false);
   const [outlineItems, setOutlineItems] = useState<OutlineRailItem[]>([]);
   const [composerReveal, setComposerReveal] = useState(0);
   const draftText = useMainDraftField(session.id, 'text');
@@ -545,7 +546,9 @@ export function SessionView({
             </div>
           </div>
           <div className="session-header-actions">
-          <ReadingNavigatorButton scroller={scroller} sessionKey={codexSessionKey} turns={navigatorTurns} onOpenLibrary={() => setLibraryOpen(true)} />
+          <ReadingNavigatorButton scroller={scroller} sessionKey={codexSessionKey} turns={navigatorTurns}
+            open={navigatorOpen} onOpenChange={setNavigatorOpen}
+            onOpenLibrary={() => setLibraryOpen(true)} />
           <ReadingStudioButton onOpenLibrary={() => setLibraryOpen(true)} />
           {goal && !showGoalBar ? (
             <button type="button" className="btn ghost small goal-pill hide-mobile" aria-label={t('session.goal')} onClick={() => setDialog('goal')} title={goal.objective}>
@@ -645,6 +648,7 @@ export function SessionView({
           <ConversationOutline sessionId={session.id} scroller={scroller} live={stream.live}
             onTurns={setTurnOutline}
             onItems={setOutlineItems}
+            onOpenFullNavigator={() => setNavigatorOpen(true)}
             revision={stream.entries.filter(e => e.kind === 'turnEnd').at(-1)?.id ?? 0}
             onJump={(entryId) => { setLiveJumpTarget(null); onOutlineJump(entryId); }}
             onLive={() => { resetToLatest(); pauseFollowing(); locatedLiveNode.current = null; setLiveJumpTarget(stream.live?.requestId ?? null); navigate(`/s/${session.id}`); }} />

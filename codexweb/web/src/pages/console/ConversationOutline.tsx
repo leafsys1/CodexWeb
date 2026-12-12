@@ -5,11 +5,12 @@ import { useI18n } from '../../i18n';
 import type { LiveTurn } from './useSessionStream';
 
 /** Keep the rail's DOM bounded while retaining access to every turn in dense sessions. */
-export function ConversationOutline({ sessionId, revision, live, scroller, onJump, onLive, onTurns, onItems }: {
+export function ConversationOutline({ sessionId, revision, live, scroller, onJump, onLive, onTurns, onItems, onOpenFullNavigator }: {
   sessionId: string; revision: number; live: LiveTurn | null;
   scroller: RefObject<HTMLDivElement | null>; onJump: (entryId: number) => void; onLive: () => void;
   onTurns?: (turns: ReadonlyMap<string, Pick<ConversationOutlineItem, 'ended' | 'entryId'>>) => void;
   onItems?: (items: OutlineRailItem[]) => void;
+  onOpenFullNavigator?: () => void;
 }) {
   const [items, setItems] = useState<ConversationOutlineItem[]>([]);
   const [failed, setFailed] = useState(false);
@@ -52,17 +53,19 @@ export function ConversationOutline({ sessionId, revision, live, scroller, onJum
     onItems?.(blocks);
   }, [blocks, onItems]);
   return <ConversationOutlineRail key={sessionId} blocks={blocks} revision={revision} scroller={scroller}
-    onJump={onJump} onLive={onLive} failed={failed} onRetry={() => setRetry(value => value + 1)} />;
+    onJump={onJump} onLive={onLive} failed={failed} onRetry={() => setRetry(value => value + 1)}
+    onOpenFullNavigator={onOpenFullNavigator} />;
 }
 
 export type OutlineRailItem = Pick<ConversationOutlineItem, 'key' | 'entryId' | 'firstId' | 'lastId' | 'prompt' | 'response' | 'kind'>
   & { createdAt: number | null };
 
 /** Shared message navigation for conversations with either stored or streamed history. */
-export function ConversationOutlineRail({ blocks, revision, scroller, onJump, onLive, failed = false, onRetry }: {
+export function ConversationOutlineRail({ blocks, revision, scroller, onJump, onLive, failed = false, onRetry, onOpenFullNavigator }: {
   blocks: OutlineRailItem[]; revision: number;
   scroller: RefObject<HTMLDivElement | null>; onJump: (entryId: number) => void;
   onLive?: () => void; failed?: boolean; onRetry?: () => void;
+  onOpenFullNavigator?: () => void;
 }) {
   const { t, lang } = useI18n();
   const [open, setOpen] = useState<number | null>(null);
@@ -268,7 +271,14 @@ export function ConversationOutlineRail({ blocks, revision, scroller, onJump, on
     </div>
     {selected ? <div className="outline-preview" onMouseEnter={() => { clearPreviewTimers(); mousePoint.current = null; }}
       style={previewY <= 50 ? { top: `${previewY}%` } : { bottom: `${100 - previewY}%` }}>
-      <div className="outline-preview-label">{t('outline.title')} · {(open ?? 0) * groupSize + 1}{selected.length > 1 ? `–${(open ?? 0) * groupSize + selected.length}` : ''}</div>
+      <div className="outline-preview-head">
+        <span className="outline-preview-label">{t('outline.title')} · {(open ?? 0) * groupSize + 1}{selected.length > 1 ? `–${(open ?? 0) * groupSize + selected.length}` : ''}</span>
+        {onOpenFullNavigator ? (
+          <button type="button" className="outline-preview-all" onClick={() => { closePreview(); onOpenFullNavigator(); }}>
+            {t('outline.searchAll', { count: blocks.length })}
+          </button>
+        ) : null}
+      </div>
       <div className="outline-preview-list">{selected.map(item => <button className="outline-preview-item" type="button" key={item.key} onClick={() => jump(item)}>
         <span className="outline-prompt">{title(item)}</span>
         {item.response ? <span className="outline-response">{item.response.replace(/\s+/g, ' ').trim()}</span> : null}

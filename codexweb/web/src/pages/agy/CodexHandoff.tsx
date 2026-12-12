@@ -113,8 +113,8 @@ export function CodexHandoffHistory({ id, info }: { id: string; info: CodexHando
       .catch(cause => { if (!controller.signal.aborted) setError(cause); });
     return () => controller.abort();
   }, [id, messages, open]);
-  return <details className="agy-process" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{t('agy.handoff.history', { count: info.count })}</summary>
+  return <details className="agy-handoff-box" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{info.sourceKind === 'agy' ? t('agy.handoff.divider', { count: info.count }) : t('agy.handoff.history', { count: info.count })}</summary>
     {info.truncated ? <p className="hint">{t('agy.handoff.truncated')}</p> : null}
     <a href={info.sourceKind === 'agy' ? agySessionUrl(info.sourceId) : '/s/' + encodeURIComponent(info.sourceId)}
       target="_blank" rel="noreferrer">{t(info.sourceKind === 'agy' ? 'agy.branchSource' : 'agy.handoff.source')}</a>

@@ -659,8 +659,18 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
 }
-.agy-console .side-chat-body > .transcript { flex: 1; min-height: 0; }
+.agy-console .side-chat-body > .transcript,
+.agy-console .side-chat-body .side-chat-transcript-area > .transcript {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  touch-action: pan-y;
+}
 .agy-console .side-chat-composer .composer-bar { flex-wrap: wrap; gap: 4px; padding: 4px 8px 6px; }
 .agy-console .side-chat-composer .composer-bar select {
   max-width: 150px;
