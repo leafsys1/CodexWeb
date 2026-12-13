@@ -12,7 +12,7 @@ import {
   type CodexThreadSummary,
   type ServerEvent,
 } from '../../../shared/api.js';
-import { TESTED_CODEX_VERSION, type UserInput } from '../../../shared/codex.js';
+import { TESTED_CODEX_VERSION, codexVersionMismatch, type UserInput } from '../../../shared/codex.js';
 import type { SessionRow } from '../../services/sessions.js';
 import { runCommand } from '../../codex/commands.js';
 import { RpcError } from '../../codex/rpc.js';
@@ -102,7 +102,7 @@ export function codexStatus(deps: AppDeps, includeEmail = false): CodexStatusInf
     state: s.state,
     version: s.version,
     testedVersion: TESTED_CODEX_VERSION,
-    versionMismatch: s.version !== null && s.version !== TESTED_CODEX_VERSION,
+    versionMismatch: codexVersionMismatch(s.version),
     signedIn: s.state === 'ready' && deps.bridge.signedIn,
     account: acct ? { type: acct.type, planType: acct.planType ?? null, ...(includeEmail ? { email: acct.email ?? null } : {}) } : null,
     rateLimits: s.rateLimits,

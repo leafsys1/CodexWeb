@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { AuthState } from '../../../shared/api.js';
 import { useI18n } from '../i18n';
 import { Icon } from '../icons';
@@ -6,6 +6,8 @@ import { AppRouteContext, navigate, useBrowserAddress } from '../router';
 import { ConsolePage } from '../pages/console/ConsolePage';
 import { DshPage, type DshPageHandle } from '../pages/DshPage';
 import { Spinner } from './ui';
+import { AgyRailUsage } from './AgyRailUsage';
+import { CodexRailUsage } from './CodexRailUsage';
 import './workspaceShell.css';
 
 const SettingsDrawer = lazy(() => import('../pages/admin/AdminPage').then(module => ({ default: module.SettingsDrawer })));
@@ -75,6 +77,22 @@ export function WorkspaceShell({ auth, onAuth, onSignOut }: {
     setVisited(old => old.has(requestedApp) ? old : new Set([...old, requestedApp]));
   }, [address, requestedApp]);
 
+  // Start one read-only AGY warm-up after navigation has settled for an authorized browser.
+  const canWarmAgy = auth.admin && auth.key?.access === 'full' && auth.key.maxSandbox === 'danger-full-access'
+    && auth.key.allowNetwork && auth.key.approvals !== 'deny';
+  useEffect(() => {
+    if (!canWarmAgy || visited.has('agy')) return;
+    const warm = () => {
+      if (document.visibilityState === 'visible') setVisited(old => new Set([...old, 'agy']));
+    };
+    const timer = window.setTimeout(warm, 800);
+    document.addEventListener('visibilitychange', warm);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', warm);
+    };
+  }, [canWarmAgy, visited]);
+
   useLayoutEffect(() => {
     const options = { ...addresses, active: lastActive };
     const previous = remembered(storage).addresses;
@@ -95,6 +113,12 @@ export function WorkspaceShell({ auth, onAuth, onSignOut }: {
     dsh: (target: string, replace?: boolean) => goFrom('dsh', target, replace),
     agy: (target: string, replace?: boolean) => goFrom('agy', target, replace),
   }), [goFrom]);
+  const routeValues = useMemo(() => ({
+    codex: { address: requestedApp === 'codex' ? address : addresses.codex, active: active === 'codex', navigate: scoped.codex },
+    dsh: { address: requestedApp === 'dsh' ? address : addresses.dsh, active: active === 'dsh', navigate: scoped.dsh },
+    agy: { address: requestedApp === 'agy' ? address : addresses.agy, active: active === 'agy', navigate: scoped.agy },
+  }), [requestedApp, address, addresses, active, scoped]);
+
   const closeSettings = () => {
     // Legacy admin URLs also use the drawer. Return to the exact app address underneath it.
     navigate(addresses[active], true);
@@ -113,6 +137,7 @@ export function WorkspaceShell({ auth, onAuth, onSignOut }: {
       </nav>
       {active !== 'agy' ? <div className="workspace-rail-bottom">
         {active === 'codex' ? <>
+          <CodexRailUsage />
           <RailLink href="/admin" label={t('workspace.settings')} active={!requestedApp && !address.startsWith('/admin/profile')}>
             <Icon name="settings" size={19} />
           </RailLink>
@@ -127,16 +152,16 @@ export function WorkspaceShell({ auth, onAuth, onSignOut }: {
             <span className="workspace-rail-tooltip" aria-hidden="true">{label}</span>
           </button>;
         })}
-      </div> : null}
+      </div> : auth.admin ? <div className="workspace-rail-bottom"><AgyRailUsage /></div> : null}
     </aside>
     <div className="workspace-stage">
       {apps.map(app => visited.has(app) || active === app ? (
         <div className="workspace-layer" key={app} data-workspace-app={app} data-active={active === app}
           aria-hidden={active === app ? undefined : true} inert={active !== app}>
-          <AppRouteContext.Provider value={{ address: requestedApp === app ? address : addresses[app], active: active === app, navigate: scoped[app] }}>
+          <AppRouteContext.Provider value={routeValues[app]}>
             {app === 'codex' ? <ConsolePage /> : app === 'dsh' ? <DshPage ref={dsh} active={active === app} /> : (
               <Suspense fallback={<main className="center-page"><Spinner label={t('common.loading')} /></main>}>
-                <AgyPage active={active === app} admin={auth.admin} />
+                <AgyPage key={auth.key?.id} active={active === app} admin={auth.admin} />
               </Suspense>
             )}
           </AppRouteContext.Provider>

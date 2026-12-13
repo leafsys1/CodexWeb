@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { copyToClipboard } from '../clipboard';
 import { ImageViewer, type ImageSource } from './ImageViewer';
 import { FilePreviewDialog } from './FilePreviewDialog';
 import { filePreviewSource, type FilePreviewSource } from '../filePreview';
@@ -13,7 +14,7 @@ export function ConversationMarkdown({ text, workspace, visualItemId, visualRead
   text: string; workspace: MarkdownWorkspace; visualItemId?: string; visualReady?: boolean;
 }) {
   const { t } = useI18n();
-  const { root: workspaceRoot, base, sessionId } = workspace;
+  const { root: workspaceRoot, base, sessionId, codexCitations } = workspace;
   const { html, refs, nonce } = useMemo(() => {
     const refs: VisualizationReference[] = [];
     const nonce = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16)).join('-');
@@ -22,8 +23,8 @@ export function ConversationMarkdown({ text, workspace, visualItemId, visualRead
       const index = refs.push(part.reference)-1;
       return '\n\n<div data-cc-visual-ref="' + nonce + ':' + index + '"></div>\n\n';
     }).join('') : text;
-    return { html: renderMarkdown(markdown, { root: workspaceRoot, base, sessionId }), refs, nonce };
-  }, [text, workspaceRoot, base, sessionId, visualItemId]);
+    return { html: renderMarkdown(markdown, { root: workspaceRoot, base, sessionId, codexCitations }), refs, nonce };
+  }, [text, workspaceRoot, base, sessionId, codexCitations, visualItemId]);
   const ref = useRef<HTMLDivElement>(null);
   const [viewImage,setViewImage] = useState<ImageSource|null>(null);
   const [viewFile,setViewFile] = useState<FilePreviewSource|null>(null);
@@ -32,18 +33,48 @@ export function ConversationMarkdown({ text, workspace, visualItemId, visualRead
     const root = ref.current;
     if (!root) return;
     for (const pre of root.querySelectorAll('pre')) {
-      if (pre.querySelector('.code-copy')) continue;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'code-copy';
-      btn.textContent = t('common.copy');
-      btn.addEventListener('click', () => {
-        void navigator.clipboard?.writeText(pre.querySelector('code')?.textContent ?? pre.textContent ?? '').then(() => {
-          btn.textContent = t('common.copied');
-          setTimeout(() => (btn.textContent = t('common.copy')), 1400);
+      const codeEl = pre.querySelector('code');
+      const rawCode = codeEl?.textContent ?? pre.textContent ?? '';
+      if (!pre.querySelector('.code-copy')) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'code-copy';
+        btn.textContent = t('common.copy');
+        btn.addEventListener('click', () => {
+          void copyToClipboard(rawCode).then((ok) => {
+            if (!ok) return;
+            btn.textContent = t('common.copied');
+            btn.classList.add('copied');
+            setTimeout(() => {
+              btn.textContent = t('common.copy');
+              btn.classList.remove('copied');
+            }, 1400);
+          });
         });
-      });
-      pre.appendChild(btn);
+        pre.appendChild(btn);
+      }
+      // Show subtle language badge when fenced language is present
+      const langMatch = codeEl?.className.match(/\blanguage-([\w#+.-]+)\b/);
+      if (langMatch && !pre.querySelector('.code-lang')) {
+        const badge = document.createElement('span');
+        badge.className = 'code-lang';
+        badge.textContent = langMatch[1]!;
+        pre.appendChild(badge);
+      }
+      // Auto-collapse long code blocks (> 16 lines) so long technical answers stay effortless to read
+      const lineCount = rawCode.replace(/\n$/, '').split('\n').length;
+      if (lineCount > 16 && !pre.classList.contains('code-collapsible')) {
+        pre.classList.add('code-collapsible', 'code-collapsed');
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'code-fold-toggle';
+        toggle.textContent = t('reading.codeExpand', { lines: lineCount });
+        toggle.addEventListener('click', () => {
+          const collapsed = pre.classList.toggle('code-collapsed');
+          toggle.textContent = collapsed ? t('reading.codeExpand', { lines: lineCount }) : t('reading.codeCollapse');
+        });
+        pre.appendChild(toggle);
+      }
     }
     const openImage = (event: MouseEvent | KeyboardEvent) => {
       if (event instanceof KeyboardEvent && event.key !== 'Enter' && event.key !== ' ') return;

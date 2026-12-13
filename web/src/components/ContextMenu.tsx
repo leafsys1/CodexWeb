@@ -12,12 +12,20 @@ export function ContextMenu({ x, y, label, onClose, children }: { x: number; y: 
     if (!el) return;
     const previous = document.activeElement as HTMLElement | null;
     const place = () => {
+      const vv = window.visualViewport;
+      const vw = vv?.width ?? window.innerWidth;
+      const vh = vv?.height ?? window.innerHeight;
+      const vTop = vv?.offsetTop ?? 0;
       const rect = el.getBoundingClientRect();
-      el.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
-      el.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+      el.style.left = `${Math.max(8, Math.min(x, vw - rect.width - 8))}px`;
+      el.style.top = `${Math.max(vTop + 8, Math.min(y, vTop + vh - rect.height - 8))}px`;
+      el.style.maxHeight = `${Math.max(140, vh - 16)}px`;
     };
     place();
-    el.querySelector<HTMLElement>('[role=menuitem]:not(:disabled)')?.focus({ preventScroll: true });
+    const isCoarse = typeof window.matchMedia === 'function' && window.matchMedia('(hover: none)').matches;
+    if (!isCoarse) {
+      el.querySelector<HTMLElement>('[role=menuitem]:not(:disabled)')?.focus({ preventScroll: true });
+    }
     const outside = (e: PointerEvent) => { if (!el.contains(e.target as Node)) closeRef.current(); };
     const dismiss = () => closeRef.current();
     document.addEventListener('pointerdown', outside, true);

@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
-/** A button that opens a floating panel; closes on outside click or Escape. */
+/** A button that opens a floating panel; closes on outside tap/click or Escape, and adapts smoothly to visualViewport. */
 export function Popover({
   trigger,
   label,
+  triggerLabel = label,
   className,
   align = 'left',
   placement = 'bottom',
@@ -11,6 +12,7 @@ export function Popover({
 }: {
   trigger: ReactNode;
   label: string;
+  triggerLabel?: string;
   className?: string;
   align?: 'left' | 'right';
   placement?: 'top' | 'bottom';
@@ -19,21 +21,23 @@ export function Popover({
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+
   useLayoutEffect(() => {
     if (!open) return;
     const panel = panelRef.current!;
     const anchor = ref.current!;
     const place = () => {
       const box = anchor.getBoundingClientRect();
+      const vv = window.visualViewport;
+      const vw = vv?.width ?? document.documentElement.clientWidth;
+      const vh = vv?.height ?? window.innerHeight;
+      const vTop = vv?.offsetTop ?? 0;
       const left = align === 'left' ? box.left : box.right - panel.offsetWidth;
-      const rightLimit = document.documentElement.clientWidth - 8 - panel.offsetWidth;
+      const rightLimit = vw - 8 - panel.offsetWidth;
       panel.style.left = `${Math.max(8, Math.min(left, rightLimit)) - box.left}px`;
       panel.style.right = 'auto';
-      const viewport = window.visualViewport;
-      const top = viewport?.offsetTop ?? 0;
-      const bottom = top + (viewport?.height ?? window.innerHeight);
-      const space = placement === 'top' ? box.top - top : bottom - box.bottom;
-      panel.style.maxHeight = `${Math.max(0, space - 16)}px`;
+      const space = placement === 'top' ? (box.top - vTop) : ((vTop + vh) - box.bottom);
+      panel.style.maxHeight = `${Math.max(120, space - 14)}px`;
     };
     place();
     const observer = new ResizeObserver(place);
@@ -41,30 +45,35 @@ export function Popover({
     observer.observe(anchor);
     window.addEventListener('resize', place);
     window.visualViewport?.addEventListener('resize', place);
-    window.visualViewport?.addEventListener('scroll', place);
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', place);
       window.visualViewport?.removeEventListener('resize', place);
-      window.visualViewport?.removeEventListener('scroll', place);
     };
   }, [open, align, placement]);
+
   useEffect(() => {
     if (!open) return;
-    const onDoc = (e: MouseEvent) => {
+    const onDoc = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    document.addEventListener('mousedown', onDoc);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onDoc, true);
     document.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('mousedown', onDoc);
+      document.removeEventListener('pointerdown', onDoc, true);
       document.removeEventListener('keydown', onKey);
     };
   }, [open]);
+
   return (
     <div className={`popover ${className ?? ''}`} ref={ref}>
-      <button type="button" className="chip-btn" aria-haspopup="dialog" aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="chip-btn" aria-haspopup="dialog" aria-expanded={open} aria-label={triggerLabel} title={triggerLabel} onClick={() => setOpen((v) => !v)}>
         {trigger}
       </button>
       {open ? (

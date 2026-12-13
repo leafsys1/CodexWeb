@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { promisify } from 'node:util';
-import { TESTED_CODEX_VERSION, USED_CLIENT_REQUESTS, USED_SERVER_NOTIFICATIONS, USED_SERVER_REQUESTS } from '../../shared/codex.js';
+import { TESTED_CODEX_VERSION, codexVersionMismatch, USED_CLIENT_REQUESTS, USED_SERVER_NOTIFICATIONS, USED_SERVER_REQUESTS } from '../../shared/codex.js';
 import { codexChildEnv } from '../codex/bridge.js';
 import { RpcPeer } from '../codex/rpc.js';
 import { ConfigError, loadConfig, loadDotEnv } from '../config.js';
@@ -101,7 +101,7 @@ async function main(): Promise<void> {
     peer.close();
     child.kill('SIGTERM');
   }
-  if (version !== TESTED_CODEX_VERSION) console.log(`Note: version differs from the tested ${TESTED_CODEX_VERSION}.`);
+  if (codexVersionMismatch(version)) console.log(`Note: version differs from the tested ${TESTED_CODEX_VERSION}.`);
   console.log(problems === 0 ? 'Result: compatible.' : `Result: ${problems} problem(s) found.`);
   process.exit(problems === 0 ? 0 : 1);
 }

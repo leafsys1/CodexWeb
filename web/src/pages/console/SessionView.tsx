@@ -5,7 +5,6 @@ import type { CommandResult, ConsoleProject, ConversationOutlineItem, EffectiveS
 import { ApiFailure, del, get, patch, post, qs } from '../../api';
 import { useAppActive, useNavigate, useLocation } from '../../router';
 import { useCodexStatus } from '../../codexStatus';
-import { TESTED_CODEX_VERSION, codexVersionMismatch } from '../../../../shared/codex.js';
 import { Menu, type MenuItem } from '../../components/Menu';
 import { ConfirmDialog, ErrorAlert, Spinner } from '../../components/ui';
 import { textMatches } from '../../components/HighlightedText';
@@ -20,13 +19,24 @@ import { CommandResultDialog, DiffDialog, FeedbackDialog, FolderDialog, GoalDial
 import { History, LiveTurnView, PendingQuestions, useHistoryWithoutLiveItems, type ViewContext } from './Transcript';
 import { useSessionStream } from './useSessionStream';
 import { GoalBar } from './GoalBar';
-import { ConversationOutline } from './ConversationOutline';
+import { ConversationOutline, type OutlineRailItem } from './ConversationOutline';
 import { AsyncQuestionsProvider } from './Questions';
 import { asyncQuestions } from './asyncQuestions';
 import { AskInSideChat } from './AskInSideChat';
 import { SideChatPanel, type SideChatRequest } from './SideChatPanel';
 import { saveSidePanel, sidePanelState, useConversationPosition } from './conversationViewState';
 import { SubagentsButton } from './SubagentsPanel';
+import { LatestMessagesButton } from './LatestMessagesButton';
+import { MobileComposerPill, useMobileComposer } from '../../components/MobileComposerDock';
+import {
+  KnowledgeLibraryDialog,
+  ReadingNavigatorButton,
+  ReadingProgressBar,
+  ReadingStudioButton,
+  useImmersiveReadingScroll,
+  useTranscriptHighlights,
+  type ReadingTurnItem,
+} from '../../components/ReadingSuite';
 
 type Started = { requestId: string; turnId: string | null };
 
@@ -67,7 +77,7 @@ export function SessionView({
   const sessionAddress = useLocation();
   const { status } = useCodexStatus();
   const position = useConversationPosition(session.id, Boolean(searchTarget));
-  const { scroller, atBottom, resetToLatest } = position;
+  const { scroller, pauseFollowing, resetToLatest } = position;
   const stream = useSessionStream(session.id, onSessionUpdated, searchTarget?.entryId, position.resumeEntryId, liveUpdates);
   const attachments=useMainDraftField(session.id,'attachments');
   const mentions=useMainDraftField(session.id,'mentions');
@@ -116,6 +126,11 @@ export function SessionView({
   const [goalBusy, setGoalBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const locatedSearch = useRef('');
   const locatedSearchNode = useRef<HTMLElement | null>(null);
   const [liveJumpTarget, setLiveJumpTarget] = useState<string | null>(null);
@@ -154,7 +169,7 @@ export function SessionView({
     const root = scroller.current;
     const target = root?.querySelector<HTMLElement>(`[data-entry-id="${searchTarget.entryId}"]`);
     if (!root || !target || !stream.loaded) return;
-    atBottom.current = false;
+    pauseFollowing();
     const ranges: Range[] = [];
     const needle = searchTarget.query;
     if (needle) {
@@ -180,18 +195,18 @@ export function SessionView({
       locatedSearchNode.current = target;
     }
     return () => { if (CSS.highlights) CSS.highlights.delete('session-search'); };
-  }, [appActive, searchTarget, stream.entries, stream.loaded]);
+  }, [appActive, pauseFollowing, searchTarget, stream.entries, stream.loaded]);
 
   useLayoutEffect(() => {
     if (searchTarget || !liveJumpTarget || !stream.loaded) return;
     const root = scroller.current;
     const target = root?.querySelector<HTMLElement>('[data-live-turn]');
     if (!root || !target || target.dataset.liveTurn !== liveJumpTarget || locatedLiveNode.current === target) return;
-    atBottom.current = false;
+    pauseFollowing();
     root.scrollTop += target.getBoundingClientRect().top - root.getBoundingClientRect().top - 16;
     target.focus({ preventScroll: true });
     locatedLiveNode.current = target;
-  }, [searchTarget, liveJumpTarget, stream.loaded, stream.entries, stream.live]);
+  }, [pauseFollowing, searchTarget, liveJumpTarget, stream.loaded, stream.entries, stream.live]);
 
   const running = stream.live !== null || session.running;
   // A capped key may look at other keys' sessions but only work in its own.
@@ -256,7 +271,7 @@ export function SessionView({
       answerAsync: disabledReason ? undefined : async (text: string) => {
         if (running) {
           const result = await post<{recordedAt?: number}>(`/api/sessions/${session.id}/steer`, { text });
-          atBottom.current = true;
+          resetToLatest();
           addSteer(text, result.recordedAt);
         } else {
           // A question reply must not consume unsent composer attachments or text.
@@ -324,7 +339,7 @@ export function SessionView({
 
   const steer = async (text: string) => {
     const result = await post<{recordedAt?: number}>(`/api/sessions/${session.id}/steer`, { text });
-    atBottom.current = true;
+    resetToLatest();
     addSteer(text, result.recordedAt);
   };
 
@@ -365,6 +380,7 @@ export function SessionView({
 
   const attach = (e: FileEntry) => {
     addMainAttachment(session.id,{path:e.path,name:e.name,size:e.size??0});
+    setComposerReveal(n => n + 1);
   };
 
   // Pause the persistent objective before interrupting the current native turn.
@@ -428,6 +444,10 @@ export function SessionView({
     { label: t('session.terminals'), icon: 'terminal', onSelect: () => setDialog('terminals'), disabled: !hasThread },
     { label: t('session.folder'), icon: 'folder', onSelect: () => setDialog('folder'), disabled: running },
     { label: t('session.export'), icon: 'download', onSelect: () => clientCommand('/export') },
+    ...(key && !keyCapped(key) && session.workspacePath !== null ? [{
+      label: t('agy.handoff.action'), icon: 'fork' as const,
+      onSelect: () => navigate('/agy' + qs({ handoff: session.id })),
+    }] : []),
     ...(project && key && !keyCapped(key) ? [
       { label: t('harness.newDshProjectSession'), icon: 'folderPlus' as const,
         onSelect: () => navigate('/dsh' + qs({ project: project.id })) },
@@ -466,6 +486,43 @@ export function SessionView({
   ];
 
   const isEmpty = stream.loaded && stream.entries.length === 0 && !stream.live;
+  const composerTextarea = useRef<HTMLTextAreaElement>(null);
+  const progressBarRef = useRef<HTMLDivElement>(null);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [outlineItems, setOutlineItems] = useState<OutlineRailItem[]>([]);
+  const [composerReveal, setComposerReveal] = useState(0);
+  const draftText = useMainDraftField(session.id, 'text');
+  const codexSessionKey = `codex:${session.id}`;
+  const mobileComposer = useMobileComposer({
+    sessionKey: session.id,
+    loaded: stream.loaded,
+    isEmpty,
+    transcriptRef: scroller,
+    textareaRef: composerTextarea,
+    revealSignal: composerReveal,
+  });
+  useImmersiveReadingScroll(scroller, progressBarRef, appActive);
+  useTranscriptHighlights(scroller, codexSessionKey, stream.entries.length);
+  const navigatorTurns = useMemo<ReadingTurnItem[]>(() => outlineItems.map((item, idx) => ({
+    key: item.key,
+    index: idx,
+    prompt: item.prompt.trim() || t(item.kind === 'auto' ? 'outline.goal' : 'outline.automatic'),
+    response: item.response,
+    createdAt: item.createdAt,
+    onJump: () => {
+      if (item.entryId) {
+        setLiveJumpTarget(null);
+        onOutlineJump(item.entryId);
+      } else {
+        resetToLatest();
+        pauseFollowing();
+        locatedLiveNode.current = null;
+        setLiveJumpTarget(stream.live?.requestId ?? null);
+        navigate(`/s/${session.id}`);
+      }
+    },
+  })), [outlineItems, onOutlineJump, pauseFollowing, resetToLatest, navigate, session.id, stream.live?.requestId, t]);
+  const hasMainAttachments = attachments.length + mentions.length;
 
   return (
     <AsyncQuestionsProvider key={session.id} sessionId={session.id} onAnswer={ctx.answerAsync}>
@@ -488,6 +545,8 @@ export function SessionView({
             </div>
           </div>
           <div className="session-header-actions">
+          <ReadingNavigatorButton scroller={scroller} sessionKey={codexSessionKey} turns={navigatorTurns} onOpenLibrary={() => setLibraryOpen(true)} />
+          <ReadingStudioButton onOpenLibrary={() => setLibraryOpen(true)} />
           {goal && !showGoalBar ? (
             <button type="button" className="btn ghost small goal-pill hide-mobile" aria-label={t('session.goal')} onClick={() => setDialog('goal')} title={goal.objective}>
               <Icon name="target" size={15} />
@@ -524,42 +583,39 @@ export function SessionView({
           </div>
         </div>
 
-        {status && (status.state !== 'ready' || !status.signedIn || codexVersionMismatch(status.version)) || actionError || notice ? (
+        {status && (status.state !== 'ready' || !status.signedIn) || actionError || notice ? (
           <div className="banners">
             {status && status.state !== 'ready' ? (
               <div className="alert warn">
                 <Icon name="alert" />
-                {t('codex.unavailable', { state: t(`codex.state.${status.state}`) })}
+                <div className="alert-body">{t('codex.unavailable', { state: t(`codex.state.${status.state}`) })}</div>
               </div>
             ) : status && !status.signedIn ? (
               <div className="alert warn">
                 <Icon name="key" />
-                {t('codex.notSignedIn')}
-              </div>
-            ) : null}
-            {status && codexVersionMismatch(status.version) ? (
-              <div className="alert">
-                <Icon name="info" />
-                {t('codex.versionMismatch', { version: status.version ?? '?', tested: TESTED_CODEX_VERSION })}
+                <div className="alert-body">{t('codex.notSignedIn')}</div>
               </div>
             ) : null}
             {notice ? (
               <div className="alert" role="status">
                 <Icon name="check" />
-                {notice}
+                <div className="alert-body">{notice}</div>
+                <button type="button" className="btn ghost icon small alert-close" onClick={() => setNotice(null)} aria-label={t('common.close')} title={t('common.close')}>
+                  <Icon name="x" size={14} />
+                </button>
               </div>
             ) : null}
-            <ErrorAlert error={actionError} />
+            <ErrorAlert error={actionError} onDismiss={() => setActionError(null)} />
           </div>
         ) : null}
 
         {searchTarget || stream.hasNewer ? (
           <div className="search-context-bar" role="status">
             <span>{searchTarget && !searchTarget.outline ? t('search.context', { query: searchTarget.query }) : t('outline.context')}</span>
-            <button type="button" className="btn small" onClick={() => { setLiveJumpTarget(null); position.resetToLatest(); navigate(`/s/${session.id}`); }}>{t('search.latest')}</button>
           </div>
         ) : null}
-        <div className="transcript-area">
+        <div className={`transcript-area${mobileComposer.collapsed ? ' mobile-composer-reading' : ''}`}>
+          <ReadingProgressBar barRef={progressBarRef} />
           <div
             className="transcript"
             ref={scroller}
@@ -567,7 +623,7 @@ export function SessionView({
           >
             <div className="transcript-inner">
               {stream.hasMore ? (
-                <button type="button" className="btn small" style={{ alignSelf: 'center' }} onClick={() => void stream.loadOlder()}>
+                <button type="button" className="btn small" style={{ alignSelf: 'center' }} onClick={() => { pauseFollowing(); void stream.loadOlder(); }}>
                   {t('session.loadOlder')}
                 </button>
               ) : null}
@@ -588,10 +644,32 @@ export function SessionView({
 
           <ConversationOutline sessionId={session.id} scroller={scroller} live={stream.live}
             onTurns={setTurnOutline}
+            onItems={setOutlineItems}
             revision={stream.entries.filter(e => e.kind === 'turnEnd').at(-1)?.id ?? 0}
             onJump={(entryId) => { setLiveJumpTarget(null); onOutlineJump(entryId); }}
-            onLive={() => { resetToLatest(); atBottom.current = false; locatedLiveNode.current = null; setLiveJumpTarget(stream.live?.requestId ?? null); navigate(`/s/${session.id}`); }} />
-          {canOpenSideChat ? <AskInSideChat transcript={scroller} onAsk={(quote) => openSideChat(undefined, quote)} /> : null}
+            onLive={() => { resetToLatest(); pauseFollowing(); locatedLiveNode.current = null; setLiveJumpTarget(stream.live?.requestId ?? null); navigate(`/s/${session.id}`); }} />
+          {stream.loaded && (searchTarget || stream.hasNewer || !position.following)
+            ? <LatestMessagesButton onClick={() => {
+                setLiveJumpTarget(null);
+                resetToLatest();
+                if (searchTarget) navigate(`/s/${session.id}`);
+              }} />
+            : null}
+          <AskInSideChat transcript={scroller}
+            onAsk={canOpenSideChat ? (quote) => openSideChat(undefined, quote) : undefined}
+            highlightContext={{ sessionKey: codexSessionKey, app: 'codex', sessionId: session.id, sessionTitle: session.title || t('sessions.untitled') }} />
+          {mobileComposer.collapsed ? (
+            <MobileComposerPill
+              dockRef={mobileComposer.dockRef}
+              onOpen={() => mobileComposer.openComposer(true)}
+              draftPreview={draftText}
+              attachmentCount={hasMainAttachments}
+              running={running}
+              canStop={running || goal?.status === 'active'}
+              stopDisabled={Boolean(disabledReason)}
+              onStop={() => void act(stopExecution)}
+            />
+          ) : null}
         </div>
 
         <Composer
@@ -629,12 +707,15 @@ export function SessionView({
           onResumeQueue={async () => {
             await post(`/api/sessions/${session.id}/queue/resume`);
           }}
+          textareaRef={composerTextarea}
+          mobileCollapsed={mobileComposer.collapsed}
+          onAfterSend={mobileComposer.collapseAfterSend}
         />
       </div>
       {sideRequest ? (
         <SideChatPanel parent={{ ...session, running }} models={models} workspaceRoot={workspaceRoot} request={sideRequest} onClose={closeSideChat} disabledReason={disabledReason} liveUpdates={liveUpdates} />
       ) : filesOpen && session.workspacePath !== null ? (
-        <FilesPanel panelId={`workspace-files-panel-${session.id}`} startPath={session.workspacePath} sessionId={session.id} workspaceRoot={workspaceRoot} onAttach={attach} onReference={entry => setMentions(prev => prev.some(x => x.path === entry.path) ? prev : [...prev, {path:entry.path,name:entry.name}])} onClose={() => {
+        <FilesPanel panelId={`workspace-files-panel-${session.id}`} startPath={session.workspacePath} sessionId={session.id} workspaceRoot={workspaceRoot} onAttach={attach} onReference={entry => { setMentions(prev => prev.some(x => x.path === entry.path) ? prev : [...prev, {path:entry.path,name:entry.name}]); setComposerReveal(n => n + 1); }} onClose={() => {
           setFilesVisible(false);
           requestAnimationFrame(() => document.getElementById(`session-files-toggle-${session.id}`)?.focus({ preventScroll: true }));
         }} />
@@ -701,6 +782,7 @@ export function SessionView({
           }}
         />
       ) : null}
+      <KnowledgeLibraryDialog open={libraryOpen} onClose={() => setLibraryOpen(false)} />
     </AsyncQuestionsProvider>
   );
 }

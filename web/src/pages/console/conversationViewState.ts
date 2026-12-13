@@ -1,4 +1,5 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useAppActive } from '../../router';
 
 type ReadingPosition = { entryId?: number; offset: number; top: number };
 type SidePanelState = { open: boolean; childId: string | null };
@@ -60,44 +61,82 @@ export function forgetConversationView(id: string) {
 }
 
 export function useConversationPosition(id: string, initialJump = false) {
+  const active = useAppActive();
   const [saved] = useState(() => initialJump ? null : getPosition(id));
   const [resumeEntryId, setResumeEntryId] = useState(saved?.entryId);
+  const [following, setFollowing] = useState(!saved && !initialJump);
   const scroller = useRef<HTMLDivElement>(null);
   const restoring = useRef(Boolean(saved));
   const jumpingToLatest = useRef(false);
   const atBottom = useRef(!saved && !initialJump);
+  const hasNewerPage = useRef(false);
+  const saveTimer = useRef(0);
+  const smoothJumpUntil = useRef(0);
+
+  useEffect(() => () => window.clearTimeout(saveTimer.current), []);
+
+  const follow = useCallback((value: boolean) => {
+    if (atBottom.current === value) return;
+    atBottom.current = value;
+    setFollowing(value);
+  }, []);
+  const pauseFollowing = useCallback(() => follow(false), [follow]);
 
   function onScroll(el: HTMLDivElement, hasNewer: boolean, transientJump = false) {
-    if (restoring.current || jumpingToLatest.current || transientJump) return;
-    atBottom.current = !hasNewer && el.scrollHeight - el.scrollTop - el.clientHeight < 8;
-    if (atBottom.current) {
-      savePosition(id, null);
+    if (!active || !el.clientHeight || restoring.current || jumpingToLatest.current || transientJump) return;
+    const reachedLatest = !hasNewer && el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+    if (reachedLatest) smoothJumpUntil.current = 0;
+    if (Date.now() < smoothJumpUntil.current) return;
+    follow(reachedLatest);
+    if (reachedLatest) {
+      window.clearTimeout(saveTimer.current);
+      if (positions.get(id) !== null) savePosition(id, null);
+      if (resumeEntryId !== undefined) setResumeEntryId(undefined);
       return;
     }
-    const top = el.getBoundingClientRect().top;
-    const anchor = Array.from(el.querySelectorAll<HTMLElement>('[data-entry-id]')).find(node => {
-      const rect = node.getBoundingClientRect();
-      return rect.height > 0 && rect.bottom > top && rect.top < top + el.clientHeight;
-    });
-    const entryId = Number(anchor?.dataset.entryId);
-    savePosition(id, {
-      entryId: Number.isSafeInteger(entryId) && entryId > 0 ? entryId : undefined,
-      offset: anchor ? anchor.getBoundingClientRect().top - top : 0,
-      top: el.scrollTop,
-    });
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      if (!el.isConnected || !el.clientHeight || restoring.current || jumpingToLatest.current) return;
+      const top = el.getBoundingClientRect().top;
+      const anchor = Array.from(el.querySelectorAll<HTMLElement>('[data-entry-id]')).find(node => {
+        const rect = node.getBoundingClientRect();
+        return rect.height > 0 && rect.bottom > top && rect.top < top + el.clientHeight;
+      });
+      const entryId = Number(anchor?.dataset.entryId);
+      savePosition(id, {
+        entryId: Number.isSafeInteger(entryId) && entryId > 0 ? entryId : undefined,
+        offset: anchor ? anchor.getBoundingClientRect().top - top : 0,
+        top: el.scrollTop,
+      });
+    }, 180);
   }
 
   const resetToLatest = useCallback(() => {
+    window.clearTimeout(saveTimer.current);
     restoring.current = false;
     jumpingToLatest.current = true;
-    atBottom.current = true;
+    follow(true);
     savePosition(id, null);
     setResumeEntryId(undefined);
-  }, [id]);
+    const el = scroller.current;
+    if (el?.clientHeight && !hasNewerPage.current) {
+      jumpingToLatest.current = false;
+      const reduceMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const dist = Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop);
+      if (!reduceMotion && dist > 0 && dist < 2400 && typeof el.scrollTo === 'function') {
+        smoothJumpUntil.current = Date.now() + 1000;
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      } else {
+        smoothJumpUntil.current = 0;
+        el.scrollTop = el.scrollHeight;
+      }
+    }
+  }, [follow, id]);
 
   function sync(loaded: boolean, hasNewer: boolean, transientJump = false) {
+    hasNewerPage.current = hasNewer;
     const el = scroller.current;
-    if (!el || !loaded) return;
+    if (!loaded || !active || !el?.clientHeight) return;
     if (transientJump) {
       restoring.current = false;
       return;
@@ -105,7 +144,7 @@ export function useConversationPosition(id: string, initialJump = false) {
     if (jumpingToLatest.current) {
       if (hasNewer) return;
       jumpingToLatest.current = false;
-      atBottom.current = true;
+      follow(true);
       el.scrollTop = el.scrollHeight;
       return;
     }
@@ -123,11 +162,11 @@ export function useConversationPosition(id: string, initialJump = false) {
     const content = el?.firstElementChild;
     if (!el || !content || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (atBottom.current && !restoring.current) el.scrollTop = el.scrollHeight;
+      if (active && el.clientHeight && atBottom.current && !restoring.current && !hasNewerPage.current) el.scrollTop = el.scrollHeight;
     });
     observer.observe(content);
     return () => observer.disconnect();
-  }, []);
+  }, [active]);
 
-  return { scroller, atBottom, onScroll, sync, resetToLatest, resumeEntryId };
+  return { scroller, following, onScroll, sync, resetToLatest, pauseFollowing, resumeEntryId };
 }

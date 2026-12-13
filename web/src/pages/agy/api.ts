@@ -1,4 +1,5 @@
 import { ApiFailure, authEvents } from '../../api';
+import type { SessionAttentionLabel } from '../../../../shared/api.js';
 import type { ErrorCode } from '../../../../shared/errors.js';
 
 export const AGY_API = '/integrations/agy/api';
@@ -13,14 +14,54 @@ export interface LoginState {
   message?: string | null;
 }
 
+export interface AgyAccountIdentity {
+  email: string | null;
+  authMethod: string | null;
+}
+
+export interface AgyQuotaBucket {
+  id: string;
+  name: string;
+  description: string;
+  window: string;
+  remainingPercent: number;
+  usedPercent: number;
+  resetTime: string | null;
+}
+
+export interface AgyQuotaGroup {
+  name: string;
+  description: string;
+  buckets: AgyQuotaBucket[];
+}
+
+export interface AgyAccountUsage {
+  authenticated?: boolean;
+  account: AgyAccountIdentity;
+  version: string | null;
+  securityPreset: AgySecurityPreset | null;
+  usage: { description: string; groups: AgyQuotaGroup[] } | null;
+  credits: { remaining: number | null; purchaseUrl: string | null } | null;
+  updatedAt: number;
+}
+
 export interface AgyStatus {
   authenticated: boolean;
   images?: boolean;
   version: string | null;
+  account?: AgyAccountIdentity | null;
+  capabilities?: { localWorkspace?: boolean };
   login: LoginState;
 }
 
-export interface AgyWebMetadata { title?: string; pinned?: boolean; archived?: boolean }
+export interface AgyWebMetadata {
+  title?: string;
+  pinned?: boolean;
+  archived?: boolean;
+  attentionLabel?: SessionAttentionLabel | null;
+  sideChatParentId?: string;
+  projectId?: string | null;
+}
 export interface AgySession {
   sessionId: string;
   cwd: string;
@@ -30,12 +71,66 @@ export interface AgySession {
   running?: boolean;
   needsApproval?: boolean;
 }
+export interface AgyCollection {
+  id: string;
+  name: string;
+  projectId?: string | null;
+  parentGroupId?: string | null;
+  color?: string | null;
+  createdAt: number;
+  updatedAt: number;
+  sessionIds: string[];
+}
+export interface AgySubagentInfo {
+  id: string;
+  name: string;
+  typeName?: string;
+  model?: string;
+  prompt?: string;
+  status: 'running' | 'completed' | 'idle' | 'interrupted' | 'failed' | 'unknown';
+  depth: number;
+  updatedAt: number;
+}
+export interface AgySubagentDetail {
+  agent: AgySubagentInfo;
+  entries: AgyMessage[];
+  hasMore: boolean;
+}
+export interface AgySkillInfo {
+  name: string;
+  description: string;
+  path: string;
+  scope: 'workspace' | 'global' | 'builtin';
+  enabled: boolean;
+}
+export interface AgyMcpServer {
+  name: string;
+  type: 'http' | 'stdio';
+  enabled: boolean;
+  url: string | null;
+  command: string | null;
+  args: string[];
+  headerKeys: string[];
+  envKeys: string[];
+}
+export interface AgyPluginInfo {
+  name: string;
+  enabled: boolean;
+  source: string;
+}
+export interface AgyAdminConfig {
+  configDir: string;
+  mcpServers: AgyMcpServer[];
+  skills: AgySkillInfo[];
+  plugins: AgyPluginInfo[];
+}
 
-export interface AgyTool { title: string; status?: string; input?: unknown; content?: unknown; locations?: unknown }
+export interface AgyTool { id?: string; title: string; kind?: string; status?: string; hasDetails?: boolean; input?: unknown; content?: unknown; locations?: unknown }
 export interface AgyMessage {
   id: string;
   role: 'user' | 'assistant' | 'thinking' | 'tool' | 'plan';
   text?: string;
+  timestamp?: number | null;
   images?: Array<{ id: string; mimeType: string }>;
   tool?: AgyTool;
 }
@@ -68,10 +163,19 @@ export interface AgySnapshot extends Omit<AgySession, 'updatedAt'> {
   usage: { used: number; size: number } | null;
   commands: Array<{ name: string; description: string; hint: string }>;
   activeCommand: string | null;
-  goal?: { objective: string; status: 'active' | 'stopped' | 'complete' | 'failed' } | null;
+  goal?: { objective: string; status: 'draft' | 'active' | 'paused' | 'stopped' | 'complete' | 'budgetLimited' | 'failed'; budgetTokens?: number | null } | null;
+  goalElapsedMs?: number;
+  goalStartedAt?: number | null;
+  goalTurns?: number;
+  supportsFork?: boolean;
+  handoff?: CodexHandoffInfo | null;
   error: string | null;
   stopReason: string | null;
+  replacedSessionId?: string | null;
 }
+
+export interface HandoffMessage { role: 'user' | 'assistant'; text: string }
+export interface CodexHandoffInfo { sourceId: string; sourceKind?: 'codex' | 'agy'; title: string; pending: boolean; truncated: boolean; count: number }
 
 export interface AgyDirectory {
   root: string;

@@ -4,11 +4,13 @@
  * `codex app-server generate-ts`; `npm run codex:check` verifies the methods.
  */
 
-export const TESTED_CODEX_VERSION = '0.171.0';
+export const TESTED_CODEX_VERSION = '0.177.3';
 
-/** Compare against the tested version of this console build. */
+const testedCodexVersions = new Set([TESTED_CODEX_VERSION, '0.171.0']);
+
+/** Compare against the exact versions tested with this console build. */
 export function codexVersionMismatch(version: string | null): boolean {
-  return version !== null && version !== TESTED_CODEX_VERSION;
+  return version !== null && !testedCodexVersions.has(version);
 }
 
 export type AskForApproval = 'untrusted' | 'on-request' | 'never';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { workspaceFileLink } from '../web/src/workspaceFileLink.js';
+import { workspaceCitation, workspaceFileLink } from '../web/src/workspaceFileLink.js';
 
 const workspace = { root: '/workspaces/团队', base: 'GLM 调优', sessionId: 'ses_child' };
 const report = 'GLM 调优/报告包/双机基线（0.32.0rc1）.docx';
@@ -54,5 +54,18 @@ describe('workspace links in conversation Markdown', () => {
       const url = new URL(workspaceFileLink(ref, windows)!, 'https://console.example');
       expect(url.searchParams.get('path')).toBe('Report.zip');
     }
+  });
+});
+
+describe('Codex-specific source citations', () => {
+  it('preserves the original path resolution for AGY and other consumers', () => {
+    const ref = 'projects/fixture/src/main.ts';
+    expect(workspaceCitation(ref + ':12-15', workspace)).toBeNull();
+    expect(resolved(ref + '#L12').searchParams.get('path')).toBe('GLM 调优/' + ref);
+    const codex = { ...workspace, codexCitations: true };
+    const linked = new URL(workspaceCitation(ref + ':12-15', codex)!, 'https://console.example');
+    expect(linked.searchParams.get('path')).toBe(ref);
+    expect(linked.hash).toBe('#L12-L15');
+    expect(workspaceCitation('https://example.org/main.ts:12', codex)).toBeNull();
   });
 });

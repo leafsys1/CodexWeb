@@ -1,3 +1,5 @@
+import { CodexHandoffHistory } from './CodexHandoff';
+import { LocalAgySideChat } from './LocalAgySideChat';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { FileEntry } from '../../../../shared/api.js';
 import { ApiFailure, uploadFiles } from '../../api';
@@ -24,16 +26,39 @@ function ToolDetails({ tool }: { tool: AgyTool }) {
   </pre>)}</>;
 }
 
+function LazyToolDetails({ tool, sessionId, messageId }: { tool: AgyTool; sessionId: string; messageId: string }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [detail, setDetail] = useState<AgyTool | null>(null);
+  const [error, setError] = useState<unknown>(null);
+
+  useEffect(() => {
+    if (!open || !tool.hasDetails) return;
+    const controller = new AbortController();
+    setError(null);
+    void agyRequest<AgyTool>(agySessionPath(sessionId, 'tool/' + encodeURIComponent(messageId)), undefined, controller.signal)
+      .then(value => { if (!controller.signal.aborted) setDetail(value); })
+      .catch(cause => { if (!controller.signal.aborted) setError(cause); });
+    return () => controller.abort();
+  }, [open, tool.hasDetails, tool.status, sessionId, messageId]);
+
+  return <details className="agy-process" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary><Icon name="terminal" size={15} />{tool.title} <small>{tool.status}</small></summary>
+    {open ? <>
+      <ErrorAlert error={error} />
+      {tool.hasDetails && !detail && !error ? <Spinner label={t('agy.toolLoading')} /> : null}
+      <ToolDetails tool={detail ?? tool} />
+    </> : null}
+  </details>;
+}
+
 function ConversationMessage({ item, sessionId, root, folder, onReuse }: {
   item: AgyMessage; sessionId: string; root: string | null; folder: string | null; onReuse: (text: string) => void;
 }) {
   const { t } = useI18n();
-  if (item.role === 'tool' && item.tool) {
-    return <details className="agy-process">
-      <summary><Icon name="terminal" size={15} />{item.tool.title} <small>{item.tool.status}</small></summary>
-      <ToolDetails tool={item.tool} />
-    </details>;
-  }
+  if (item.role === 'tool' && item.tool) return (
+    <LazyToolDetails tool={item.tool} sessionId={sessionId} messageId={item.id} />
+  );
   if (item.role === 'thinking' || item.role === 'plan') {
     return <details className="agy-process" open={item.role === 'plan' ? true : undefined}>
       <summary><Icon name={item.role === 'plan' ? 'listCheck' : 'brain'} size={15} />
@@ -86,9 +111,9 @@ async function imageInput(file: File): Promise<ImageInput> {
   });
 }
 
-export function AgySessionView({ id, root, imagesAllowed, onChange, onDeleted, onGatewayError, toggleSidebar }: {
-  id: string; root: string | null; imagesAllowed: boolean; onChange: (state: AgySnapshot) => void;
-  onDeleted: (sessionId: string) => void;
+export function AgySessionView({ id, root, imagesAllowed, featuresReady, onChange, onDeleted, onForked, onGatewayError, toggleSidebar }: {
+  id: string; root: string | null; imagesAllowed: boolean; featuresReady: boolean; onChange: (state: AgySnapshot) => void;
+  onDeleted: (sessionId: string) => void; onForked: (child: AgySnapshot) => void;
   onGatewayError: (cause: unknown) => void; toggleSidebar: () => void;
 }) {
   const { t } = useI18n();
@@ -100,10 +125,23 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onDeleted, o
   const [working, setWorking] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [files, setFiles] = useState(false);
+  const [side, setSide] = useState(false);
   const [outline, setOutline] = useState(false);
   const [find, setFind] = useState('');
   const [rename, setRename] = useState<string | null>(null);
   const [goalDraft, setGoalDraft] = useState<string | null>(null);
+  const goalDraftKey = draftKey + '.goal';
+  function editGoal() {
+    try { setGoalDraft(sessionStorage.getItem(goalDraftKey) ?? ''); }
+    catch { setGoalDraft(''); }
+  }
+  async function forkSession() {
+    setLocalError(null);
+    setWorking(true);
+    try { onForked(await agyRequest<AgySnapshot>(agySessionPath(id, 'fork'), {})); }
+    catch (cause) { setLocalError(cause); }
+    finally { setWorking(false); }
+  }
   const [editing, setEditing] = useState<{ id: string; text: string; imageCount: number } | null>(null);
   const [actions, setActions] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -243,6 +281,10 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onDeleted, o
             <span className="session-workdir" title={snapshot.cwd}>{snapshot.cwd}</span></div> : null}
         </div>
         {snapshot ? <div className="session-header-actions">
+          {featuresReady ? <button type="button" className="btn ghost icon small" title={t('sideChat.title')}
+            aria-label={t('sideChat.title')} aria-pressed={side} onClick={() => setSide(value => !value)}>
+            <Icon name="message" />
+          </button> : null}
           <button type="button" className="btn ghost icon small" title={t('outline.title')} aria-label={t('outline.title')}
             aria-pressed={outline} onClick={() => setOutline(value => !value)}><Icon name="search" /></button>
           {relative !== null ? <button type="button" className="btn ghost icon small" title={t('session.files')}
@@ -273,6 +315,7 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onDeleted, o
           </> : null}
           {!snapshot && !error ? <Spinner label={t('common.loading')} /> : null}
           {snapshot && !snapshot.messages.length && !error ? <p className="empty">{t('agy.emptyTranscript')}</p> : null}
+          {snapshot?.handoff ? <CodexHandoffHistory id={id} info={snapshot.handoff} /> : null}
           {snapshot?.messages.map((item, index) => <article className="transcript-entry" key={item.id}
             data-outline-entry={item.role === 'user' ? index + 1 : undefined}
             data-outline-key={item.role === 'user' ? item.id : undefined} ref={element => {
@@ -383,7 +426,7 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onDeleted, o
                 onSelect: () => draftCommand(command.name),
               }))} /> : null}
               {goalAvailable ? <button type="button" className="btn small" aria-label={t('agy.goalMode')} title={t('agy.goalMode')}
-                disabled={!commandReady} onClick={() => setGoalDraft('')}>
+                disabled={!commandReady} onClick={editGoal}>
                 <Icon name="target" size={15} />{t('agy.goalMode')}
               </button> : null}
               {composerOptions.map(option => <Fragment key={option.id}>
@@ -411,6 +454,8 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onDeleted, o
         </div>
       </div> : null}
     </section>
+    {featuresReady && side && snapshot ? <LocalAgySideChat parentId={id} parentRunning={snapshot.busy} root={root} folder={relative}
+      onClose={() => setSide(false)} onGatewayError={onGatewayError} /> : null}
     {files && relative !== null ? <FilesPanel panelId="agy-workspace-files-panel" startPath={relative} workspaceRoot={root}
       onReference={(entry: FileEntry) => attachPath(entry.path)} onClose={() => setFiles(false)} /> : null}
     {actions && snapshot ? <Modal title={t('session.actions')} onClose={() => setActions(false)}>
@@ -425,12 +470,14 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onDeleted, o
           void perform('metadata', { archived: !snapshot.web?.archived });
         }}>{t(snapshot.web?.archived ? 'session.unarchive' : 'session.archive')}</button>
         <button className="btn" type="button" disabled={!snapshot.messages.length} onClick={exportConversation}>{t('session.export')}</button>
+        {snapshot.supportsFork ? <button className="btn" type="button" disabled={!commandReady}
+          onClick={() => { setActions(false); void forkSession(); }}>{t('session.fork')}</button> : null}
         <button className="btn danger" type="button" disabled={!commandReady} onClick={() => {
           setActions(false);
           setDeleting(true);
         }}>{t('session.delete')}</button>
         {goalAvailable ? <button className="btn" type="button" disabled={!commandReady}
-          onClick={() => { setActions(false); setGoalDraft(''); }}>{t('session.goal')}</button> : null}
+          onClick={() => { setActions(false); editGoal(); }}>{t('session.goal')}</button> : null}
         {agentCommands.some(command => command.name === 'compact') ? <button className="btn" type="button" disabled={!commandReady}
           onClick={() => { setActions(false); void perform('prompt', { prompt: '/compact' }); }}>{t('session.compact')}</button> : null}
       </div>
@@ -445,11 +492,21 @@ export function AgySessionView({ id, root, imagesAllowed, onChange, onDeleted, o
       <form className="agy-form" onSubmit={event => {
         event.preventDefault();
         if (!commandReady || !goalDraft.trim()) return;
-        void runGoal(goalDraft).then(ok => { if (ok) setGoalDraft(null); });
+        void runGoal(goalDraft).then(ok => {
+          if (!ok) return;
+          try { sessionStorage.removeItem(goalDraftKey); } catch { /* unavailable storage */ }
+          setGoalDraft(null);
+        });
       }}>
         <textarea aria-label={t('agy.goalObjective')} value={goalDraft} maxLength={10000}
           onChange={event => setGoalDraft(event.target.value)} />
-        <button className="btn primary" type="submit" disabled={!commandReady || !goalDraft.trim()}>{t('agy.goalStart')}</button>
+        <div className="row">
+          <button className="btn" type="button" disabled={!goalDraft.trim()} onClick={() => {
+            try { sessionStorage.setItem(goalDraftKey, goalDraft); setGoalDraft(null); }
+            catch (cause) { setLocalError(cause); }
+          }}>{t('agy.goalKeepDraft')}</button>
+          <button className="btn primary" type="submit" disabled={!commandReady || !goalDraft.trim()}>{t('agy.goalStart')}</button>
+        </div>
         <ErrorAlert error={localError} />
       </form>
     </Modal> : null}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 const panelSizes = {
   sessions: { fallback: 290, min: 220, absoluteMax: 480 },
@@ -22,19 +22,20 @@ export function panelWidthLimit(side: PanelSide, viewport: number): number {
 export function panelWidthFromPointer(start: number, delta: number, edge: 'left' | 'right', min: number, max: number): number {
   return clampPanelWidth(start + (edge === 'right' ? delta : -delta), start, min, max);
 }
-export function usePanelWidth(side: PanelSide) {
-  const { fallback, min, absoluteMax } = panelSizes[side];
+export function usePanelWidth(side: PanelSide, contentMin = 0) {
+  const { fallback, min: defaultMin, absoluteMax } = panelSizes[side];
+  const min = Math.max(defaultMin, contentMin);
   const key = `codexweb.panel.${side}.width`;
   const [viewport, setViewport] = useState(() => window.innerWidth);
   const [preferred, setPreferred] = useState(() => {
-    try { return clampPanelWidth(localStorage.getItem(key), fallback, min, absoluteMax); } catch { return fallback; }
+    try { return clampPanelWidth(localStorage.getItem(key), fallback, defaultMin, absoluteMax); } catch { return fallback; }
   });
   useEffect(() => {
     const resize = () => setViewport(window.innerWidth);
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
   }, []);
-  const max = Math.floor(panelWidthLimit(side, viewport));
+  const max = Math.max(min, Math.floor(panelWidthLimit(side, viewport)));
   const width = clampPanelWidth(preferred, fallback, min, max);
   const setWidth = useCallback((next: number) => {
     const safe = clampPanelWidth(next, fallback, min, max);
@@ -42,4 +43,27 @@ export function usePanelWidth(side: PanelSide) {
     try { localStorage.setItem(key, String(safe)); } catch { /* layout still works without persistent storage */ }
   }, [key, fallback, min, max]);
   return { width, min, max, setWidth, reset: () => setWidth(fallback) };
+}
+
+/** The toolbar uses its intrinsic width, so translated labels and larger text set the drag limit. */
+export function useSessionSidebarWidth() {
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const [contentMin, setContentMin] = useState(0);
+  useLayoutEffect(() => {
+    const toolbar = toolbarRef.current;
+    const head = toolbar?.parentElement;
+    if (!toolbar || !head) return;
+    const measure = () => {
+      const toolbarWidth = toolbar.getBoundingClientRect().width;
+      if (!toolbarWidth) return;
+      const { paddingInlineStart, paddingInlineEnd } = getComputedStyle(head);
+      // Leave room for the sidebar border and the resize handle.
+      setContentMin(Math.ceil(toolbarWidth + parseFloat(paddingInlineStart) + parseFloat(paddingInlineEnd) + 6));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(toolbar);
+    return () => observer.disconnect();
+  }, []);
+  return { toolbarRef, ...usePanelWidth('sessions', contentMin) };
 }

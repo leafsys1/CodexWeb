@@ -1,10 +1,17 @@
-export type Theme = 'system' | 'light' | 'dark';
+import { useSyncExternalStore } from 'react';
+
+export type Theme = 'system' | 'light' | 'paper' | 'dark';
 const KEY = 'cc.theme';
+const listeners = new Set<() => void>();
+
+function notify() {
+  for (const fn of listeners) fn();
+}
 
 export function getTheme(): Theme {
   try {
     const v = localStorage.getItem(KEY);
-    if (v === 'light' || v === 'dark') return v;
+    if (v === 'light' || v === 'paper' || v === 'dark') return v;
   } catch {
     // storage unavailable
   }
@@ -15,8 +22,6 @@ export function getTheme(): Theme {
 export function applyTheme(theme: Theme = getTheme()): void {
   if (theme === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = theme;
-  // Browser tabs can remain light when the web page is dark (and vice versa).
-  // Keep the fixed, high-contrast favicon independent of the page theme.
 }
 
 export function setTheme(theme: Theme): void {
@@ -27,4 +32,15 @@ export function setTheme(theme: Theme): void {
     // storage unavailable
   }
   applyTheme(theme);
+  notify();
+}
+
+export function subscribeTheme(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function useTheme(): [Theme, (next: Theme) => void] {
+  const theme = useSyncExternalStore(subscribeTheme, getTheme, () => 'system' as Theme);
+  return [theme, setTheme];
 }

@@ -72,6 +72,9 @@ const PATHS = {
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
   activity: 'M3 12h4l3-8 4 16 3-8h4',
   message: 'M4 5h16v11H8l-4 4z',
+  bookOpen: 'M2 5.5A2.5 2.5 0 0 1 4.5 3H12v17.5a2 2 0 0 0-2-2H4.5A2.5 2.5 0 0 1 2 16V5.5zM22 5.5A2.5 2.5 0 0 0 19.5 3H12v17.5a2 2 0 0 1 2-2h5.5A2.5 2.5 0 0 0 22 16V5.5z',
+  listTree: 'M4 6h16M8 12h12M8 18h12M4 12h.01M4 18h.01',
+  highlighter: 'M9 11l-6 6v3h9l3-3M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4',
 } as const;
 
 export type IconName = keyof typeof PATHS;
@@ -91,7 +94,11 @@ export function Icon({ name, size = 18, ...rest }: { name: IconName; size?: numb
       focusable="false"
       {...rest}
     >
-      <path d={PATHS[name]} />
+      {name === 'stop' ? (
+        <rect x="7" y="7" width="10" height="10" rx="2.4" fill="currentColor" stroke="none" />
+      ) : (
+        <path d={PATHS[name]} />
+      )}
     </svg>
   );
 }

@@ -5,10 +5,11 @@ import { useI18n } from '../../i18n';
 import type { LiveTurn } from './useSessionStream';
 
 /** Keep the rail's DOM bounded while retaining access to every turn in dense sessions. */
-export function ConversationOutline({ sessionId, revision, live, scroller, onJump, onLive, onTurns }: {
+export function ConversationOutline({ sessionId, revision, live, scroller, onJump, onLive, onTurns, onItems }: {
   sessionId: string; revision: number; live: LiveTurn | null;
   scroller: RefObject<HTMLDivElement | null>; onJump: (entryId: number) => void; onLive: () => void;
   onTurns?: (turns: ReadonlyMap<string, Pick<ConversationOutlineItem, 'ended' | 'entryId'>>) => void;
+  onItems?: (items: OutlineRailItem[]) => void;
 }) {
   const [items, setItems] = useState<ConversationOutlineItem[]>([]);
   const [failed, setFailed] = useState(false);
@@ -47,6 +48,9 @@ export function ConversationOutline({ sessionId, revision, live, scroller, onJum
     }
     return result;
   }, [items, live]);
+  useEffect(() => {
+    onItems?.(blocks);
+  }, [blocks, onItems]);
   return <ConversationOutlineRail key={sessionId} blocks={blocks} revision={revision} scroller={scroller}
     onJump={onJump} onLive={onLive} failed={failed} onRetry={() => setRetry(value => value + 1)} />;
 }
@@ -62,10 +66,13 @@ export function ConversationOutlineRail({ blocks, revision, scroller, onJump, on
 }) {
   const { t, lang } = useI18n();
   const [open, setOpen] = useState<number | null>(null);
+  const [scrubbing, setScrubbing] = useState(false);
   const [markBudget, setMarkBudget] = useState(80);
   const [previewY, setPreviewY] = useState(0);
   const [active, setActive] = useState<number | null>(null);
   const rail = useRef<HTMLElement>(null);
+  const marksRef = useRef<HTMLDivElement>(null);
+  const scrubIndexRef = useRef<number | null>(null);
   const closeTimer = useRef<number | undefined>(undefined);
   const switchTimer = useRef<number | undefined>(undefined);
   const interacting = useRef(false);
@@ -74,7 +81,21 @@ export function ConversationOutlineRail({ blocks, revision, scroller, onJump, on
     window.clearTimeout(closeTimer.current);
     window.clearTimeout(switchTimer.current);
   };
-  const closePreview = () => { clearPreviewTimers(); mousePoint.current = null; setOpen(null); };
+  const closePreview = () => {
+    clearPreviewTimers();
+    mousePoint.current = null;
+    scrubIndexRef.current = null;
+    setScrubbing(false);
+    setOpen(null);
+  };
+  useEffect(() => {
+    if (open === null) return;
+    const onOutside = (event: PointerEvent) => {
+      if (!rail.current?.contains(event.target as Node)) closePreview();
+    };
+    document.addEventListener('pointerdown', onOutside, true);
+    return () => document.removeEventListener('pointerdown', onOutside, true);
+  }, [open]);
   useEffect(() => {
     const release = (event: PointerEvent) => {
       if (!interacting.current) return;
@@ -116,8 +137,10 @@ export function ConversationOutlineRail({ blocks, revision, scroller, onJump, on
     if (!el) return;
     let frame = 0;
     const update = () => {
-      cancelAnimationFrame(frame);
+      if (frame) return;
       frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (!rail.current || rail.current.clientHeight === 0) return;
         const top = el.getBoundingClientRect().top + Math.min(150, el.clientHeight / 3);
         let id: number | null = null; let key: string | null = null; let isLive = false;
         for (const node of el.querySelectorAll<HTMLElement>('[data-outline-entry], [data-live-turn]')) {
@@ -135,12 +158,33 @@ export function ConversationOutlineRail({ blocks, revision, scroller, onJump, on
   const title = (item: OutlineRailItem) => item.prompt.trim() || t(item.kind === 'auto' ? 'outline.goal' : 'outline.automatic');
   const jump = (item: OutlineRailItem) => { closePreview(); item.entryId ? onJump(item.entryId) : onLive?.(); };
   const selected = open !== null ? groups[open] : undefined;
-  const show = (index: number, button: HTMLButtonElement) => {
+  const show = (index: number, button?: HTMLButtonElement | null) => {
     clearPreviewTimers();
     setOpen(index);
-    const rect = button.getBoundingClientRect();
     const parent = rail.current?.getBoundingClientRect();
-    setPreviewY(parent ? (rect.top + rect.height / 2 - parent.top) / parent.height * 100 : 50);
+    const target = button ?? marksRef.current?.children.item(index) as HTMLButtonElement | null;
+    const rect = target?.getBoundingClientRect();
+    if (parent && rect) {
+      const pct = ((rect.top + rect.height / 2 - parent.top) / Math.max(1, parent.height)) * 100;
+      setPreviewY(Math.max(8, Math.min(92, pct)));
+    } else {
+      setPreviewY(50);
+    }
+  };
+  const scrubAtY = (clientY: number) => {
+    const marksEl = marksRef.current;
+    if (!marksEl || !groups.length) return;
+    const rect = marksEl.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const ratio = Math.max(0, Math.min(0.9999, (clientY - rect.top) / rect.height));
+    const idx = Math.floor(ratio * groups.length);
+    if (idx !== scrubIndexRef.current) {
+      scrubIndexRef.current = idx;
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try { navigator.vibrate(6); } catch { /* ignore */ }
+      }
+      show(idx);
+    }
   };
   const hover = (index: number, button: HTMLButtonElement, point: { x: number; y: number }) => {
     const previous = mousePoint.current;
@@ -162,7 +206,7 @@ export function ConversationOutlineRail({ blocks, revision, scroller, onJump, on
       if (button.isConnected) show(index, button);
     }, 220);
   };
-  return <nav className="conversation-outline" ref={rail} aria-label={t('outline.title')}
+  return <nav className={`conversation-outline${scrubbing ? ' scrubbing' : ''}`} ref={rail} aria-label={t('outline.title')}
     onPointerDownCapture={() => { interacting.current = true; clearPreviewTimers(); }}
     onMouseEnter={() => window.clearTimeout(closeTimer.current)}
     onMouseLeave={() => {
@@ -181,15 +225,46 @@ export function ConversationOutlineRail({ blocks, revision, scroller, onJump, on
       // Native scrollbar presses can move focus to the document while still inside the card.
       if (!interacting.current && !event.currentTarget.contains(event.relatedTarget as Node | null) && !event.currentTarget.matches(':hover')) closePreview();
     }}>
-    <div className="outline-marks">
-      {groups.map((group, index) => <button key={group[0]!.key} type="button"
-        className={`outline-mark${active === index ? ' active' : ''}${open === index ? ' previewing' : ''}`}
-        aria-label={`${t('outline.title')} ${index * groupSize + 1}${group.length > 1 ? `–${index * groupSize + group.length}` : ''}: ${title(group[0]!)}`}
-        aria-current={active === index ? 'location' : undefined} aria-expanded={open === index}
-        onMouseEnter={event => hover(index, event.currentTarget, { x: event.clientX, y: event.clientY })}
-        onMouseMove={event => hover(index, event.currentTarget, { x: event.clientX, y: event.clientY })}
-        onFocus={event => { mousePoint.current = null; show(index, event.currentTarget); }}
-        onClick={event => { if (group.length === 1 && window.matchMedia('(hover: hover)').matches) jump(group[0]!); else show(index, event.currentTarget); }}><span /></button>)}
+    <div
+      ref={marksRef}
+      className="outline-marks"
+      onTouchStart={event => {
+        if (event.touches.length !== 1) return;
+        setScrubbing(true);
+        scrubAtY(event.touches[0]!.clientY);
+      }}
+      onTouchMove={event => {
+        if (event.touches.length !== 1) return;
+        scrubAtY(event.touches[0]!.clientY);
+      }}
+      onTouchEnd={() => {
+        const idx = scrubIndexRef.current;
+        setScrubbing(false);
+        scrubIndexRef.current = null;
+        if (idx !== null) {
+          const group = groups[idx];
+          if (group && group.length === 1) {
+            jump(group[0]!);
+          }
+        }
+      }}
+      onTouchCancel={() => {
+        setScrubbing(false);
+        scrubIndexRef.current = null;
+      }}
+    >
+      {groups.map((group, index) => {
+        const focusIdx = open ?? active;
+        const near = focusIdx !== null && Math.abs(focusIdx - index) === 1;
+        return <button key={group[0]!.key} type="button"
+          className={`outline-mark${active === index ? ' active' : ''}${open === index ? ' previewing' : ''}${near ? ' near' : ''}`}
+          aria-label={`${t('outline.title')} ${index * groupSize + 1}${group.length > 1 ? `–${index * groupSize + group.length}` : ''}: ${title(group[0]!)}`}
+          aria-current={active === index ? 'location' : undefined} aria-expanded={open === index}
+          onMouseEnter={event => hover(index, event.currentTarget, { x: event.clientX, y: event.clientY })}
+          onMouseMove={event => hover(index, event.currentTarget, { x: event.clientX, y: event.clientY })}
+          onFocus={event => { mousePoint.current = null; show(index, event.currentTarget); }}
+          onClick={event => { if (group.length === 1 && window.matchMedia('(hover: hover)').matches) jump(group[0]!); else show(index, event.currentTarget); }}><span /></button>;
+      })}
     </div>
     {selected ? <div className="outline-preview" onMouseEnter={() => { clearPreviewTimers(); mousePoint.current = null; }}
       style={previewY <= 50 ? { top: `${previewY}%` } : { bottom: `${100 - previewY}%` }}>

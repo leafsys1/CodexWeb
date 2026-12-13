@@ -6,8 +6,8 @@ import { agyRequest, type LoginState } from './api';
 
 const pending = (state: LoginState['state']) => ['starting', 'awaiting_code', 'verifying'].includes(state);
 
-export function AgyLogin({ initial, onDone, onBack, onError }: {
-  initial: LoginState; onDone: () => void; onBack?: () => void; onError: (cause: unknown) => void;
+export function AgyLogin({ initial, email, onDone, onBack, onError }: {
+  initial: LoginState; email?: string | null; onDone: () => void; onBack?: () => void; onError: (cause: unknown) => void;
 }) {
   const { t } = useI18n();
   const [login, setLogin] = useState(initial);
@@ -88,6 +88,7 @@ export function AgyLogin({ initial, onDone, onBack, onError }: {
   return <main className="center-page">
     <section className="card auth-card agy-login">
       <h1>{t('agy.googleSignIn')}</h1>
+      {email ? <p className="alert" role="status">{t('agy.account.currentSignedIn', { email })}</p> : null}
       <p className="muted">{t('agy.googleSignInHelp')}</p>
       <ErrorAlert error={error} />
       {login.state === 'failed' && !error ? <p role="status">{t('agy.googleSignInFailed')}</p> : null}

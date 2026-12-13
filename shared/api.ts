@@ -200,6 +200,11 @@ export interface ProjectSettings {
   inherited?: { project: ConsoleProject; agents: string; skills: string[] }[];
 }
 
+export interface SessionAttentionLabel {
+  emoji: string;
+  text: string;
+}
+
 export interface SessionInfo {
   id: string;
   title: string;
@@ -218,6 +223,7 @@ export interface SessionInfo {
   settings: SessionSettings;
   forkedFrom: string | null;
   sideChatParentId?: string | null;
+  attentionLabel?: SessionAttentionLabel;
   apiKey: { id: string; label: string } | null;
 }
 

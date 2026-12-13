@@ -23,17 +23,22 @@ export function InfoTip({ text }: { text: string }) {
   );
 }
 
-export function ErrorAlert({ error }: { error: unknown }) {
+export function ErrorAlert({ error, onDismiss }: { error: unknown; onDismiss?: () => void }) {
   const { t } = useI18n();
   if (!error) return null;
   const detail = errorDetail(error);
   return (
     <div className="alert error" role="alert">
       <Icon name="alert" />
-      <div>
+      <div className="alert-body">
         {errorText(t, error)}
         {detail ? <div className="mono muted">{detail}</div> : null}
       </div>
+      {onDismiss ? (
+        <button type="button" className="btn ghost icon small alert-close" onClick={onDismiss} aria-label={t('common.close')} title={t('common.close')}>
+          <Icon name="x" size={14} />
+        </button>
+      ) : null}
     </div>
   );
 }

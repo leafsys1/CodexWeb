@@ -75,6 +75,14 @@ describe('rate limiter', () => {
     expect(rl.consume('k', 3, 60_000, 1, t0 + 60_001).ok).toBe(true);
   });
 
+  it('expires an earlier future-dated event after a wall-clock rollback', () => {
+    const rl = new RateLimiter();
+    expect(rl.consume('k', 2, 1_000, 1, 500_000).ok).toBe(true);
+    expect(rl.consume('k', 2, 1_000, 1, 100_000).ok).toBe(true);
+    expect(rl.consume('k', 2, 1_000, 1, 100_001).ok).toBe(true);
+    expect(rl.consume('k', 2, 1_000, 1, 100_002).ok).toBe(false);
+  });
+
   it('budgets weights such as bytes', () => {
     const rl = new RateLimiter();
     expect(rl.consume('b', 100, 1000, 60, 0).ok).toBe(true);

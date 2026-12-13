@@ -5,7 +5,7 @@ import type { CSSProperties } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { EffectiveSettings, ModelInfo, SessionInfo, SessionSettings } from '../../../../shared/api.js';
 import { ApiFailure, del, get, patch, post } from '../../api';
-import { ErrorAlert, Spinner } from '../../components/ui';
+import { ConfirmDialog, ErrorAlert, Spinner } from '../../components/ui';
 import { useI18n } from '../../i18n';
 import { useAppActive } from '../../router';
 import { Icon } from '../../icons';
@@ -15,12 +15,16 @@ import { History, LiveTurnView, PendingQuestions, useHistoryWithoutLiveItems, ty
 import { asyncQuestions } from './asyncQuestions';
 import { useSessionStream } from './useSessionStream';
 import { ContextWindowMeter } from './ContextWindowMeter';
+import { EditMessageDialog } from './EditMessageDialog';
+import type { MainDraft } from './mainChatDraft';
 import { ModelPicker } from './ModelPicker';
 import { SubagentsButton } from './SubagentsPanel';
 import { AttachButton, AttachmentChip, AttachmentProgress, pasteAttachments, type Attachment } from './ComposerAttachments';
 import { attachSideFiles, discardSideDraft, emptyDraft, sideComposer, updateSideComposer, useSideComposer } from './sideChatDraft';
 import { forgetConversationView, saveSidePanel, sidePanelState, useConversationPosition } from './conversationViewState';
 import { RetainedConversation } from './RetainedConversation';
+import { LatestMessagesButton } from './LatestMessagesButton';
+import { MobileComposerPill, useMobileComposer } from '../../components/MobileComposerDock';
 import './sideChat.css';
 
 export interface SideChatRequest {
@@ -336,7 +340,7 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
   const { t } = useI18n();
   const active = useAppActive();
   const position = useConversationPosition(session.id);
-  const { scroller, atBottom, resetToLatest } = position;
+  const { scroller, pauseFollowing, resetToLatest } = position;
   const stream = useSessionStream(session.id, onUpdated, undefined, position.resumeEntryId, liveUpdates);
   const { optimistic, addSteer } = stream;
   const historyEntries = useHistoryWithoutLiveItems(stream.entries, stream.hasNewer ? null : stream.live);
@@ -344,6 +348,8 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
   const canSteer = stream.live?.kind === 'prompt' || stream.live?.kind === 'auto';
   const { draft, upload, sending, error: draftError } = useSideComposer(session.id);
   const [stopping, setStopping] = useState(false);
+  const [editingMessage, setEditingMessage] = useState<{ turnId: string; draft: MainDraft; rewound?: boolean } | null>(null);
+  const [rewinding, setRewinding] = useState<string | null>(null);
   const busy = sending || stopping;
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<unknown>(initialError);
@@ -441,8 +447,13 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
   const questionIds = JSON.stringify((stream.live?.items ?? []).filter(entry => asyncQuestions(entry.item).length).map(entry => entry.item.id));
   const ctx = useMemo<ViewContext>(() => ({
     session, workspaceRoot, answerAsync: disabledReason ? undefined : answerAsync,
+    actions: disabledReason ? undefined : {
+      rewind: setRewinding,
+      edit: (turnId, editDraft) => setEditingMessage({ turnId, draft: editDraft }),
+      busy: running,
+    },
     liveAsyncItemIds: new Set<string>(JSON.parse(questionIds)),
-  }), [session, workspaceRoot, disabledReason, answerAsync, questionIds]);
+  }), [session, workspaceRoot, disabledReason, answerAsync, running, questionIds]);
 
   const canAttach = session.workspacePath !== null && !disabledReason;
   const canSend = !!draft.text.trim() || draft.attachments.length > 0;
@@ -465,6 +476,7 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
       if (running && canSteer && mode !== 'queue' && !draft.attachments.length) await steerText(text);
       else await sendText(text, draft.attachments);
       if (sideComposer(session.id).draft === draft) updateSideComposer(session.id, { draft: emptyDraft });
+      mobileComposer.collapseAfterSend();
     } catch (error) { updateSideComposer(session.id, { error }); }
     finally { updateSideComposer(session.id, { sending: false }); }
   }
@@ -481,24 +493,49 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
 
   const sendsSteer = running && canSteer && !draft.attachments.length;
   const sendLabel = t(running && !sendsSteer ? 'composer.queue' : 'composer.send');
+  const sideEmpty = stream.loaded && !stream.entries.length && !running;
+  const mobileComposer = useMobileComposer({
+    sessionKey: `side:${session.id}`,
+    loaded: stream.loaded,
+    isEmpty: sideEmpty || Boolean(draft.quote),
+    transcriptRef: scroller,
+    textareaRef: input,
+    revealSignal: draft.quote ? draft.quote.length : 0,
+  });
 
   return <AsyncQuestionsProvider sessionId={session.id} onAnswer={ctx.answerAsync}>
-    <div className="side-chat-history transcript" ref={scroller}
-      onScroll={event => position.onScroll(event.currentTarget, stream.hasNewer, !stream.loaded)}>
-      <div className="transcript-inner">
-        {!stream.loaded ? <Spinner label={t('common.loading')} /> : null}
-        <ErrorAlert error={stream.error} />
-        {stream.hasMore ? <button type="button" className="btn small" onClick={() => { atBottom.current = false; void stream.loadOlder(); }}>{t('session.loadOlder')}</button> : null}
-        <History entries={historyEntries} ctx={ctx} />
-        {stream.hasNewer ? <div className="row">
-          <button type="button" className="btn small" onClick={() => void stream.loadNewer()}>{t('search.newer')}</button>
-          <button type="button" className="btn small" onClick={resetToLatest}>{t('search.latest')}</button>
-        </div> : stream.live ? <LiveTurnView live={stream.live} approvals={stream.approvals} questions={stream.questions} reviews={stream.reviews} ctx={ctx} /> : <PendingQuestions questions={stream.questions} />}
-        {stream.loaded && !stream.error && !running && !stream.entries.length ? <p className="side-chat-empty">{t('sideChat.empty')}</p> : null}
-        {!stream.connected && stream.loaded ? <Spinner label={t('turn.reconnecting')} /> : null}
+    <div className={`side-chat-transcript-area${mobileComposer.collapsed ? ' mobile-composer-reading' : ''}`}>
+      <div className="side-chat-history transcript" ref={scroller}
+        onScroll={event => position.onScroll(event.currentTarget, stream.hasNewer, !stream.loaded)}>
+        <div className="transcript-inner">
+          {!stream.loaded ? <Spinner label={t('common.loading')} /> : null}
+          <ErrorAlert error={stream.error} />
+          {stream.hasMore ? <button type="button" className="btn small" onClick={() => { pauseFollowing(); void stream.loadOlder(); }}>{t('session.loadOlder')}</button> : null}
+          <History entries={historyEntries} ctx={ctx} />
+          {stream.hasNewer ? <div className="row">
+            <button type="button" className="btn small" onClick={() => void stream.loadNewer()}>{t('search.newer')}</button>
+          </div> : stream.live ? <LiveTurnView live={stream.live} approvals={stream.approvals} questions={stream.questions} reviews={stream.reviews} ctx={ctx} /> : <PendingQuestions questions={stream.questions} />}
+          {stream.loaded && !stream.error && !running && !stream.entries.length ? <p className="side-chat-empty">{t('sideChat.empty')}</p> : null}
+          {!stream.connected && stream.loaded ? <Spinner label={t('turn.reconnecting')} /> : null}
+        </div>
       </div>
+      {stream.loaded && (stream.hasNewer || !position.following)
+        ? <LatestMessagesButton onClick={resetToLatest} />
+        : null}
+      {mobileComposer.collapsed ? (
+        <MobileComposerPill
+          dockRef={mobileComposer.dockRef}
+          onOpen={() => mobileComposer.openComposer(true)}
+          draftPreview={draft.text}
+          attachmentCount={draft.attachments.length}
+          running={running}
+          canStop={running}
+          stopDisabled={busy || !!disabledReason}
+          onStop={() => void stop()}
+        />
+      ) : null}
     </div>
-    <form className="side-chat-composer composer" onSubmit={event => { event.preventDefault(); void submit(); }}>
+    <form className={`side-chat-composer composer${mobileComposer.collapsed ? ' mobile-composer-collapsed' : ''}`} onSubmit={event => { event.preventDefault(); void submit(); }}>
       {stream.queue.queue.length ? <div className="queue-list" aria-label={t('queue.title')}>
         <div className="queue-head"><Icon name="layers" size={14} />{t(stream.queue.paused ? 'queue.paused' : 'queue.title')}
           {stream.queue.paused && !running ? <button type="button" className="btn small" onClick={() => void post(`${base}/queue/resume`).catch(setError)}>{t('queue.resume')}</button> : null}
@@ -555,12 +592,56 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
             aria-label={t('composer.queue')} title={t('composer.queueHint')}>
             <Icon name="layers" size={14} /><span className="phone-compact-label">{t('composer.queue')}</span>
           </button> : null}
-          {running ? <button className="btn ghost small" type="button" disabled={busy || !!disabledReason} onClick={() => void stop()} aria-label={t('sideChat.stop')} title={t('sideChat.stop')}><Icon name="stop" size={15} /></button> : null}
-          <button type="submit" className={`send-btn${running && !sendsSteer ? ' queue' : ''}`} disabled={sendDisabled} aria-label={sendLabel} title={`${sendLabel} · ${t('composer.hint')}`}>
-            <Icon name={running && !sendsSteer ? 'layers' : 'arrowUp'} size={17} />
-          </button>
+          {running ? <button className="stop-btn" type="button" disabled={busy || !!disabledReason} onClick={() => void stop()} aria-label={t('sideChat.stop')} title={t('sideChat.stop')}><Icon name="stop" size={16} /></button> : null}
+          {!running || !sendDisabled ? <button type="submit" className={`send-btn${running && !sendsSteer ? ' queue' : ''}`} disabled={sendDisabled} aria-label={sendLabel} title={`${sendLabel} · ${t('composer.hint')}`}>
+            <Icon name="arrowUp" size={17} />
+          </button> : null}
         </div>
       </div>
     </form>
+    {editingMessage ? <EditMessageDialog draft={editingMessage.draft} sessionId={session.id} rewound={editingMessage.rewound}
+      onClose={recovered => {
+        if (editingMessage.rewound) {
+          const existing = sideComposer(session.id).draft;
+          if (!existing.text && !existing.attachments.length) {
+            updateSideComposer(session.id, { draft: { ...existing, text: recovered.text, attachments: recovered.attachments } });
+          }
+        }
+        setEditingMessage(null);
+      }}
+      onSubmit={async edited => {
+        updateSideComposer(session.id, { sending: true, error: null });
+        try {
+          const settingsSave = pendingSettings.get(session.id);
+          if (settingsSave) await settingsSave;
+          if (!editingMessage.rewound) {
+            await post(`${base}/undo`, { turnId: editingMessage.turnId });
+            setEditingMessage(prev => prev ? { ...prev, rewound: true } : prev);
+            void stream.reload();
+          }
+          const result = await post<Started>(`${base}/turns`, {
+            text: edited.text,
+            attachments: edited.attachments.map(a => a.path),
+            mentions: edited.mentions.map(m => m.path),
+            skills: edited.skills.map(s => s.name),
+            imageUrls: edited.imageUrls,
+          });
+          resetToLatest();
+          optimistic(result.requestId, result.turnId, edited.text);
+          setEditingMessage(null);
+        } finally {
+          updateSideComposer(session.id, { sending: false });
+        }
+      }} /> : null}
+    {rewinding !== null ? <ConfirmDialog
+      title={t('rewind.title')}
+      message={rewinding ? t('rewind.body') : t('rewind.bodyLast')}
+      confirmLabel={t('turn.rewind')}
+      danger
+      onClose={() => setRewinding(null)}
+      onConfirm={async () => {
+        await post(`${base}/undo`, { turnId: rewinding || null });
+        void stream.reload();
+      }} /> : null}
   </AsyncQuestionsProvider>;
 }

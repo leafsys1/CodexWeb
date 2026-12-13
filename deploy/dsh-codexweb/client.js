@@ -32,6 +32,57 @@ window.__ModuleLoader__.load({
         }, 'CodexWeb embedded sidebar branding');
 
         ctx.effect(() => {
+          // An iframe inherits the color scheme, but not the parent's CSS palette.
+          const parentRoot = window.parent.document.documentElement;
+          const style = document.createElement('style');
+          const palette = {
+            '--dsw-alias-bg-base': '--surface',
+            '--dsw-alias-bg-layer-1': '--surface',
+            '--dsw-alias-bg-layer-2': '--surface',
+            '--dsw-alias-bg-layer-3': '--surface-2',
+            '--dsw-alias-bg-module-platform': '--surface-2',
+            '--dsw-alias-bg-document-preview': '--surface',
+            '--dsw-specific-sidebar-fill': '--bg',
+            '--dsw-specific-sidebar-nav-item-active': '--surface-3',
+            '--dsw-specific-input-major': '--surface',
+            '--dsw-specific-login-input': '--surface-2',
+            '--dsw-specific-menu': '--surface',
+            '--dsw-specific-selector': '--surface-2',
+            '--dsw-specific-bubble': '--user-bubble',
+            '--dsw-specific-tip': '--surface-2',
+            '--dsw-alias-border-l1': '--border',
+            '--dsw-alias-border-l2': '--border',
+            '--dsw-alias-border-l3': '--border-strong',
+            '--dsw-alias-border-l4': '--border-strong',
+            '--dsw-alias-label-primary': '--ink',
+            '--dsw-alias-label-secondary': '--ink-2',
+            '--dsw-alias-label-tertiary': '--ink-2',
+            '--dsw-alias-label-caption': '--ink-2',
+            '--dsw-alias-label-document-preview': '--ink-2',
+          };
+          const sync = () => {
+            if (parentRoot.dataset.theme !== 'paper') {
+              style.textContent = '';
+              return;
+            }
+            const parentColors = window.parent.getComputedStyle(parentRoot);
+            const tokens = Object.entries(palette).flatMap(([dshToken, parentToken]) => {
+              const color = parentColors.getPropertyValue(parentToken).trim();
+              return CSS.supports('color', color) ? [`${dshToken}:${color}!important`] : [];
+            });
+            style.textContent = `:root{color-scheme:light!important}:root body{${tokens.join(';')}}`;
+          };
+          document.head.append(style);
+          const observer = new MutationObserver(sync);
+          observer.observe(parentRoot, { attributes: true, attributeFilter: ['data-theme'] });
+          sync();
+          return () => {
+            observer.disconnect();
+            style.remove();
+          };
+        }, 'CodexWeb embedded paper palette');
+
+        ctx.effect(() => {
           const mq = window.matchMedia('(max-width: 860px)');
           const mobileStyle = document.createElement('style');
           mobileStyle.textContent = `

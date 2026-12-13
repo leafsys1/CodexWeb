@@ -1,11 +1,13 @@
 import type { MainDraft } from './mainChatDraft';
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ReadableImage } from '../../components/ImageViewer';
+import { copyToClipboard, registerCopyableMessage } from '../../clipboard';
 import { ConversationMarkdown } from '../../components/ConversationMarkdown';
 import type { ApprovalDecision, ApprovalInfo, AutoReview, ConversationOutlineItem, MediaRef, PendingQuestion, SessionInfo, TranscriptEntry, TurnEndData, TurnKind } from '../../../../shared/api.js';
 import type { FileUpdateChange, ThreadItem, TurnPlanStep, UserInput } from '../../../../shared/codex.js';
 import { fileUrl, post } from '../../api';
 import { ErrorAlert, Spinner } from '../../components/ui';
+import { SaveKnowledgeButton } from '../../components/ReadingSuite';
 import { MessageTime } from '../../components/MessageTime';
 import { fmtBytes, fmtCompact, fmtDuration, fmtRelative } from '../../format';
 import { useSignedInKey } from '../../auth';
@@ -19,8 +21,8 @@ import type { LiveTurn } from './useSessionStream';
 import { isProcessOpen, saveProcessOpen } from './conversationViewState';
 
 export interface TurnActions {
-  fork: (turnId: string) => void;
-  rewind: (turnId: string) => void;
+  fork?: (turnId: string) => void;
+  rewind?: (turnId: string) => void;
   edit?: (turnId:string,draft:MainDraft)=>void;
   /** A turn is running: history can't be changed. */
   busy: boolean;
@@ -55,42 +57,49 @@ export function mediaUrl(ref: MediaRef, sessionId: string): string {
 
 function Markdown({ text, ctx, visualItemId, visualReady }: { text: string; ctx: ViewContext; visualItemId?: string; visualReady?: boolean }) {
   return <ConversationMarkdown text={text} workspace={{
-    root: ctx.workspaceRoot, base: ctx.session.workspacePath, sessionId: ctx.session.id,
+    root: ctx.workspaceRoot, base: ctx.session.workspacePath, sessionId: ctx.session.id, codexCitations: true,
   }} visualItemId={visualItemId} visualReady={visualReady} />;
 }
 
-function CopyText({ text }: { text: string }) {
+function CopyText({ text, showLabel = false }: { text: string; showLabel?: boolean }) {
   const { t } = useI18n();
   const [done, setDone] = useState(false);
   return (
     <button
       type="button"
-      className="btn ghost icon small msg-copy"
+      className={showLabel ? `btn ghost small msg-copy msg-copy-pill${done ? ' copied' : ''}` : `btn ghost icon small msg-copy${done ? ' copied' : ''}`}
       disabled={!text}
-      aria-label={t('common.copy')}
+      aria-label={t(done ? 'common.copied' : 'common.copy')}
       title={done ? t('common.copied') : t('common.copy')}
       onClick={() =>
-        void navigator.clipboard?.writeText(text).then(() => {
+        void copyToClipboard(text).then((ok) => {
+          if (!ok) return;
           setDone(true);
-          setTimeout(() => setDone(false), 1400);
+          setTimeout(() => setDone(false), 1500);
         })
       }
     >
-      <Icon name={done ? 'check' : 'copy'} size={15} />
+      <Icon name={done ? 'check' : 'copy'} size={14} />
+      {showLabel ? <span>{t(done ? 'common.copied' : 'common.copy')}</span> : null}
     </button>
   );
 }
 
-function MessageActions({ text, stamp, showTime = true, onEdit, editReason }: {
+function MessageActions({ text, stamp, showTime = true, showCopy = true, copyLabel = false, saveCard, onEdit, editReason }: {
   text: string;
   stamp?: MessageStamp | null;
   showTime?: boolean;
+  showCopy?: boolean;
+  copyLabel?: boolean;
+  saveCard?: { app: 'codex' | 'agy'; sessionId: string; sessionTitle: string; messageKey: string } | null;
   onEdit?: () => void;
   editReason?: string;
 }) {
   const {t}=useI18n();
-  return <div className="message-actions">
-    <CopyText text={text} />
+  if (!showCopy && !saveCard && !onEdit && !editReason && (!showTime || !stamp)) return null;
+  return <div className={`message-actions${copyLabel ? ' always-visible' : ''}`}>
+    {showCopy ? <CopyText text={text} showLabel={copyLabel} /> : null}
+    {saveCard && text ? <SaveKnowledgeButton app={saveCard.app} sessionId={saveCard.sessionId} sessionTitle={saveCard.sessionTitle} messageKey={saveCard.messageKey} markdown={text} /> : null}
     {onEdit || editReason ? (
       <button type="button" className="btn ghost icon small msg-edit" aria-label={editReason ?? t('turn.editMessage')}
         title={editReason ?? t('turn.editMessage')} aria-disabled={Boolean(editReason)} onClick={editReason ? undefined : onEdit}>
@@ -128,18 +137,6 @@ export function MediaTile({ media, sessionId, single }: { media: MediaRef; sessi
   );
 }
 
-function MediaGrid({ media, sessionId }: { media: MediaRef[]; sessionId: string }) {
-  if (media.length === 0) return null;
-  if (media.length === 1) return <MediaTile media={media[0]!} sessionId={sessionId} single />;
-  return (
-    <div className="media-grid">
-      {media.map((m) => (
-        <MediaTile key={`${m.source}:${m.path}`} media={m} sessionId={sessionId} />
-      ))}
-    </div>
-  );
-}
-
 function AutoCollectedMedia({ files, sessionId }: { files: MediaRef[]; sessionId: string }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -149,6 +146,18 @@ function AutoCollectedMedia({ files, sessionId }: { files: MediaRef[]; sessionId
       <summary><Icon name="chevronRight" size={14} className="chev" /><span>{t('turn.media', { count: files.length })}</span></summary>
       {open ? <div className="turn-process-items"><MediaGrid media={files} sessionId={sessionId} /></div> : null}
     </details>
+  );
+}
+
+function MediaGrid({ media, sessionId }: { media: MediaRef[]; sessionId: string }) {
+  if (media.length === 0) return null;
+  if (media.length === 1) return <MediaTile media={media[0]!} sessionId={sessionId} single />;
+  return (
+    <div className="media-grid">
+      {media.map((m) => (
+        <MediaTile key={`${m.source}:${m.path}`} media={m} sessionId={sessionId} />
+      ))}
+    </div>
   );
 }
 
@@ -289,11 +298,26 @@ export const ItemView = memo(function ItemView({
         {questions.map((question, index) => <p key={index}>{question.title}</p>)}
       </div> : <AsyncQuestions sessionId={ctx.session.id} itemId={item.id} questions={questions} autoOpen={live && done} onAnswer={ctx.answerAsync} />}<MessageActions text={String(item.text ?? '')} stamp={stamp} /></div>;
       const finalMessage = final || item.phase === 'final_answer';
+      const replyText = String(item.text ?? '');
       return (
-        <div className="msg-agent">
-          <Markdown text={String(item.text ?? '')} ctx={ctx} visualItemId={item.id} visualReady={done} />
+        <div className="msg-agent" ref={el => registerCopyableMessage(el, finalMessage ? replyText : undefined)}>
+          <Markdown text={replyText} ctx={ctx} visualItemId={item.id} visualReady={done} />
           {partial ? <div className="muted">{t('turn.partial')}</div> : null}
-          {done || stamp ? <MessageActions text={String(item.text ?? '')} stamp={stamp} showTime={!finalMessage} /> : null}
+          {done || stamp ? (
+            <MessageActions
+              text={replyText}
+              stamp={stamp}
+              showTime={!finalMessage}
+              showCopy={finalMessage}
+              copyLabel={finalMessage}
+              saveCard={finalMessage ? {
+                app: 'codex',
+                sessionId: ctx.session.id,
+                sessionTitle: ctx.session.title || ctx.session.id,
+                messageKey: item.id,
+              } : null}
+            />
+          ) : null}
         </div>
       );
     }
@@ -496,16 +520,16 @@ function TurnFooter({ end, turnId, ctx, stamp }: { end: TurnEndData; turnId: str
         {end.usage ? <span>{t('turn.tokens', { input: fmtCompact(lang, end.usage.inputTokens), output: fmtCompact(lang, end.usage.outputTokens) })}</span> : null}
         {end.model && (end.modelSource === 'turn_context' || end.modelSource === 'rerouted') ? <span className="turn-model">{end.model}{end.effort ? ` / ${end.effort}` : ''}</span> : end.model ? <span className="turn-model">{t('requests.legacyModel', { model: end.model })}</span> : end.modelSource === 'unknown' ? <span className="turn-model">{t('turn.modelUnconfirmed')}</span> : null}
         <MessageTime stamp={stamp} />
-        {actions && turnId && ctx.session.threadId ? (
+        {actions && (actions.fork || actions.rewind) && turnId && ctx.session.threadId ? (
           <span className="turn-actions">
-            <button type="button" className="btn ghost small" disabled={actions.busy} onClick={() => actions.fork(turnId)} title={t('turn.forkHint')}>
+            {actions.fork ? <button type="button" className="btn ghost small" disabled={actions.busy} onClick={() => actions.fork!(turnId)} title={t('turn.forkHint')}>
               <Icon name="fork" size={14} />
               {t('turn.fork')}
-            </button>
-            <button type="button" className="btn ghost small" disabled={actions.busy} onClick={() => actions.rewind(turnId)} title={t('turn.rewindHint')}>
+            </button> : null}
+            {actions.rewind ? <button type="button" className="btn ghost small" disabled={actions.busy} onClick={() => actions.rewind!(turnId)} title={t('turn.rewindHint')}>
               <Icon name="undo" size={14} />
               {t('turn.rewind')}
-            </button>
+            </button> : null}
           </span>
         ) : null}
       </div>
@@ -670,11 +694,11 @@ export const History = memo(function History({ entries, ctx, highlightEntryId }:
         const endOnlyAnchor = endEntry && !end?.prompt && !g.entries.some(e => e.kind === 'userMessage' || e.kind === 'agentMessage') ? endEntry.id : undefined;
         const renderEntry = (e: TranscriptEntry) => {
           if (e.kind === 'turnEnd') return null;
-          if (e.kind === 'media') return <AutoCollectedMedia key={e.id} files={Array.isArray(e.data.files) ? e.data.files : []} sessionId={ctx.session.id} />;
           if (e.kind === 'approval') return <ApprovalLog key={e.id} data={e.data} />;
           if (e.kind === 'question') return <QuestionLog key={e.id} data={e.data} />;
           if (e.kind === 'autoReview') return <AutoReviewCard key={e.id} review={e.data as AutoReview} ctx={ctx} />;
           if (e.kind === 'steer') return echoed.has(String(e.data.text)) ? null : <SteerBubble key={e.id} text={String(e.data.text)} stamp={storedMessageStamp(e)} />;
+          if (e.kind === 'media') return <AutoCollectedMedia key={e.id} files={Array.isArray(e.data.files) ? e.data.files : []} sessionId={ctx.session.id} />;
           if (!e.data?.item) return null;
           if (ctx.liveAsyncItemIds?.has(e.data.item.id) && asyncQuestions(e.data.item).length) return null;
           const final = e.kind === 'agentMessage' && e.data.item.id === lastAgentId
