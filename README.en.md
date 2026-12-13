@@ -1,6 +1,6 @@
 # CodexWeb
 
-**A Linux-hosted web workspace for your own Codex and optional DSH.**
+**A self-hosted Linux workspace for Codex, DeepSeek Harness, and Antigravity.**
 
 Use Codex from a desktop or phone: manage conversations, select models and reasoning effort, run native Goals, inspect commands and file changes, and control access from a dedicated console.
 
@@ -8,23 +8,25 @@ Use Codex from a desktop or phone: manage conversations, select models and reaso
 
 ![CodexWeb workspace](docs/images/codexweb-workbench.png)
 
-> Captured again on 2026-11-17 using the deployed frontend, showing turn previews, timestamps and execution folding. All conversations and files are isolated demo data; no production credentials or content are shown.
+> Captured on 2026-12-13 using the deployed frontend with isolated demo data. The screenshots show the unified workspace, paper theme, side chats, and Agent questions on mobile.
 
 <details>
-<summary>View execution details and native DSH pages</summary>
+<summary>View execution details, native DSH pages, and AGY side chat</summary>
 
 ![Execution details and timestamps](docs/images/codexweb-turn-details.png)
 
-![Native DSH plugins in the full-window integration](docs/images/codexweb-dsh-plugins.png)
+![Native DSH plugin management in the unified workspace](docs/images/codexweb-dsh-plugins.png)
 
 ![Native DSH model settings](docs/images/codexweb-dsh-models.png)
+
+![AGY workspace with an independent side-chat model](docs/images/codexweb-agy-workbench.png)
 
 </details>
 
 <details>
 <summary>View skill search and Agent question dialogs</summary>
 
-Filter skills by name or description, for example with `doc`:
+Filter skills by name or description.
 
 ![Skill keyword search](docs/images/codexweb-skill-search.png)
 
@@ -47,19 +49,22 @@ Narrow-screen layout:
 - **Conversation preview:** a right-side rail shows turn summaries and jumps to matching messages, including unloaded history and native Goal rounds.
 - **Message times:** minute-resolution timestamps appear with copy controls on hover/focus for user and intermediate messages; final times remain visible after model information. Missing imported timestamps are not invented.
 - **Execution folding:** contiguous tools and reasoning collapse after each ordinary or Goal turn ends, while user, intermediate and final messages remain visible. Empty hidden reasoning does not inflate the count.
-- **Message input:** Enter inserts a newline on every device; Ctrl+Enter or the arrow button sends, with IME confirmation protected from accidental submission.
-- **Skill selection and search:** under **+ → Use skill**, filter names and descriptions locally, with case-insensitive substring matching and support for Chinese text.
+- **Message input** accepts Enter or the send button to submit a message. Shift+Enter inserts a newline. IME candidate confirmation keeps composing.
+- **Skill selection and search:** with **Use a skill** in the composer, filter names and descriptions locally, with case-insensitive substring matching and support for Chinese text.
 - **Agent questions:** async questions open a dialog with options, free text and submission; multiple questions, custom answers and retries are supported.
-- **DSH integration:** open the native local DSH UI after the Console tab through an authenticated same-origin subpath, including plugin assets, WebSocket traffic and attachments. DSH fills the window with a flat, fixed floating return entry near the top, compact on phones. It uses no extra header row and cannot be dragged. Missing installations are reported explicitly. See the [integration guide](docs/DSH_INTEGRATION.zh-CN.md) for backend credential exchange, startup-log discovery, permissions and verification limits, and the optional [persistent user service](deploy/dsh-web.service) for startup after an OS reboot.
+- **DSH integration** opens native DSH sessions, workspace groups, plugin management, and model settings through a same-origin path. The embedded page follows the paper theme and keeps the editor responsive to touch.
+- **AGY integration** uses the local ACP bridge for history handoff, side chats with independent models, quota display, and session retention between tabs.
+- **Reading and organization** includes turn and heading navigation, saved answers, highlights, MathML formulas, code folding, and two-level session groups.
+- **Parallel work** includes Codex side chats alongside a running conversation and a panel for native subagent statuses and details.
 - **Execution visibility:** Markdown, code, command output, file changes, approvals, uploads/downloads, native history import, forks and rollback.
 - **Subscription settings:** account and usage information, models, reasoning effort, skills, hooks and configuration. Large catalogs have local search and bounded scrolling.
 - **Trusted browsers:** explicit persistent browser trust with first-use key authentication and password/TOTP for console privileges; view and revoke records under Keys.
 - **Access control:** full or folder-scoped keys, permissions, quotas, IP policies and security audit. The separate public API is optional.
-- **Monochrome UI:** light/dark logos, readable controls and a fixed high-contrast tab icon that stays visible independently of page theme.
+- **Themes** include system, light, dark, and paper. Embedded DSH supports the paper palette.
 
 Console tabs: **Overview → Subscription settings → MCP servers → Keys → File transfers → Requests → Security log → Settings**.
 
-CodexWeb uses the CLI pinned in its project dependencies. A global CLI update does not replace the running App Server. Upgrade the project dependency, restart the service, then reload the page to obtain its model list. See the [version and model-selection record](docs/fixes/2026-11-19-codex-cli-model-catalog.md).
+The project pins Codex CLI **0.177.3**. Set `CODEX_BIN` to use a separate installation. Models come from the running App Server. Run `npm run codex:check` against a new CLI before restarting an idle service.
 
 ## Start from source
 
@@ -115,7 +120,7 @@ Enable user linger when required by your system. Some SSH/web terminals also nee
 
 Use **Search sessions** in the sidebar to find matching message snippets alongside matching conversations. Click a message result to open and highlight it directly, including messages outside the currently loaded history. Load earlier or later context as needed, or return to the latest messages. Active and archived conversations are searched separately, within the current key's access scope.
 
-**Enter inserts a newline on every device; Ctrl+Enter or the arrow button sends.** Shift+Enter also inserts a newline. Device identity does not change this policy. Ctrl+Shift+Enter adds guidance to the running turn, while ordinary sends are queued. With slash-command suggestions open, Enter still inserts a newline; click or press Tab to select a command. IME candidate confirmation does not send. Reload an already-open page after a frontend update to load the new scripts.
+**Enter sends a message. Shift+Enter inserts a newline.** Ctrl/Cmd+Shift+Enter adds guidance to the current turn. Ordinary sends join the queue while a turn is running. Navigate slash commands with the arrow keys and select with Tab. IME candidate confirmation keeps composing.
 
 The Goal editor stays open when clicking outside the dialog. Save with **Set goal**, or exit with **Cancel** or the close button.
 
@@ -133,7 +138,7 @@ Workspace file links and media returned by tools can be opened directly. Expand 
 
 ## Skill search and Agent questions
 
-Open **+ → Use skill** in a conversation and search by name or description. For example, `doc` matches either field, regardless of case or leading/trailing whitespace. Clear the search to restore the full list and choose **Use** to attach a skill to the next message. Filtering neither changes skill configuration nor refetches the catalog.
+Select **Use a skill** in the composer and search by name or description. For example, `doc` matches either field, regardless of case or leading/trailing whitespace. Clear the search to restore the full list and choose **Use** to attach a skill to the next message. Filtering neither changes skill configuration nor refetches the catalog.
 
 New async Agent questions open a dialog; existing question cards also provide an **Answer questions** entry. Choose an option, select **Other…** for a custom answer, or type directly when no options are supplied. Complete every question and select **Submit**. Replies steer a running turn or start an ordinary message when idle, without consuming unsent composer text or attachments.
 
@@ -141,7 +146,7 @@ Clicking outside the dialog does not close it. Failed submissions retain the ans
 
 ## DSH integration
 
-Open **DSH Integration** for the native local DSH UI through the same HTTPS hostname and port as CodexWeb. HTTP resources, APIs, streaming, WebSocket and attachments pass through `/integrations/dsh/`; port 3080 stays on the server’s loopback interface. The outer header is hidden, with one return entry. Missing installation, stopped listener and missing credentials have distinct states.
+Select **DeepSeek Harness** in the workspace navigation. Native HTTP assets, APIs, streaming, WebSocket, and attachments use `/integrations/dsh/` through the same HTTPS origin. The unified sidebar provides project organization and deep links, and the native sidebar remains available. Embedded DSH follows the paper theme. Its mobile editor accepts taps on the composer and Send control before any collapse gesture.
 
 - Native workspaces, sessions, editor and tool presentation remain available. DSH sessions/tasks and Codex sessions/Goals are managed separately.
 - Model settings retain provider/protocol/API credentials and model discovery. Save and reload to check persistence. Codex sign-in does not supply DSH model quota; real inference needs separate credentials and acceptance.
@@ -150,6 +155,14 @@ Open **DSH Integration** for the native local DSH UI through the same HTTPS host
 - The backend exchanges startup credentials and can discover replacements from readable private entry files or logs. The independent `dsh-web.service` user unit can be made persistent with linger; browser lifetime does not supervise it.
 
 DSH does not inherit Codex sandbox or folder-key restrictions. Access requires a full console key with full execution and network permissions and approvals not set to deny. The [detailed guide](docs/DSH_INTEGRATION.zh-CN.md) covers pinned installation, configuration, user services, models/plugins, credential refresh, external acceptance, troubleshooting and backup.
+
+## Optional AGY integration
+
+Install Antigravity CLI and sign in with your own account. Run the [local ACP bridge](deploy/agy/agy-web.mjs) with `node deploy/agy/agy-web.mjs` as the CodexWeb service user. Set `AGY_WEB_ROOT` to the intended workspace. The bridge listens on `127.0.0.1:3999` by default.
+
+Point CodexWeb’s `CC_AGY_GATEWAY_FILE` and the bridge’s `AGY_WEB_KEY_FILE` at the same owner-only gateway key file. Keep the bridge on loopback. Opening AGY through CodexWeb requires an unlocked admin session and a full console key.
+
+An authorized browser can warm up AGY while idle and preserve drafts and the live connection between tabs. You confirm Codex conversation handoff before creating the AGY session. The first message you send carries the selected history as context.
 
 ## Native Goals: behavior and limits
 
