@@ -183,6 +183,8 @@ export const en = {
   'subagents.unavailable': 'The server does not currently provide the sub-agent list. Refresh after the server update.',
   'app.name': 'CodexWeb',
   'app.tagline': 'Your private remote console for Codex',
+  'sideChat.waitingParent': 'Main chat is preparing or compacting context — side chat will open automatically…',
+  'dsh.instantMessaging': 'Instant messaging',
   'common.loading': 'Loading…',
   'common.cancel': 'Cancel',
   'common.close': 'Close',

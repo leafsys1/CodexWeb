@@ -1,6 +1,6 @@
 # CodexWeb_team 部署手册
 
-`CodexWeb_team` 是 CodexWeb 的 Docker 部署分支，保留完整 Web 应用源码、AGY 集成源码、依赖锁文件及容器启动和测试脚本。使用同一个容器部署 CodexWeb、Google Antigravity（AGY）和 DeepSeek Harness（DSH），三个服务通过各自的账户或 API Key 登录，Web 入口均由 CodexWeb 提供访问控制。20261211-r3 新增 Codex 会话多选、独立收纳、拖拽排序和重点关注，完善最新消息定位、队列恢复与文件行号链接。Antigravity 增加项目内分组、侧聊、编辑重跑、账户用量和配置面板。侧栏工具保持单行，额度以紧凑圆环显示。详细变化见[发布说明](RELEASE_NOTES.md)。
+`CodexWeb_team` 是 CodexWeb 的 Docker 部署分支，保留完整 Web 应用源码、AGY 集成源码、依赖锁文件及容器启动和测试脚本。使用同一个容器部署 CodexWeb、Google Antigravity（AGY）和 DeepSeek Harness（DSH），三个服务通过各自的账户或 API Key 登录，Web 入口均由 CodexWeb 提供访问控制。20261214-r1 为容器增加独立的 HOME 挂载和 DSH 目录校验，统一三套侧栏操作，恢复会话收纳接口，改进移动端阅读和侧聊启动。详细变化见[发布说明](RELEASE_NOTES.md)。
 
 ## 1. 版本与环境
 
@@ -8,8 +8,8 @@ Docker Hub 镜像 [leafsys1/codexweb](https://hub.docker.com/r/leafsys1/codexweb
 
 | 项目 | 发布版本及说明 |
 | --- | --- |
-| 镜像标签 | `leafsys1/codexweb:20261211-r3`、`leafsys1/codexweb:latest`（后者可能更新） |
-| 镜像摘要 | 从 Docker Hub 的版本标签查看，或执行 `docker buildx imagetools inspect leafsys1/codexweb:20261211-r3` |
+| 镜像标签 | `leafsys1/codexweb:20261214-r1`、`leafsys1/codexweb:latest`（后者可能更新） |
+| 镜像摘要 | 从 Docker Hub 的版本标签查看，或执行 `docker buildx imagetools inspect leafsys1/codexweb:20261214-r1` |
 | 平台 | Linux x86-64（`linux/amd64`） |
 | Codex CLI | 0.177.1 |
 | DSH | 0.2.2-rc.1 |
@@ -21,19 +21,22 @@ Docker Hub 镜像 [leafsys1/codexweb](https://hub.docker.com/r/leafsys1/codexweb
 
 ## 2. Docker 部署手册（直接运行镜像）
 
+**已有部署请先阅读第 7 节。** 以下建目录命令只适用于首次部署。旧容器的 HOME 可能存有真实仓库、笔记和 SSH 配置。直接挂载空目录会遮住原文件。
+
 此方案仅需 Docker，无需下载项目源码。在一处专用部署目录中执行：
 
 ```bash
 mkdir -p codexweb-deploy
 cd codexweb-deploy
-mkdir -p workspace state
-chmod 700 state
+mkdir -p workspace state node-home
+chmod 700 state node-home
 
 docker pull leafsys1/codexweb:latest
 docker run -d --name codexweb --restart unless-stopped \
   -p 127.0.0.1:8787:8787 \
   --add-host=host.docker.internal:host-gateway \
   --mount type=bind,source="$PWD/workspace",target=/workspace \
+  --mount type=bind,source="$PWD/node-home",target=/home/node \
   --mount type=bind,source="$PWD/state",target=/state \
   -e PUID="$(id -u)" -e PGID="$(id -g)" \
   -e CC_PUBLIC_ORIGIN=http://127.0.0.1:8787 \
@@ -43,7 +46,7 @@ docker ps --filter name=codexweb
 docker logs -f codexweb
 ```
 
-按 Ctrl+C 退出日志查看，容器继续运行。如需固定版本，使用镜像 `leafsys1/codexweb:20261211-r3`，或通过 `docker image inspect --format '{{index .RepoDigests 0}}' leafsys1/codexweb:20261211-r3` 获取拉取后的完整摘要。对应修改拉取和运行命令中的镜像引用。
+按 Ctrl+C 退出日志查看，容器继续运行。如需固定版本，使用镜像 `leafsys1/codexweb:20261214-r1`，或通过 `docker image inspect --format '{{index .RepoDigests 0}}' leafsys1/codexweb:20261214-r1` 获取拉取后的完整摘要。对应修改拉取和运行命令中的镜像引用。
 
 如果 Docker 已有同名容器，先核对其运行状态与挂载目录；只有明确要替换时，才在任务结束并备份数据后停止、移除原容器。避免将新的发布实例直接覆盖共享的工作区或私有状态。
 
@@ -54,8 +57,8 @@ docker logs -f codexweb
 ```bash
 git clone --branch CodexWeb_team --single-branch https://github.com/leafsys1/CodexWeb.git CodexWeb_team
 cd CodexWeb_team
-mkdir -p workspace state
-chmod 700 state
+mkdir -p workspace state node-home
+chmod 700 state node-home
 export PUID="$(id -u)" PGID="$(id -g)"
 
 docker compose config --quiet
@@ -198,6 +201,7 @@ docker compose exec --user node codexweb curl -sS -o /dev/null -w '%{http_code}\
 | 容器目录 | 内容 | 宿主机默认位置 |
 | --- | --- | --- |
 | `/workspace` | 用户代码及工作区 | `./workspace` |
+| `/home/node` | DSH 工作区、隐藏文件与用户配置 | `./node-home` |
 | `/state/codexweb` | 控制台数据库、密钥、配置、网关凭据 | `./state/codexweb` |
 | `/state/codex` | Codex 登录及会话 | `./state/codex` |
 | `/state/agy` | AGY 登录及会话（映射到 `~/.gemini`） | `./state/agy` |
@@ -205,16 +209,13 @@ docker compose exec --user node codexweb curl -sS -o /dev/null -w '%{http_code}\
 | `/state/dsh` | DSH 设置、API Key 及会话 | `./state/dsh` |
 | `/state/bin` | 首次运行下载的 AGY CLI | `./state/bin` |
 
-`/state` 属于本地私有运行数据，包含敏感凭据，勿提交 Git、复制进新镜像或公开备份。升级前先结束请求、暂停 Goal，在容器停止状态下备份 `state` 和工作区。拉取新版本：
+升级前保护全部三个目录。不要将运行数据、密钥和数据库提交 Git 或复制进镜像。
 
-```bash
-docker compose stop codexweb
-docker compose pull
-docker compose up -d
-docker compose ps
-```
-
-直接 Docker 方式升级时，同样须先安全停止正在运行的任务，再停止容器、备份数据、拉取目标镜像、移除旧容器，最后使用第 2 节的原挂载和环境参数重建。移除容器时不要删除宿主机上的 `state` 与 `workspace`。
+1. 核实当前容器的挂载源、DSH 的 `/state/dsh/storages/workspace.json` 以及会话真实目录。确认运行、队列、待审批和自动续跑任务都已空闲，停止写入。
+2. 停止容器后分别备份 `/state`、`/workspace` 和 `/home/node`。保留原容器、镜像和独立副本。校验文件内容、隐藏文件、权限、链接和数据库完整性，并在隔离环境验证可恢复。
+3. 旧版如果没有独立挂载 HOME，从停止的旧容器把 `/home/node/.` 用 `docker cp -a` 导出到全新的私有目录，核验无误再用作 `node-home`。已有挂载应复用原目录。不要把工作区根改成指向别处的软链接。Compose 遇到不存在的挂载源会拒绝启动。
+4. 使用原端口、环境参数和核验过的三个挂载启动新容器，保留旧容器以便回退。首次使用新版 Compose 前先确认旧容器已独立留存，避免被自动替换。切勿让两个容器同时写入同一份数据。
+5. 核对历史会话与文件，展开 DSH 文件夹并在测试工作区验证新建会话。异常时保留新旧两侧写入，检查挂载和登记路径，不要用空目录或旧库覆盖现状。
 
 保留原持久化目录可恢复既有账号和会话。不要清空 `state` 来处理普通启动错误。更换镜像版本前应确认数据兼容性，并保留上一个可用镜像摘要及备份。
 
@@ -265,7 +266,7 @@ docker compose -f compose.yaml -f compose.local.yaml up -d --pull never
 
 文档预览采用本地静态资源，不依赖外部 CDN：PDF.js 浏览器渲染、Markdown 格式化及源码切换、CSV/TSV 表格、JSON 与代码预览；OOXML（DOCX/XLSX/PPTX）为内容预览，完整 Office 排版请下载原文件。
 
-下表记录 20261203-r1 在 Linux x86-64 上的完整验收范围。20261211-r3 的增量和本次复验见[发布说明](RELEASE_NOTES.md)。
+下表记录 20261203-r1 在 Linux x86-64 上的完整验收范围。20261214-r1 的增量和本次复验见[发布说明](RELEASE_NOTES.md)。
 
 | 项目 | 发布版本验证结果 |
 | --- | --- |
@@ -284,7 +285,7 @@ docker compose -f compose.yaml -f compose.local.yaml up -d --pull never
 如需自动复验，可在仓库根目录使用独立空白状态的临时容器执行验收脚本。要求 Docker、Python 3，且本机 `18787` 端口空闲、官方服务可访问。此脚本会实际发起和取消官方登录流程，使用模拟模型服务测试 DSH，以及检查工作区和私有状态的容器重建持久性。请勿提供真实账号凭据。
 
 ```bash
-python3 docker/smoke-test.py --image leafsys1/codexweb:20261211-r3 --port 18787
+python3 docker/smoke-test.py --image leafsys1/codexweb:20261214-r1 --port 18787
 ```
 
 若需使用代理，脚本可通过 `--proxy-env-file` 接收仅供本次复验使用的私有运行环境文件（格式为 Docker `--env-file`），不要提交此文件。复验将创建、移除自身的临时容器及测试目录，并输出检查结果；不会替代各使用者自己的实际账号授权和推理请求检查。
@@ -298,4 +299,4 @@ python3 docker/smoke-test.py --image leafsys1/codexweb:20261211-r3 --port 18787
 
 ### Compose 自定义镜像和端口
 
-`CODEXWEB_IMAGE` 可固定到 `leafsys1/codexweb:20261211-r3`；`CODEXWEB_BIND` 与 `CODEXWEB_PORT` 分别控制宿主绑定地址和端口。修改端口时同时调整 `CC_PUBLIC_ORIGIN`。默认仍只绑定 `127.0.0.1:8787`。
+`CODEXWEB_IMAGE` 可固定到 `leafsys1/codexweb:20261214-r1`；`CODEXWEB_BIND` 与 `CODEXWEB_PORT` 分别控制宿主绑定地址和端口。修改端口时同时调整 `CC_PUBLIC_ORIGIN`。默认仍只绑定 `127.0.0.1:8787`。

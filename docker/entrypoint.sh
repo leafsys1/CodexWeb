@@ -61,6 +61,8 @@ else
     runner=()
 fi
 
+"${runner[@]}" /usr/local/bin/node /opt/codexweb/docker/check-workspace-roots.mjs
+
 # Native Google CLI configuration and OAuth state persist with the other agent state.
 agy_state_link=/home/node/.gemini
 if [[ -L "$agy_state_link" ]]; then

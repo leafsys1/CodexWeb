@@ -1,3 +1,4 @@
+import { SidebarFilters, SidebarNewMenu } from '../../components/SidebarActions';
 import { readConversationOrder, readExpansion, readProjectIds, applyProjectOrder, readSidebarValue, recentSessionOrder, revealProjectPath, saveSidebarValue, runningFirst, projectActivity, splitArchiveVersions, moveSidebarItem } from './sidebarState';
 import { discardMainDraft } from './mainChatDraft';
 import { forgetConversationView } from './conversationViewState';
@@ -83,9 +84,24 @@ export function ConsolePage() {
   useEffect(()=>{if(archivedOwner.current!==sidebarOwner){archivedOwner.current=sidebarOwner;setArchived(readSidebarValue<unknown>(sidebarOwner,'archived-view',false)===true);return;}saveSidebarValue(sidebarOwner,'archived-view',archived);},[sidebarOwner,archived]);
   const [query, setQuery] = useState('');
   const [expandedLists, setExpandedLists] = useState<Record<string, boolean>>({});
+  const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'attention'>('all');
   const FOLDER_SESSION_CAP = 10;
   const locateCurrentSession = () => {
     if (!selectedSessionId) return;
+    setStatusFilter('all');
+    setQuery('');
+    if (selectedCollection) setProjectOpen(collectionTreeId(selectedCollection.id), true);
+    else if (selectedProjectId) {
+      const ids = [selectedProjectId];
+      let parent = projectsById.get(selectedProjectId)?.parentId;
+      while (parent && !ids.includes(parent)) {
+        ids.push(parent);
+        parent = projectsById.get(parent)?.parentId;
+      }
+      if (ids.some(id => archivedProjects.has(id))) ids.push(ARCHIVED_PROJECTS_ID);
+      if (selected?.archivedAt != null) ids.push(sessionArchiveId(selectedProjectId));
+      setProjectExpansion(prev => revealProjectPath(prev, ids, true));
+    }
     window.setTimeout(() => {
       const node = document.querySelector<HTMLElement>('#session-sidebar .session-list [aria-current="true"]');
       if (node) {
@@ -504,6 +520,7 @@ export function ConsolePage() {
     setSessions(prev=>[s,...(prev??[]).filter(x=>x.id!==s.id)]);
     if (sourceId && !routeIsCurrent(sourceId)) return;
     setArchived(false);
+    setStatusFilter('all');
     remember(s, `/s/${s.id}`, 0);
     navigate(`/s/${s.id}`);
   }, [remember, navigate, routeIsCurrent]);
@@ -519,6 +536,13 @@ export function ConsolePage() {
     setRecent(prev => prev.filter(value => value !== id));
   };
 
+  const statusLists = useMemo(() => {
+    const pending = new Set(waiting.map(w => w.sessionId));
+    const all = (sessions ?? []).filter(s => s.archivedAt === null);
+    const running = all.filter(s => s.running);
+    const attention = all.filter(s => s.attentionLabel || localAttention.labels[s.id] || pending.has(s.id));
+    return { all, running, attention };
+  }, [sessions, waiting, localAttention.labels]);
   const waitingElsewhere = waiting.filter((w) => w.sessionId !== selectedSessionId);
   const titleOf = (id: string) => sessions?.find((s) => s.id === id)?.title || t('sessions.untitled');
 
@@ -856,7 +880,8 @@ export function ConsolePage() {
               <button type="button" aria-pressed={!archived} onClick={()=>setArchived(false)}>{t('sessions.active')}</button>
               <button type="button" aria-pressed={archived} onClick={()=>setArchived(true)}>{t('sessions.archived')}</button>
             </div>
-            <button type="button" className="btn ghost small project-new-project" onClick={()=>setDialog({kind:'add-project'})}><Icon name="plus" size={14}/><span>{t('projects.newProject')}</span></button>
+            <SidebarNewMenu onProject={() => setDialog({ kind: 'add-project' })}
+              onSession={() => { setProjectOpen(DEFAULT_PROJECT_ID, true); setDialog({ kind: 'new' }); }} />
             <button type="button" className="btn ghost icon small" aria-label={t('projects.collapseAll')} title={t('projects.collapseAll')}
               onClick={collapseProjects}><Icon name="compress" size={15} /></button>
             <button type="button" className="btn ghost icon only-mobile" onClick={closeSidebar} aria-label={t('sessions.hideSidebar')} title={t('sessions.hideSidebar')} aria-controls="session-sidebar">
@@ -875,14 +900,12 @@ export function ConsolePage() {
               <Icon name="listCheck" size={16} />
             </button>
           </div>
-          {selectedSessionId ? <div className="agy-status-filters">
-            <button type="button" className="agy-filter-pill sidebar-locate-pill"
-              title={t('sidebar.locateCurrent')} aria-label={t('sidebar.locateCurrent')}
-              onClick={locateCurrentSession}>
-              <Icon name="target" size={11} />
-              <span>{t('sidebar.locateCurrent')}</span>
-            </button>
-          </div> : null}
+          {!archived && !query.trim() ? <SidebarFilters filters={['all','running','attention']}
+            counts={{ all: statusLists.all.length, running: statusLists.running.length, attention: statusLists.attention.length }}
+            value={statusFilter} onChange={setStatusFilter} onLocate={selectedSessionId ? locateCurrentSession : undefined} />
+            : selectedSessionId ? <button type="button" className="btn ghost small" onClick={locateCurrentSession}>
+              <Icon name="target" size={15} />{t('sidebar.locateCurrent')}
+            </button> : null}
           {selecting ? <div className="sidebar-selection" aria-label={t('collections.multiSelect')}>
             <div className="sidebar-selection-status">
               <span role="status">{t('collections.selectedCount', { count: selection.size })}</span>
@@ -943,7 +966,10 @@ export function ConsolePage() {
               {sessions?.length === 0 ? <li className="search-heading muted">{t('sessions.emptySearch')}</li> : null}
             </>
           ) : null}
-          {query.trim() ? sessions?.map(item => renderSession(item)) : (
+          {query.trim() ? sessions?.map(item => renderSession(item)) : !archived && statusFilter !== 'all' ? (
+            statusLists[statusFilter].length ? statusLists[statusFilter].map(item => renderSession(item))
+              : <li className="project-empty">{t('sessions.emptySearch')}</li>
+          ) : (
             <>
               {collections.length ? <li className="sidebar-project-section sidebar-collections">
                 <h3>{t('collections.title')}</h3>
@@ -1048,6 +1074,7 @@ export function ConsolePage() {
         setProjectError(null);
         setProjectOpen(item.id, true);
         setArchived(false);
+        setStatusFilter('all');
         setQuery('');
         setDialog({ kind: 'project-settings', project: item });
       }} /> : null}

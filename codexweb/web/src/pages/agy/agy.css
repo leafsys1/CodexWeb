@@ -60,16 +60,24 @@
   font-weight: 600;
   overflow-wrap: anywhere;
 }
-.agy-new-menu .menu > .btn {
-  width: auto;
-  min-height: 26px;
-  height: 26px;
-  padding: 2px 6px;
-  gap: 3px;
-  font-size: calc(12px * var(--font-scale));
-  font-weight: 500;
-  white-space: nowrap;
+.dsh-folder-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
 }
+.dsh-folder-toggle:hover { color: var(--ink); background: var(--surface-2); }
+.dsh-folder-toggle svg { flex: none; }
+.dsh-folder-toggle span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agy-project-row {
   display: flex;
   align-items: center;
@@ -385,44 +393,6 @@
   flex-shrink: 0;
 }
 .agy-attention-badge small { max-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-/* Quick status filter strip under search */
-.agy-status-filters {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  margin-top: 6px;
-}
-.agy-filter-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font-size: calc(11.5px * var(--font-scale));
-  line-height: 1;
-  cursor: pointer;
-  transition: background .12s, color .12s, border-color .12s;
-}
-.agy-filter-pill:hover {
-  color: var(--ink);
-  background: var(--surface-2);
-}
-.agy-filter-pill.active {
-  color: var(--accent-ink, var(--ink));
-  background: var(--accent-soft, color-mix(in srgb, var(--accent) 14%, transparent));
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  font-weight: 500;
-}
-.agy-filter-pill small {
-  font-size: calc(10.5px * var(--font-scale));
-  opacity: .85;
-}
 
 /* Project-scoped 1-level virtual groups (visually distinct from real subprojects) */
 .agy-group-block {

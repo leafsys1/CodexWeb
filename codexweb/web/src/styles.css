@@ -3503,7 +3503,18 @@ dialog.file-preview-dialog { width:min(1400px,calc(100vw - 20px)); height:calc(1
   .transcript-area > .transcript { padding-right: 24px; }
 }
 
-/* Shared 2-level project virtual groups & status filter pills (Codex + Antigravity) */
+/* Shared session sidebar actions for Codex, DSH and Antigravity. */
+.agy-new-menu .menu > .btn {
+  width: auto;
+  min-height: 26px;
+  height: 26px;
+  padding: 2px 6px;
+  gap: 3px;
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 500;
+  white-space: nowrap;
+}
+.agy-new-menu .menu-pop { min-width: 154px; width: max-content; }
 .agy-status-filters {
   display: flex;
   align-items: center;
@@ -3514,9 +3525,11 @@ dialog.file-preview-dialog { width:min(1400px,calc(100vw - 20px)); height:calc(1
 .agy-filter-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
+  justify-content: center;
+  gap: 3px;
+  min-width: 30px;
+  height: 26px;
+  padding: 0 6px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: transparent;
@@ -3525,6 +3538,10 @@ dialog.file-preview-dialog { width:min(1400px,calc(100vw - 20px)); height:calc(1
   line-height: 1;
   cursor: pointer;
   transition: background .12s, color .12s, border-color .12s;
+}
+.sidebar-running { color: var(--ok, #22c55e); }
+@media (pointer: coarse) {
+  .agy-filter-pill { min-width: 34px; height: 34px; }
 }
 .agy-filter-pill:hover {
   color: var(--ink);

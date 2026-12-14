@@ -5,8 +5,21 @@ services:
     ports:
       - "${CODEXWEB_BIND:-127.0.0.1}:${CODEXWEB_PORT:-8787}:8787"
     volumes:
-      - ./workspace:/workspace
-      - ./state:/state
+      - type: bind
+        source: ./workspace
+        target: /workspace
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./state
+        target: /state
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./node-home
+        target: /home/node
+        bind:
+          create_host_path: false
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:

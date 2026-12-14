@@ -716,7 +716,11 @@ export class TurnManager extends EventEmitter<TurnEvents> {
   /** Codex can assign a turn ID before its user message is available to a native fork. */
   async waitForForkablePrompt(sessionId: string): Promise<void> {
     const pending = this.bySession.get(sessionId);
-    if (!pending || pending.kind !== 'prompt' || [...pending.items.values()].some((i) => i.done && i.item.type === 'userMessage')) return;
+    if (!pending || pending.kind !== 'prompt') return;
+    const items = [...pending.items.values()];
+    if (items.some((i) => (i.done && i.item.type === 'userMessage') || ['agentMessage', 'commandExecution', 'reasoning', 'webSearch'].includes(i.item.type))) return;
+    const compacting = items.some((i) => i.item.type === 'contextCompaction');
+    const timeoutMs = compacting ? 20_000 : 8_000;
     await new Promise<void>((resolve, reject) => {
       const onEvent = (id: string, event: ServerEvent) => {
         if (id !== sessionId) return;
@@ -731,7 +735,7 @@ export class TurnManager extends EventEmitter<TurnEvents> {
       const timer = setTimeout(() => {
         this.off('event', onEvent);
         reject(new ApiError(409, 'turn_in_progress', 'the source turn is still starting'));
-      }, 5000);
+      }, timeoutMs);
       this.on('event', onEvent);
     });
   }

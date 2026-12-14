@@ -83,6 +83,7 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
   const [visited, setVisited] = useState(() => new Set<string>());
   const [history, setHistory] = useState<SessionInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [waitingParent, setWaitingParent] = useState(false);
   const [openError, setOpenError] = useState<unknown>(null);
   const [initialSendError, setInitialSendError] = useState<unknown>(null);
   const [historyError, setHistoryError] = useState<unknown>(null);
@@ -132,6 +133,7 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
     setOpenError(null);
     setDeleteError(null);
     setInitialSendError(null);
+    setWaitingParent(false);
     setLoading(true);
     try {
       const pending = pendingDeletes.get(parent.id);
@@ -144,7 +146,22 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
         if (!child && action.sessionId) throw new ApiFailure(404, 'session_not_found');
       }
       if (!child) {
-        const res = await post<{ session: SessionInfo }>(`${base}/side-chat`, action.newChatId ? { newChatId: action.newChatId } : {});
+        const payload = action.newChatId ? { newChatId: action.newChatId } : {};
+        let res: { session: SessionInfo } | undefined;
+        for (let attempt = 0; attempt < 15; attempt++) {
+          try {
+            res = await post<{ session: SessionInfo }>(`${base}/side-chat`, payload);
+            break;
+          } catch (cause) {
+            const starting = cause instanceof ApiFailure && cause.status === 409 && cause.code === 'turn_in_progress';
+            if (!starting || attempt === 14 || !mounted.current || version !== sequence.current) throw cause;
+            setWaitingParent(true);
+            await new Promise(resolve => window.setTimeout(resolve, 2000));
+            if (!mounted.current || version !== sequence.current) return;
+          }
+        }
+        if (!res) throw new ApiFailure(409, 'turn_in_progress');
+        setWaitingParent(false);
         child = res.session;
         setHistory(prev => mergeSessions(prev, [res.session]));
         await loadHistory().catch(setHistoryError);
@@ -166,7 +183,10 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
     } catch (error) {
       if (version === sequence.current) setOpenError(error);
     } finally {
-      if (version === sequence.current) setLoading(false);
+      if (version === sequence.current) {
+        setLoading(false);
+        setWaitingParent(false);
+      }
     }
   }, [base, parent.id, disabledReason, loadHistory, rememberSelection]);
 
@@ -314,7 +334,7 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
     {openError ? <div className="side-chat-status">
       <ErrorAlert error={openError} />
       <button className="btn small" type="button" onClick={() => void open(lastAction.current)}>{t('common.retry')}</button>
-    </div> : loading ? <div className="side-chat-status"><Spinner label={t('common.loading')} /></div> : null}
+    </div> : loading ? <div className="side-chat-status"><Spinner label={t(waitingParent ? 'sideChat.waitingParent' : 'common.loading')} /></div> : null}
     {history.filter(child => visited.has(child.id)).map(child => {
       const current = !loading && !openError && child.id === selectedId;
       return <RetainedConversation key={child.id} current={current} className="retained-side-conversation">

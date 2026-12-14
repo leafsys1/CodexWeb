@@ -6,7 +6,7 @@ import type { ConsoleProject, DshIntegrationStatus } from '../../../shared/api.j
 import { get } from '../api';
 import { useSignedInKey } from '../auth';
 import { ContextMenu } from '../components/ContextMenu';
-import { Menu } from '../components/Menu';
+import { SidebarFilters, SidebarNewMenu } from '../components/SidebarActions';
 import { PanelResizer } from '../components/PanelResizer';
 import { usePanelWidth } from '../components/panelSizing';
 import { ConfirmDialog, ErrorAlert, Modal, Spinner } from '../components/ui';
@@ -23,6 +23,7 @@ import {
   readProjectIds, readSidebarValue, runningFirst, saveSidebarValue,
 } from './console/sidebarState';
 import { openDshControl, type DshControl } from './dshControls';
+import { dshFolder } from './dshFolders';
 import './agy/agy.css';
 
 function dshSessionId(path: string) {
@@ -327,6 +328,8 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
             return next;
           });
           setNodeExpanded(target.projectId, true);
+        } else if (reqId && target) {
+          setNodeExpanded(dshFolder('other', null).id, true);
         }
         if (target?.groupId) {
           updateProjectGroups(prev => prev.map(g => g.id === target.groupId
@@ -686,15 +689,19 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
     });
   }, [owner]);
 
+  const standalone = useMemo(() => [...groups].filter(([group]) => !effectiveProjectsById.has(group))
+    .map(([group, list]) => ({ group, list, ...dshFolder(group, root) })), [groups, effectiveProjectsById, root]);
+
   const collapseAllGroups = useCallback(() => {
     setExpansion(prev => {
       const next: Record<string, boolean> = { ...prev };
       for (const project of projects) next[project.id] = false;
+      for (const folder of standalone) next[folder.id] = false;
       for (const grp of effectiveProjectGroups) next[projectGroupNodeId(grp.id)] = false;
       saveSidebarValue(owner, 'project-expansion', next);
       return next;
     });
-  }, [owner, projects, effectiveProjectGroups]);
+  }, [owner, projects, effectiveProjectGroups, standalone]);
 
   const projectVisible = useCallback((project: ConsoleProject): boolean => {
     if ((activity.get(project.id)?.total ?? 0) > 0) return true;
@@ -706,7 +713,6 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
 
   const rootProjects = (childrenByParent.get(undefined) ?? []).filter(projectVisible);
   const registeredProjects = useMemo(() => new Set(projects.map(p => p.id)), [projects]);
-  const standalone = [...groups].filter(([group]) => !registeredProjects.has(group));
 
   const projectBannerTarget = projectIdParam ? effectiveProjectsById.get(projectIdParam) : undefined;
 
@@ -1051,14 +1057,7 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
             <button type="button" aria-pressed={!archived} onClick={() => setArchived(false)}>{t('sessions.active')}</button>
             <button type="button" aria-pressed={archived} onClick={() => setArchived(true)}>{t('sessions.archived')}</button>
           </div>
-          <div className="agy-new-menu">
-            <Menu label={t('agy.newItem')} items={[
-              { label: t('agy.createProject'), icon: 'folder' as const, onSelect: () => setDialog({ kind: 'project' }) },
-              { label: t('agy.createSession'), icon: 'message' as const, onSelect: () => startNewDshSession() },
-            ]}>
-              <Icon name="plus" size={14} /><span>{t('agy.newItem')}</span>
-            </Menu>
-          </div>
+          <SidebarNewMenu onProject={() => setDialog({ kind: 'project' })} onSession={() => startNewDshSession()} />
           <button type="button" className="btn ghost icon small" title={t('projects.collapseAll')} aria-label={t('projects.collapseAll')}
             onClick={collapseAllGroups}><Icon name="compress" size={14} /></button>
           <button type="button" className="btn ghost icon small" title={t('common.refresh')} aria-label={t('common.refresh')}
@@ -1069,22 +1068,8 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
         <div className="search"><Icon name="search" size={15} />
           <input type="search" value={query} aria-label={t('sessions.search')} placeholder={t('sessions.search')}
             onChange={event => setQuery(event.target.value)} /></div>
-        <div className="agy-status-filters" role="group" aria-label={t('sessions.title')}>
-          {([
-            { id: 'all', label: t('agy.filter.all'), count: statusCounts.all },
-            { id: 'running', label: t('agy.filter.running'), count: statusCounts.running, live: true },
-            { id: 'pinned', label: t('agy.filter.pinned'), count: statusCounts.pinned },
-            { id: 'attention', label: t('agy.filter.attention'), count: statusCounts.attention },
-          ] as const).map(item => (
-            <button key={item.id} type="button" className={`agy-filter-pill${statusFilter === item.id ? ' active' : ''}`}
-              aria-pressed={statusFilter === item.id}
-              onClick={() => setStatusFilter(item.id)}>
-              {'live' in item && item.live && item.count > 0 ? <span className="agy-live-dot" /> : null}
-              <span>{item.label}</span>
-              {item.id !== 'all' && item.count > 0 ? <small>{item.count}</small> : null}
-            </button>
-          ))}
-        </div>
+        <SidebarFilters filters={['all', 'running', 'pinned', 'attention']} counts={statusCounts}
+          value={statusFilter} onChange={setStatusFilter} />
         {actionError ? <div className="alert error" role="alert"><span>{actionError}</span>
           <button type="button" className="btn ghost icon small" onClick={() => setActionError(null)} aria-label={t('common.close')}><Icon name="x" size={13} /></button>
         </div> : null}
@@ -1093,11 +1078,12 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
         {!rows && !catalogReady ? <Spinner label={t('common.loading')} /> : null}
         {rows && !matches.length && !rootProjects.length ? <p className="empty">{t(term ? 'sessions.emptySearch' : 'sessions.empty')}</p> : null}
         {rootProjects.map(project => renderProjectTree(project, rootProjects, 0))}
-        {standalone.map(([group, list]) => {
+        {standalone.map(({ group, list, id, label }) => {
+          const expanded = expansion[id] !== false;
           const ordered = sortGroupSessions(group, list);
           const siblingIds = ordered.map(s => s.id);
           return <section className="agy-session-group" key={group}>
-            <h3 title={list[0]?.cwd || group}
+            <h3
               data-drop={dropTarget?.kind === 'standalone' && dropTarget.id === group ? 'inside' : undefined}
               onDragOver={event => {
                 if (dragItem.current?.kind !== 'session') return;
@@ -1115,8 +1101,15 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
                 event.preventDefault();
                 assignSessionToProject(cur.id, null);
                 clearDrag();
-              }}><Icon name="folder" size={15} />{group === root || group === 'other' ? t('projects.otherSessions') : group}</h3>
-            {ordered.map(item => renderSession(item, group, siblingIds))}
+              }}>
+              <button type="button" className="dsh-folder-toggle" aria-expanded={expanded}
+                title={list[0]?.cwd || group} onClick={() => setNodeExpanded(id, !expanded)}>
+                <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={12} />
+                <Icon name="folder" size={15} />
+                <span>{label ? t(label) : group}</span>
+              </button>
+            </h3>
+            {expanded && ordered.map(item => renderSession(item, group, siblingIds))}
           </section>;
         })}
       </div>

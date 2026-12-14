@@ -169,6 +169,8 @@ export const zhCN: Record<MessageKey, string> = {
   'subagents.unavailable': '当前服务端暂未提供子代理列表，请在服务端更新后刷新。',
   'app.name': 'CodexWeb',
   'app.tagline': '你的私人 Codex 远程控制台',
+  'sideChat.waitingParent': '主对话正在准备或压缩上下文，完成后将自动开启侧边聊天…',
+  'dsh.instantMessaging': '即时通讯',
   'common.loading': '加载中…',
   'common.cancel': '取消',
   'common.close': '关闭',

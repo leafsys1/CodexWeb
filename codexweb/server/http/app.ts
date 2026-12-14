@@ -21,6 +21,7 @@ import { isVisualizationFrame } from './visualizationFrame.js';
 import { registerFileRoutes } from './routes/files.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerSessionRoutes } from './routes/sessions.js';
+import { registerSessionCollectionRoutes } from './routes/sessionCollections.js';
 import { registerSetupRoutes } from './routes/setup.js';
 
 const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -179,6 +180,7 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
   registerAuthRoutes(app, deps);
   registerSetupRoutes(app, deps);
   registerSessionRoutes(app, deps);
+  registerSessionCollectionRoutes(app, deps);
   registerVisualizationRoutes(app, deps);
   registerFileRoutes(app, deps);
   registerProjectRoutes(app, deps);

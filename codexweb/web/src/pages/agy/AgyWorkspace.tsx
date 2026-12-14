@@ -3,7 +3,7 @@ import type { ConsoleProject } from '../../../../shared/api.js';
 import { get, qs } from '../../api';
 import { useSignedInKey } from '../../auth';
 import { ContextMenu } from '../../components/ContextMenu';
-import { Menu } from '../../components/Menu';
+import { SidebarFilters, SidebarNewMenu } from '../../components/SidebarActions';
 import { PanelResizer } from '../../components/PanelResizer';
 import { useSessionSidebarWidth } from '../../components/panelSizing';
 import { ConfirmDialog, ErrorAlert, Modal, Spinner } from '../../components/ui';
@@ -983,18 +983,8 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
   const projectTarget = projectId && root ? projects.find(project => project.id === projectId) : undefined;
   const sessionProject = dialog?.kind === 'session' ? dialog.project : projectTarget;
 
-  const createMenu = {
-    label: t('agy.newItem'),
-    items: [
-      { label: t('agy.createProject'), icon: 'folder' as const, onSelect: () => setDialog({ kind: 'project' }) },
-      { label: t('agy.createSession'), icon: 'message' as const, onSelect: () => setDialog({ kind: 'session' }) },
-    ],
-  };
-  const newMenu = () => <div className="agy-new-menu">
-    <Menu {...createMenu}>
-      <Icon name="plus" size={14} /><span>{createMenu.label}</span>
-    </Menu>
-  </div>;
+  const newMenu = () => <SidebarNewMenu onProject={() => setDialog({ kind: 'project' })}
+    onSession={() => setDialog({ kind: 'session' })} />;
 
   function toggleSelect(sessionId: string) {
     setSelectedIds(prev => {
@@ -1419,30 +1409,8 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
         <div className="search"><Icon name="search" size={15} />
           <input type="search" value={query} aria-label={t('sessions.search')} placeholder={t('sessions.search')}
             onChange={event => setQuery(event.target.value)} /></div>
-        <div className="agy-status-filters" role="group" aria-label={t('sessions.title')}>
-          {([
-            { id: 'all', label: t('agy.filter.all'), count: statusCounts.all },
-            { id: 'running', label: t('agy.filter.running'), count: statusCounts.running, live: true },
-            { id: 'pinned', label: t('agy.filter.pinned'), count: statusCounts.pinned },
-            { id: 'attention', label: t('agy.filter.attention'), count: statusCounts.attention },
-          ] as const).map(item => (
-            <button key={item.id} type="button" className={`agy-filter-pill${statusFilter === item.id ? ' active' : ''}`}
-              aria-pressed={statusFilter === item.id}
-              onClick={() => setStatusFilter(item.id)}>
-              {'live' in item && item.live && item.count > 0 ? <span className="agy-live-dot" /> : null}
-              <span>{item.label}</span>
-              {item.id !== 'all' && item.count > 0 ? <small>{item.count}</small> : null}
-            </button>
-          ))}
-          {active ? (
-            <button type="button" className="agy-filter-pill sidebar-locate-pill"
-              title={t('sidebar.locateCurrent')} aria-label={t('sidebar.locateCurrent')}
-              onClick={locateCurrentSession}>
-              <Icon name="target" size={11} />
-              <span>{t('sidebar.locateCurrent')}</span>
-            </button>
-          ) : null}
-        </div>
+        <SidebarFilters filters={['all', 'running', 'pinned', 'attention']} counts={statusCounts}
+          value={statusFilter} onChange={setStatusFilter} onLocate={active ? locateCurrentSession : undefined} />
         {selecting && selectedIds.size > 0 ? <div className="agy-batch-bar">
           <button type="button" className="btn small" disabled={batchBusy}
             onClick={() => setDialog({ kind: 'collect', ids: [...selectedIds] })}>

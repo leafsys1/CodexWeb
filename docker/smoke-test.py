@@ -79,12 +79,17 @@ with tempfile.TemporaryDirectory(prefix='codexweb-fresh-image-') as directory:
     workspace = root / 'workspace'
     state.mkdir()
     workspace.mkdir()
+    home = root / 'node-home'
+    home.mkdir(mode=0o700)
+    (home / 'agent').mkdir()
+    (home / 'agent' / '.marker').write_text('original-home')
     (workspace / 'mounted.txt').write_text('fresh-container-workspace\n')
     password = secrets.token_urlsafe(30)
     uid, gid = os.getuid() or 1000, os.getgid() or 1000
     argv = ['run', '-d', '--name', name,
             '--add-host', 'host.docker.internal:host-gateway',
             '-p', f'127.0.0.1:{args.port}:8787',
+            '--mount', f'type=bind,source={home},target=/home/node',
             '-v', f'{workspace}:/workspace', '-v', f'{state}:/state',
             '-e', f'PUID={uid}', '-e', f'PGID={gid}',
             '-e', f'CC_PUBLIC_ORIGIN={origin}']
@@ -142,7 +147,9 @@ with tempfile.TemporaryDirectory(prefix='codexweb-fresh-image-') as directory:
         assert code['loginId'] and code['userCode'] and urlsplit(code['url']).scheme == 'https'
         assert urlsplit(code['url']).hostname in ('auth.openai.com','login.openai.com','openai.com','chatgpt.com')
         expect('/api/admin/codex/login/cancel', {'loginId': code['loginId']})
-        print('Fresh Codex 0.171.0 official device-code start/cancel passed', flush=True)
+        version = expect('/api/codex/status')['version']
+        assert version == '0.177.1'
+        print(f'Fresh Codex {version} official device-code start/cancel passed', flush=True)
         wait_until('DSH native web sign-in', lambda: ready('/api/integrations/dsh/status', 'ready'))
         assert b'codexweb-dsh-session-navigation' in expect('/integrations/dsh/')
         search = expect('/integrations/dsh/api/session/search', {
@@ -176,6 +183,9 @@ with tempfile.TemporaryDirectory(prefix='codexweb-fresh-image-') as directory:
         assert docker('exec', '--user', 'node', name, 'cat', '/workspace/mounted.txt').strip() == 'fresh-container-workspace'
         docker('exec', '--user', 'node', name, 'sh', '-c', 'printf container-write > /workspace/created-in-container.txt')
         assert (workspace / 'created-in-container.txt').read_text() == 'container-write'
+        assert docker('exec', '--user', 'node', name, 'cat', '/home/node/agent/.marker') == 'original-home'
+        docker('exec', '--user', 'node', name, 'sh', '-ec', 'printf persistent > /home/node/agent/note')
+        assert (home / 'agent' / 'note').read_text() == 'persistent'
         print('Host workspace read/write passed under non-root container user', flush=True)
         fixture_secret = secrets.token_urlsafe(24)
         subprocess.run(['docker','exec','-i','--user','node',name,'secret-tool','store','--label=CodexWeb container smoke fixture','codexweb-fixture','smoke'],
@@ -187,6 +197,11 @@ with tempfile.TemporaryDirectory(prefix='codexweb-fresh-image-') as directory:
         docker(*argv, timeout=60)
         wait_until('CodexWeb recreation', lambda: expect('/api/health').get('ok'))
         assert expect('/api/setup/state')['needed'] is False
+        assert docker('exec', '--user', 'node', name, 'realpath', '/home/node/agent').strip() == '/home/node/agent'
+        assert docker('exec', '--user', 'node', name, 'cat', '/home/node/agent/note') == 'persistent'
+        assert docker('exec', '--user', 'node', name, 'cat', '/home/node/agent/.marker') == 'original-home'
+        assert docker('exec', '--user', 'node', name, 'cat', '/workspace/created-in-container.txt') == 'container-write'
+        assert expect('/api/sessions/' + child_session['id'])['session']['workspacePath'] == 'test-project/sub'
         wait_until('DSH after restart', lambda: ready('/api/integrations/dsh/status', 'ready'))
         wait_until('AGY after restart', lambda: ready('/api/integrations/agy/status', 'ready'))
         assert expect('/integrations/agy/api/status')['version'] == status['version']
