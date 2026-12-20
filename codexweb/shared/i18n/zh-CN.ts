@@ -758,6 +758,7 @@ export const zhCN: Record<MessageKey, string> = {
   'preview.fitSlide': '适应宽度',
   'preview.rendered': '格式化预览',
   'preview.source': '查看源码',
+  'preview.copySource': '复制源码',
   'preview.previous': '上一页',
   'preview.next': '下一页',
   'preview.page': '第 {page} / {total} 页',

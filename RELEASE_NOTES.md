@@ -1,3 +1,7 @@
+## 20261220-r02
+
+- File Preview: added a **Copy** button to `FilePreviewDialog` and `HtmlPreviewDialog` toolbars to copy raw unrendered source text directly to clipboard (with mobile Safari/WebView fallback and copied state feedback).
+
 ## 20261220-r01
 
 相对 20261214-r1，保留 Codex CLI `0.177.1`、完整会话收纳与线程清理能力，新增双核对抗审计闭环、全局研发总览与多端阅读体验升级，镜像平台为 Linux amd64。

@@ -772,6 +772,7 @@ export const en = {
   'preview.fitSlide': 'Fit to width',
   'preview.rendered': 'Preview',
   'preview.source': 'View source',
+  'preview.copySource': 'Copy source',
   'preview.previous': 'Previous',
   'preview.next': 'Next',
   'preview.page': 'Page {page} / {total}',

@@ -44,6 +44,8 @@
 !antigravity-web/public/**
 !antigravity-web/test/
 !antigravity-web/test/**
+!orca-bridge/
+!orca-bridge/*.mjs
 
 # Defense in depth within the selected source folders.
 **/.git
