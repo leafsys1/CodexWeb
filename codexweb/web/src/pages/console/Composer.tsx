@@ -106,12 +106,21 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
   const [menuIndex, setMenuIndex] = useState(0);
   const [menuDismissed, setMenuDismissed] = useState(false);
+  const [queueExpandedPref, setQueueExpandedPref] = useState<boolean | null>(null);
   const internalTextarea = useRef<HTMLTextAreaElement>(null);
   const textarea = textareaRef ?? internalTextarea;
   const promptHistory = usePromptHistory(session.id, textarea, setText, setError);
   const lastEditEscape=useRef(0);
   const menuList = useRef<HTMLUListElement>(null);
   useAutoGrowTextarea(textarea, text);
+
+  useEffect(() => {
+    setQueueExpandedPref(null);
+  }, [session.id]);
+  useEffect(() => {
+    if (queue.queue.length === 0) setQueueExpandedPref(null);
+  }, [queue.queue.length]);
+  const queueExpanded = queueExpandedPref ?? (queue.queue.length <= 3);
 
   const canAttach = session.workspacePath !== null;
   const trimmed = text.trim();
@@ -286,11 +295,22 @@ export function Composer({
     <div className={`composer${mobileCollapsed ? ' mobile-composer-collapsed' : ''}`}>
       <div className="composer-inner">
         {queue.queue.length > 0 ? (
-          <div className="queue-list" aria-label={t('queue.title')}>
+          <div className={`queue-list${queueExpanded ? '' : ' is-collapsed'}`} aria-label={t('queue.title')}>
             <div className="queue-head">
-              <Icon name="layers" size={14} />
-              <span role="status">{t(queue.paused ? 'queue.paused' : queue.waitingForMemory ? 'queue.waitingForMemory'
-                : queue.waitingForCapacity ? 'queue.waitingForCapacity' : 'queue.title')}</span>
+              <button
+                type="button"
+                className="queue-toggle"
+                aria-expanded={queueExpanded}
+                aria-label={t(queueExpanded ? 'queue.collapse' : 'queue.expand')}
+                title={t(queueExpanded ? 'queue.collapse' : 'queue.expand')}
+                onClick={() => setQueueExpandedPref((prev) => !(prev ?? (queue.queue.length <= 3)))}
+              >
+                <Icon name={queueExpanded ? 'chevronDown' : 'chevronRight'} size={13} />
+                <Icon name="layers" size={14} />
+                <span role="status">{t(queue.paused ? 'queue.paused' : queue.waitingForMemory ? 'queue.waitingForMemory'
+                  : queue.waitingForCapacity ? 'queue.waitingForCapacity' : 'queue.title')}</span>
+                <span className="queue-count">{queue.queue.length}</span>
+              </button>
               {queue.paused && !running ? (
                 <button type="button" className="btn small" onClick={() => void onResumeQueue().catch(setError)}>
                   <Icon name="play" size={13} />
@@ -299,14 +319,18 @@ export function Composer({
               ) : null}
             </div>
             {queue.blocked ? <div className="queue-item muted" role="status">{t(`error.${queue.blocked}`)}</div> : null}
-            {queue.queue.map((q) => (
-              <div className="queue-item" key={q.id}>
-                <span className="clip-text">{q.text || t('queue.attachmentsOnly')}</span>
-                <button type="button" className="btn ghost icon small" onClick={() => void onRemoveQueued(q.id).catch(setError)} aria-label={t('queue.remove')} title={t('queue.remove')}>
-                  <Icon name="x" size={14} />
-                </button>
+            {queueExpanded ? (
+              <div className="queue-items">
+                {queue.queue.map((q) => (
+                  <div className="queue-item" key={q.id}>
+                    <span className="clip-text">{q.text || t('queue.attachmentsOnly')}</span>
+                    <button type="button" className="btn ghost icon small" onClick={() => void onRemoveQueued(q.id).catch(setError)} aria-label={t('queue.remove')} title={t('queue.remove')}>
+                      <Icon name="x" size={14} />
+                    </button>
+                  </div>
+                ))}
               </div>
-            ))}
+            ) : null}
           </div>
         ) : null}
         {disabledReason ? (

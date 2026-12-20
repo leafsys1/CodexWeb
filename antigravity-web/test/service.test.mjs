@@ -467,6 +467,36 @@ test('side chats, goal draft, collections, attention labels, subagents, skills a
   await json(mainPrefix + '/permission', { requestId: p2.id, optionId: 'allow-once' });
   await until(async () => !(await json(mainPrefix)).busy);
 
+  // Goal pause while callback is queued must NOT pause queue; queued callback runs immediately.
+  await json(mainPrefix + '/goal', { action: 'resume', objective: 'Coordinator goal' });
+  await until(async () => (await json(mainPrefix)).permissions.length);
+  await json(mainPrefix + '/prompt', { prompt: 'Callback arrived during goal pause', enqueue: true }, 202);
+  await json(mainPrefix + '/goal', { action: 'pause' });
+  const cbPerm = await until(async () => {
+    const s = await json(mainPrefix);
+    return s.queuePaused === false && s.permissions.length && s.messages.some(m => m.role === 'user' && m.text === 'Callback arrived during goal pause') && s.permissions[0];
+  });
+  await json(mainPrefix + '/permission', { requestId: cbPerm.id, optionId: 'allow-once' });
+  await until(async () => !(await json(mainPrefix)).busy);
+
+  // Manual cancel still pauses existing queue, but a brand-new queued message arriving while idle wakes it.
+  await json(mainPrefix + '/prompt', { prompt: 'Manual cancel turn' }, 202);
+  await until(async () => (await json(mainPrefix)).permissions.length);
+  await json(mainPrefix + '/prompt', { prompt: 'Old queued turn', enqueue: true }, 202);
+  await json(mainPrefix + '/cancel', {});
+  const pausedAfterCancel = await until(async () => { const s = await json(mainPrefix); return !s.busy && s; });
+  assert.equal(pausedAfterCancel.queuePaused, true);
+  assert.equal(pausedAfterCancel.queue.length, 1);
+  await json(mainPrefix + '/prompt', { prompt: 'New wake callback while idle', enqueue: true }, 202);
+  const wakePerm1 = await until(async () => (await json(mainPrefix)).permissions[0]);
+  await json(mainPrefix + '/permission', { requestId: wakePerm1.id, optionId: 'allow-once' });
+  const wakePerm2 = await until(async () => {
+    const s = await json(mainPrefix);
+    return s.messages.some(m => m.role === 'user' && m.text === 'New wake callback while idle') && s.permissions[0];
+  });
+  await json(mainPrefix + '/permission', { requestId: wakePerm2.id, optionId: 'allow-once' });
+  await until(async () => !(await json(mainPrefix)).busy);
+
   const forked = await json(mainPrefix + '/fork', {}, 201);
   assert.notEqual(forked.sessionId, main.sessionId);
   assert.equal(forked.supportsFork, true);

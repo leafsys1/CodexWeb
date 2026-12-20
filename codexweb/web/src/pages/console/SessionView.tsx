@@ -28,6 +28,7 @@ import { saveSidePanel, sidePanelState, useConversationPosition } from './conver
 import { SubagentsButton } from './SubagentsPanel';
 import { LatestMessagesButton } from './LatestMessagesButton';
 import { MobileComposerPill, useMobileComposer } from '../../components/MobileComposerDock';
+import { LaunchCollabDialog } from '../../components/LaunchCollabDialog';
 import {
   KnowledgeLibraryDialog,
   ReadingNavigatorButton,
@@ -83,6 +84,7 @@ export function SessionView({
   const mentions=useMainDraftField(session.id,'mentions');
   const setAttachments = (next: Attachment[] | ((prev: Attachment[])=>Attachment[])) => setMainDraftField(session.id,'attachments',next);
   const setMentions = (next: Array<{path:string;name:string}> | ((prev:Array<{path:string;name:string}>)=>Array<{path:string;name:string}>)) => setMainDraftField(session.id,'mentions',next);
+  const [launchCollabOpen, setLaunchCollabOpen] = useState(false);
   const [sideRequest, setSideRequest] = useState<SideChatRequest | null>(() =>
     !session.sideChatParentId && sidePanelState(session.id).open ? { id: 0, restore: true } : null);
   const sideRequestId = useRef(0);
@@ -561,6 +563,13 @@ export function SessionView({
           </button>
           <Menu label={t('session.actions')} items={menu} />
           <SubagentsButton session={session} workspaceRoot={workspaceRoot} running={running} />
+          {!session.sideChatParentId ? (
+            <button type="button" className="btn small" title={t('hub.launch.button')} aria-label={t('hub.launch.button')}
+              onClick={() => setLaunchCollabOpen(true)}>
+              <Icon name="layers" size={16} />
+              <span className="hide-mobile">{t('hub.launch.button')}</span>
+            </button>
+          ) : null}
           {canOpenSideChat || sideRequest ? (
             <button id={`side-chat-toggle-${session.id}`} type="button" className="btn small"
               aria-label={t('sideChat.title')} title={t('sideChat.title')}
@@ -723,6 +732,17 @@ export function SessionView({
           setFilesVisible(false);
           requestAnimationFrame(() => document.getElementById(`session-files-toggle-${session.id}`)?.focus({ preventScroll: true }));
         }} />
+      ) : null}
+      {launchCollabOpen ? (
+        <LaunchCollabDialog
+          source="codex"
+          sessionId={session.id}
+          defaultTitle={session.title || session.id}
+          cwd={session.cwd}
+          projectName={project?.name || ''}
+          workspaceRoot={workspaceRoot ?? ''}
+          onClose={() => setLaunchCollabOpen(false)}
+        />
       ) : null}
       {dialog === 'rename' ? (
         <RenameDialog

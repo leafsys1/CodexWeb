@@ -10,11 +10,7 @@ const stopping = new AbortController();
 let shutdownTask;
 process.umask(0o077);
 
-async function ensureGateway() {
-  const file = process.env.CC_AGY_GATEWAY_FILE;
-  if (!file || file !== process.env.AGY_GATEWAY_TOKEN_FILE) {
-    throw new Error('AGY gateway paths must be identical');
-  }
+async function ensureKeyFile(file, label) {
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   try {
     await fs.writeFile(file, randomBytes(32).toString('hex') + '\n', { flag: 'wx', mode: 0o600 });
@@ -22,10 +18,22 @@ async function ensureGateway() {
     if (error.code !== 'EEXIST') throw error;
   }
   const stat = await fs.lstat(file);
-  if (!stat.isFile() || stat.size > 512) throw new Error('Invalid AGY gateway file');
+  if (!stat.isFile() || stat.size > 512) throw new Error(`Invalid ${label} gateway file`);
   const token = (await fs.readFile(file, 'utf8')).trim();
-  if (!/^[A-Za-z0-9_-]{32,256}$/.test(token)) throw new Error('Invalid AGY gateway token');
+  if (!/^[A-Za-z0-9_-]{32,256}$/.test(token)) throw new Error(`Invalid ${label} gateway token`);
   await fs.chmod(file, 0o600);
+}
+
+async function ensureGateway() {
+  const file = process.env.CC_AGY_GATEWAY_FILE;
+  if (!file || file !== process.env.AGY_GATEWAY_TOKEN_FILE) {
+    throw new Error('AGY gateway paths must be identical');
+  }
+  await ensureKeyFile(file, 'AGY');
+  const orcaFile = process.env.CC_ORCA_GATEWAY_FILE || process.env.ORCA_GATEWAY_KEY_FILE;
+  if (orcaFile) {
+    await ensureKeyFile(orcaFile, 'Collab');
+  }
 }
 
 function launch(label, command, args, cwd, { input, quiet = false } = {}) {
@@ -181,6 +189,16 @@ async function superviseAgy() {
   }
 }
 
+async function superviseCollabBridge() {
+  while (!stopping.signal.aborted) {
+    await launch('Collab Bridge', process.execPath, [`${root}/orca-bridge/server.mjs`], `${root}/orca-bridge`);
+    if (!stopping.signal.aborted) {
+      console.warn('[supervisor] Collab Bridge exited; retrying in 10 seconds.');
+      await retryDelay();
+    }
+  }
+}
+
 function signalGroup(child, signal) {
   if (!child.pid) return;
   try { process.kill(-child.pid, signal); }
@@ -212,6 +230,7 @@ try {
   const main = launch('CodexWeb', process.execPath, ['dist/server/index.js'], `${root}/codexweb`);
   void superviseDsh();
   void superviseAgy();
+  void superviseCollabBridge();
   const result = await main;
   if (!stopping.signal.aborted) {
     console.error('[supervisor] CodexWeb exited; stopping side services.');

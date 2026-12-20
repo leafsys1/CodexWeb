@@ -31,17 +31,20 @@ export function isAgyProxy(req: FastifyRequest): boolean {
     pathname === AGY_PREFIX || pathname.startsWith(AGY_PREFIX + '/');
 }
 
-/** AGY is an independent execution host and Google identity, accessible only to the owner. */
+/** AGY is an independent, unrestricted execution host, so a scoped/restricted Codex key cannot enter it. */
 function requireAgyAccess(req: FastifyRequest, deps: AppDeps): void {
   if (!deps.owner.exists()) throw new ApiError(503, 'setup_required');
   const key = req.auth.key;
   if (!req.auth.login || !key) throw new ApiError(401, 'login_required');
-  if (!req.auth.admin) throw new ApiError(403, 'admin_required');
   if (key.consoleAccess !== 'full' || key.maxSandbox !== 'danger-full-access' ||
       !key.allowNetwork || key.approvals === 'deny') {
     throw new ApiError(403, 'agy_access_denied');
   }
-  deps.logins.touchAdmin(req.auth.login);
+}
+
+function isAgyAdminPath(rawUrl: string): boolean {
+  const pathname = rawUrl.split('?', 1)[0]!;
+  return pathname === AGY_PREFIX + '/api/admin' || pathname.startsWith(AGY_PREFIX + '/api/admin/');
 }
 
 async function readGatewayKey(file: string): Promise<string | null> {
@@ -99,6 +102,10 @@ export async function registerAgyRoutes(app: FastifyInstance, deps: AppDeps): Pr
     scope.addHook('onRoute', (options) => { options.bodyLimit = 10 * 1024 * 1024; });
     scope.addHook('onRequest', async (req) => {
       requireAgyAccess(req, deps);
+      if (isAgyAdminPath(req.url)) {
+        if (!req.auth.admin) throw new ApiError(403, 'admin_required');
+        deps.logins.touchAdmin(req.auth.login!);
+      }
       const origin = req.headers.origin;
       if (req.headers['sec-fetch-site'] === 'cross-site' ||
           (origin !== undefined && !deps.config.allowedOrigins.has(origin))) {
@@ -123,10 +130,11 @@ export async function registerAgyRoutes(app: FastifyInstance, deps: AppDeps): Pr
         const keyId = req.auth.key!.id;
         const ip = clientIp(req);
         const socket = req.raw.socket;
+        const adminOnly = isAgyAdminPath(req.url);
         const check = () => {
           const login = deps.logins.get(loginId);
           const key = deps.keys.get(keyId);
-          if (!login || !deps.logins.isAdmin(login) || !key || deps.keys.consoleProblem(key, ip) !== null ||
+          if (!login || !deps.logins.isLive(login) || (adminOnly && !deps.logins.isAdmin(login)) || !key || deps.keys.consoleProblem(key, ip) !== null ||
               key.consoleAccess !== 'full' || key.maxSandbox !== 'danger-full-access' ||
               !key.allowNetwork || key.approvals === 'deny') socket.destroy();
         };

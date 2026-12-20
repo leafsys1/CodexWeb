@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
+import { ApiFailure, uploadFiles } from '../../api';
 import { copyToClipboard, registerCopyableMessage } from '../../clipboard';
 import { ConversationMarkdown } from '../../components/ConversationMarkdown';
 import { ReadableImage } from '../../components/ImageViewer';
@@ -11,14 +12,50 @@ import { useAutoGrowTextarea } from '../../components/useAutoGrowTextarea';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
 import { ContextWindowMeter } from '../console/ContextWindowMeter';
+import { isProcessOpen, saveProcessOpen } from '../console/conversationViewState';
 import { validTime } from '../console/messageTimes';
 import '../console/sideChat.css';
+import { AgyMentionDialog } from './AgyComposerDialogs';
 import { AgyConfigPicker } from './AgyConfigPicker';
+import { groupAgyMessages, latestAgyLiveStatus, summarizeAgyProcessGroup } from './agyProcess';
 import { AGY_API, agyRequest, agySessionPath, type AgySession, type AgySnapshot } from './api';
 import { CodexHandoffHistory } from './CodexHandoff';
 import { forgetAgySnapshot, useAgySession } from './useAgySession';
 
+interface SideImageInput { id: string; name: string; mimeType: string; data: string; size: number }
+const sideImageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const sideImageLimit = 6 * 1024 * 1024;
+
+async function readSideImageInput(file: File): Promise<SideImageInput> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => {
+      const data = String(reader.result).split(',', 2)[1];
+      if (!data) { reject(new Error('Could not read image')); return; }
+      resolve({ id: crypto.randomUUID(), name: file.name, mimeType: file.type, data, size: file.size });
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 const LOCAL_SIDECHAT_KEY = 'codexweb.agy.sideChatParents';
+const SIDE_DRAFT_PREFIX = 'cc.agy.side-draft.';
+
+function readAgySideDraft(sessionId: string): string {
+  try {
+    return sessionStorage.getItem(SIDE_DRAFT_PREFIX + sessionId) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveAgySideDraft(sessionId: string, text: string) {
+  try {
+    if (text) sessionStorage.setItem(SIDE_DRAFT_PREFIX + sessionId, text);
+    else sessionStorage.removeItem(SIDE_DRAFT_PREFIX + sessionId);
+  } catch { /* ignore */ }
+}
 
 export function readLocalSideChatParents(): Record<string, string> {
   try {
@@ -165,11 +202,43 @@ const SideChatMessageItem = memo(function SideChatMessageItem({ item, sessionId,
   </div>;
 });
 
-function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt, quote, onClearQuote, onUpdated, onReplaced, onForked, onGatewayError }: {
+const SideChatProcessGroup = memo(function SideChatProcessGroup({ sessionId, blockId, items, isLiveTail }: {
+  sessionId: string;
+  blockId: string;
+  items: AgySnapshot['messages'];
+  isLiveTail: boolean;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(() => isProcessOpen(sessionId, blockId));
+  const summary = summarizeAgyProcessGroup(items, isLiveTail);
+  if (summary.count === 0) return null;
+  return <details className="turn-process agy-turn-process" open={open} data-process-count={summary.count}
+    onToggle={event => {
+      const next = event.currentTarget.open;
+      setOpen(next);
+      saveProcessOpen(sessionId, blockId, next);
+    }}>
+    <summary>
+      <Icon name="chevronRight" size={14} className="chev" />
+      <span>{t('turn.process', { count: summary.count })}</span>
+      {summary.active ? <span className="working"><span className="spinner" />{t('turn.processActive', { count: summary.active })}</span> : null}
+      {summary.failures ? <span className="badge bad">{t('turn.processFailures', { count: summary.failures })}</span> : null}
+    </summary>
+    {open ? <div className="turn-process-items">
+      {items.map(item => (
+        <SideChatMessageItem key={item.id} item={item} sessionId={sessionId} root={null} folder={null}
+          onCopy={() => undefined} onEditRerun={() => undefined} />
+      ))}
+    </div> : null}
+  </details>;
+});
+
+function SideChatConversation({ parentId, sessionId, root, folder, imagesAllowed, initialPrompt, quote, onClearQuote, onUpdated, onReplaced, onForked, onGatewayError }: {
   parentId: string;
   sessionId: string;
   root: string | null;
   folder: string | null;
+  imagesAllowed: boolean;
   initialPrompt?: string;
   quote?: string;
   onClearQuote: () => void;
@@ -179,7 +248,15 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
   onGatewayError: (cause: unknown) => void;
 }) {
   const { t } = useI18n();
-  const [text, setText] = useState(initialPrompt ?? '');
+  const [text, setText] = useState(() => initialPrompt || readAgySideDraft(sessionId));
+  useEffect(() => {
+    saveAgySideDraft(sessionId, text);
+  }, [sessionId, text]);
+  const [images, setImages] = useState<SideImageInput[]>([]);
+  const [paths, setPaths] = useState<string[]>([]);
+  const [attaching, setAttaching] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [mentionOpen, setMentionOpen] = useState(false);
   const [working, setWorking] = useState(false);
   const [localError, setLocalError] = useState<unknown>(null);
   const [editRerunTarget, setEditRerunTarget] = useState<{ id: string; text: string } | null>(null);
@@ -188,8 +265,10 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
   const { snapshot, error, connected, action, appendOptimistic, rollbackOptimistic, retry } = useAgySession(sessionId, onUpdated, onGatewayError, true);
   const transcript = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const follow = useRef(true);
   const sendingRef = useRef(false);
+  const [composerReveal, setComposerReveal] = useState(0);
   useAutoGrowTextarea(textarea, text, snapshot !== null);
   const agySideEmpty = Boolean(snapshot?.loaded && !snapshot.handoff && snapshot.messages.length === 0 && !snapshot.busy);
   const mobileComposer = useMobileComposer({
@@ -198,8 +277,46 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
     isEmpty: agySideEmpty || Boolean(quote),
     transcriptRef: transcript,
     textareaRef: textarea,
-    revealSignal: quote ? quote.length : 0,
+    revealSignal: (quote ? quote.length : 0) + composerReveal,
   });
+
+  function attachPath(path: string) {
+    setPaths(old => old.includes(path) ? old : [...old, path]);
+    setComposerReveal(n => n + 1);
+  }
+
+  async function attach(filesToAttach: File[]) {
+    if (attaching || working || !filesToAttach.length) return;
+    setAttaching(true);
+    setLocalError(null);
+    try {
+      const nativeImages = filesToAttach.filter(file => imagesAllowed && sideImageTypes.has(file.type));
+      const workspaceFiles = filesToAttach.filter(file => !(imagesAllowed && sideImageTypes.has(file.type)));
+      if (nativeImages.length + images.length > 4 || [...nativeImages, ...images].reduce((total, file) => total + file.size, 0) > sideImageLimit)
+        throw new ApiFailure(413, 'file_too_large', t('agy.imageLimit'));
+      if (workspaceFiles.length && folder === null) throw new ApiFailure(403, 'path_outside_workspace', t('agy.workspaceUnavailable'));
+      if (workspaceFiles.length + paths.length > 20) throw new ApiFailure(400, 'too_many_attachments', t('agy.fileLimit'));
+      const nextImages = await Promise.all(nativeImages.map(readSideImageInput));
+      if (workspaceFiles.length && folder !== null) {
+        const saved = await uploadFiles([folder, 'uploads'].filter(Boolean).join('/'), workspaceFiles);
+        for (const file of saved.files) attachPath(file.path);
+      }
+      if (nextImages.length) {
+        setImages(old => [...old, ...nextImages]);
+        setComposerReveal(n => n + 1);
+      }
+    } catch (cause) {
+      setLocalError(cause);
+    } finally {
+      setAttaching(false);
+    }
+  }
+
+  function pickAttachments(event: ChangeEvent<HTMLInputElement>) {
+    const picked = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    void attach(picked);
+  }
 
   useEffect(() => {
     if (initialPrompt) setText(initialPrompt);
@@ -229,14 +346,21 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
   }
 
   async function send() {
-    if (!connected || !snapshot?.loaded || snapshot.configuring || sendingRef.current) return;
+    if (!connected || !snapshot?.loaded || snapshot.configuring || attaching || sendingRef.current) return;
     const trimmed = text.trim();
-    if (!trimmed) return;
-    const payload = withQuote(trimmed, quote);
+    const hasFiles = images.length > 0 || paths.length > 0;
+    if (!trimmed && !hasFiles) return;
+    const pathBlock = paths.map(path => '@' + path).join('\n');
+    const bodyText = [trimmed, pathBlock].filter(Boolean).join('\n\n');
+    const payload = withQuote(bodyText, quote);
     const queueing = Boolean(snapshot.busy || snapshot.queue.length);
     const prevText = text;
+    const prevImages = images;
+    const prevPaths = paths;
     sendingRef.current = true;
     setText('');
+    setImages([]);
+    setPaths([]);
     setLocalError(null);
     if (quote) onClearQuote();
     let optimisticId: string | null = null;
@@ -245,12 +369,18 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
       optimisticId = appendOptimistic(payload);
     }
     try {
-      await action('prompt', { prompt: payload, images: [], enqueue: queueing });
+      await action('prompt', {
+        prompt: payload,
+        images: prevImages.map(({ mimeType, data }) => ({ mimeType, data })),
+        enqueue: queueing,
+      });
       mobileComposer.collapseAfterSend();
     } catch (cause) {
       if (optimisticId) rollbackOptimistic(optimisticId);
       setLocalError(cause);
       setText(cur => cur ? cur : prevText);
+      setImages(cur => cur.length ? cur : prevImages);
+      setPaths(cur => cur.length ? cur : prevPaths);
     } finally {
       sendingRef.current = false;
     }
@@ -313,14 +443,27 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
 
   const sideMessages = snapshot?.messages ?? [];
   const sideFinalCopy = useMemo(() => buildSideFinalOutputMap(sideMessages), [sideMessages]);
-  const renderedSideMessages = useMemo(() => sideMessages.map(item => (
-    <SideChatMessageItem key={item.id} item={item} sessionId={sessionId} root={root} folder={folder}
-      copyOutputText={sideFinalCopy.get(item.id)}
-      onCopy={handleCopyPrompt} onEditRerun={handleOpenEditRerun} />
-  )), [sideMessages, sideFinalCopy, sessionId, root, folder, handleCopyPrompt, handleOpenEditRerun]);
+  const renderedSideMessages = useMemo(() => {
+    const blocks = groupAgyMessages(sideMessages);
+    return blocks.map((block, blockIdx) => {
+      if (block.kind === 'process') {
+        const firstId = block.items[0]!.id;
+        return <SideChatProcessGroup key={`process-${firstId}`} sessionId={sessionId} blockId={firstId}
+          items={block.items} isLiveTail={Boolean(snapshot?.busy) && blockIdx === blocks.length - 1} />;
+      }
+      return <SideChatMessageItem key={block.item.id} item={block.item} sessionId={sessionId} root={root} folder={folder}
+        copyOutputText={sideFinalCopy.get(block.item.id)}
+        onCopy={handleCopyPrompt} onEditRerun={handleOpenEditRerun} />;
+    });
+  }, [sideMessages, snapshot?.busy, sideFinalCopy, sessionId, root, folder, handleCopyPrompt, handleOpenEditRerun]);
+
+  const sideLiveStatus = useMemo(
+    () => (snapshot?.busy ? latestAgyLiveStatus(sideMessages) : ''),
+    [snapshot?.busy, sideMessages],
+  );
 
   const composerOptions = snapshot?.configOptions.filter(option => option.type === 'select' && Array.isArray(option.options)) ?? [];
-  const canSend = Boolean(connected && snapshot?.loaded && !snapshot.configuring && text.trim());
+  const canSend = Boolean(connected && snapshot?.loaded && !snapshot.configuring && !attaching && (text.trim() || images.length || paths.length));
   const queueing = Boolean(snapshot?.busy || snapshot?.queue.length);
 
   const agySideCollapsed = mobileComposer.collapsed && !(snapshot?.permissions.length);
@@ -338,7 +481,14 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
           {snapshot && !snapshot.handoff && !snapshot.messages.length && !error ? <p className="empty">{t('agy.sideChat.empty')}</p> : null}
           {renderedSideMessages}
           {snapshot?.error ? <p className="alert error" role="alert">{snapshot.error}</p> : null}
-          {snapshot?.busy ? <Spinner label={t('sessions.running')} /> : null}
+          {snapshot?.busy ? (
+            sideLiveStatus ? (
+              <div className="working live-reasoning-status" role="status">
+                <span className="spinner" aria-hidden="true" />
+                <span className="live-reasoning-text" title={sideLiveStatus}>{sideLiveStatus}</span>
+              </div>
+            ) : <Spinner label={t('sessions.running')} />
+          ) : null}
         </div>
       </div>
       {snapshot && agySideCollapsed ? (
@@ -346,6 +496,7 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
           dockRef={mobileComposer.dockRef}
           onOpen={() => mobileComposer.openComposer(true)}
           draftPreview={text}
+          attachmentCount={images.length + paths.length}
           running={snapshot.busy}
           canStop={snapshot.busy}
           stopDisabled={!connected || working || snapshot.cancelling}
@@ -374,17 +525,55 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
           </div>
           <p>{quote}</p>
         </div> : null}
-        <form className="composer-card" onSubmit={event => { event.preventDefault(); void send(); }}>
+        <form className={`composer-card${dragging ? ' dragging' : ''}`}
+          onSubmit={event => { event.preventDefault(); void send(); }}
+          onDragOver={event => {
+            if (event.dataTransfer.types.includes('Files')) {
+              event.preventDefault();
+              if ((folder !== null || imagesAllowed) && !attaching) setDragging(true);
+            }
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={event => {
+            if (!event.dataTransfer.files.length) return;
+            event.preventDefault();
+            setDragging(false);
+            void attach(Array.from(event.dataTransfer.files));
+          }}>
           <textarea ref={textarea} enterKeyHint="send" value={text} maxLength={200_000} placeholder={t('agy.sideChat.placeholder')}
             aria-label={t('agy.sideChat.placeholder')}
             onChange={event => setText(event.target.value)}
-            onKeyDown={event => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            onPaste={event => {
+              if (event.clipboardData.files.length) {
                 event.preventDefault();
-                void send();
+                void attach(Array.from(event.clipboardData.files));
+              }
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+                event.preventDefault();
+                if (!event.repeat) void send();
               }
             }} />
+          {paths.length || images.length ? <div className="chips">
+            {paths.map(path => <span className="chip" key={path}><Icon name="at" size={14} /><span title={path}>{path.split('/').at(-1)}</span>
+              <button type="button" aria-label={t('composer.removeAttachment', { name: path })}
+                onClick={() => setPaths(old => old.filter(item => item !== path))}><Icon name="x" size={14} /></button></span>)}
+            {images.map(image => <span className="chip" key={image.id}><Icon name="image" size={15} /><span>{image.name}</span>
+              <button type="button" aria-label={t('composer.removeAttachment', { name: image.name })}
+                onClick={() => setImages(old => old.filter(item => item.id !== image.id))}><Icon name="x" size={14} /></button></span>)}
+          </div> : null}
           <div className="composer-bar">
+            <input type="file" hidden multiple ref={picker} accept={folder === null ? Array.from(sideImageTypes).join(',') : undefined}
+              onChange={pickAttachments} />
+            {folder !== null || imagesAllowed ? <button className="btn ghost icon small" type="button" disabled={attaching}
+              title={t('composer.attach')} aria-label={t('composer.attach')} onClick={() => picker.current?.click()}>
+              <Icon name="clip" size={15} />
+            </button> : null}
+            {folder !== null ? <button className="btn ghost icon small" type="button" disabled={attaching}
+              title={t('composer.mentionFile')} aria-label={t('composer.mentionFile')} onClick={() => setMentionOpen(true)}>
+              <Icon name="at" size={15} />
+            </button> : null}
             <AgyConfigPicker
               options={composerOptions}
               disabled={!connected || snapshot.busy || snapshot.configuring || working}
@@ -404,6 +593,8 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
         </form>
       </div>
     </div> : null}
+    {mentionOpen && folder !== null ? <AgyMentionDialog basePath={folder} onClose={() => setMentionOpen(false)}
+      onPick={file => attachPath(file.path)} /> : null}
     {editRerunTarget ? <Modal title={t('agy.editRerunTitle')} className="goal-editor-dialog"
       closeOnBackdropClick={!editRerunBusy} onClose={() => { if (!editRerunBusy) setEditRerunTarget(null); }}
       footer={<>
@@ -437,11 +628,12 @@ function SideChatConversation({ parentId, sessionId, root, folder, initialPrompt
   </div>;
 }
 
-export function AgySideChatPanel({ parentId, parentRunning, root, folder, request, onClose, onGatewayError }: {
+export function AgySideChatPanel({ parentId, parentRunning, root, folder, imagesAllowed = true, request, onClose, onGatewayError }: {
   parentId: string;
   parentRunning: boolean;
   root: string | null;
   folder: string | null;
+  imagesAllowed?: boolean;
   request: AgySideChatRequest;
   onClose: () => void;
   onGatewayError: (cause: unknown) => void;
@@ -456,6 +648,8 @@ export function AgySideChatPanel({ parentId, parentRunning, root, folder, reques
   const [quote, setQuote] = useState<string | undefined>(request.quote);
   const [pendingPrompt, setPendingPrompt] = useState<string | undefined>(request.prompt);
   const lastRequestId = useRef<number | null>(null);
+  const onGatewayErrorRef = useRef(onGatewayError);
+  onGatewayErrorRef.current = onGatewayError;
 
   const createChat = useCallback(async (prompt?: string) => {
     setCreating(true);
@@ -473,11 +667,11 @@ export function AgySideChatPanel({ parentId, parentRunning, root, folder, reques
       if (prompt) setPendingPrompt(undefined);
     } catch (cause) {
       setError(cause);
-      onGatewayError(cause);
+      onGatewayErrorRef.current(cause);
     } finally {
       setCreating(false);
     }
-  }, [parentId, onGatewayError]);
+  }, [parentId]);
 
   useEffect(() => {
     let alive = true;
@@ -506,12 +700,12 @@ export function AgySideChatPanel({ parentId, parentRunning, root, folder, reques
       setActiveId(prev => prev && merged.some(item => item.sessionId === prev) ? prev : merged[0]?.sessionId ?? null);
       setError(null);
     }).catch(cause => {
-      if (alive) { setError(cause); onGatewayError(cause); }
+      if (alive) { setError(cause); onGatewayErrorRef.current(cause); }
     }).finally(() => {
       if (alive) setLoading(false);
     });
     return () => { alive = false; };
-  }, [parentId, onGatewayError]);
+  }, [parentId]);
 
   useEffect(() => {
     if (lastRequestId.current === request.id) return;
@@ -567,6 +761,7 @@ export function AgySideChatPanel({ parentId, parentRunning, root, folder, reques
     try {
       await agyRequest(agySessionPath(id, 'delete'), {});
       forgetLocalSideChatParent(id);
+      saveAgySideDraft(id, '');
       setChats(prev => {
         const next = prev.filter(item => item.sessionId !== id);
         if (activeId === id) setActiveId(next[0]?.sessionId ?? null);
@@ -611,9 +806,9 @@ export function AgySideChatPanel({ parentId, parentRunning, root, folder, reques
       </div> : null}
     </header>
     <ErrorAlert error={error} />
-    {loading || creating ? <div className="center-page"><Spinner label={t('common.loading')} /></div> : null}
-    {!loading && !creating && activeId ? <SideChatConversation key={activeId} parentId={parentId} sessionId={activeId} root={root} folder={folder}
-      initialPrompt={pendingPrompt} quote={quote} onClearQuote={() => setQuote(undefined)}
+    {(loading || creating) && !activeId ? <div className="center-page"><Spinner label={t('common.loading')} /></div> : null}
+    {activeId ? <SideChatConversation key={activeId} parentId={parentId} sessionId={activeId} root={root} folder={folder}
+      imagesAllowed={imagesAllowed} initialPrompt={pendingPrompt} quote={quote} onClearQuote={() => setQuote(undefined)}
       onUpdated={handleUpdated} onReplaced={handleReplaced} onForked={handleForked} onGatewayError={onGatewayError} /> : null}
   </aside>;
 }

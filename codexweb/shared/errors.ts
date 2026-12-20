@@ -76,6 +76,9 @@ export const ERROR_CODES = [
   'agy_access_denied',
   'agy_not_configured',
   'agy_not_running',
+  'orca_access_denied',
+  'orca_not_configured',
+  'orca_not_running',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

@@ -368,6 +368,10 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
   const canSteer = stream.live?.kind === 'prompt' || stream.live?.kind === 'auto';
   const { draft, upload, sending, error: draftError } = useSideComposer(session.id);
   const [stopping, setStopping] = useState(false);
+  const [queueExpandedPref, setQueueExpandedPref] = useState<boolean | null>(null);
+  useEffect(() => { setQueueExpandedPref(null); }, [session.id]);
+  useEffect(() => { if (stream.queue.queue.length === 0) setQueueExpandedPref(null); }, [stream.queue.queue.length]);
+  const queueExpanded = queueExpandedPref ?? (stream.queue.queue.length <= 3);
   const [editingMessage, setEditingMessage] = useState<{ turnId: string; draft: MainDraft; rewound?: boolean } | null>(null);
   const [rewinding, setRewinding] = useState<string | null>(null);
   const busy = sending || stopping;
@@ -556,16 +560,31 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
       ) : null}
     </div>
     <form className={`side-chat-composer composer${mobileComposer.collapsed ? ' mobile-composer-collapsed' : ''}`} onSubmit={event => { event.preventDefault(); void submit(); }}>
-      {stream.queue.queue.length ? <div className="queue-list" aria-label={t('queue.title')}>
-        <div className="queue-head"><Icon name="layers" size={14} />{t(stream.queue.paused ? 'queue.paused'
-          : stream.queue.waitingForMemory ? 'queue.waitingForMemory'
-          : stream.queue.waitingForCapacity ? 'queue.waitingForCapacity' : 'queue.title')}
+      {stream.queue.queue.length ? <div className={`queue-list${queueExpanded ? '' : ' is-collapsed'}`} aria-label={t('queue.title')}>
+        <div className="queue-head">
+          <button
+            type="button"
+            className="queue-toggle"
+            aria-expanded={queueExpanded}
+            aria-label={t(queueExpanded ? 'queue.collapse' : 'queue.expand')}
+            title={t(queueExpanded ? 'queue.collapse' : 'queue.expand')}
+            onClick={() => setQueueExpandedPref(prev => !(prev ?? (stream.queue.queue.length <= 3)))}
+          >
+            <Icon name={queueExpanded ? 'chevronDown' : 'chevronRight'} size={13} />
+            <Icon name="layers" size={14} />
+            <span>{t(stream.queue.paused ? 'queue.paused'
+              : stream.queue.waitingForMemory ? 'queue.waitingForMemory'
+              : stream.queue.waitingForCapacity ? 'queue.waitingForCapacity' : 'queue.title')}</span>
+            <span className="queue-count">{stream.queue.queue.length}</span>
+          </button>
           {stream.queue.paused && !running ? <button type="button" className="btn small" onClick={() => void post(`${base}/queue/resume`).catch(setError)}>{t('queue.resume')}</button> : null}
         </div>
-        {stream.queue.queue.map(item => <div className="queue-item" key={item.id}>
-          <span className="clip-text">{item.text || t('queue.attachmentsOnly')}</span>
-          <button type="button" className="btn ghost icon small" aria-label={t('queue.remove')} onClick={() => void del(`${base}/queue/${item.id}`).catch(setError)}><Icon name="x" size={14} /></button>
-        </div>)}
+        {queueExpanded ? <div className="queue-items">
+          {stream.queue.queue.map(item => <div className="queue-item" key={item.id}>
+            <span className="clip-text">{item.text || t('queue.attachmentsOnly')}</span>
+            <button type="button" className="btn ghost icon small" aria-label={t('queue.remove')} onClick={() => void del(`${base}/queue/${item.id}`).catch(setError)}><Icon name="x" size={14} /></button>
+          </div>)}
+        </div> : null}
       </div> : null}
       <ErrorAlert error={error ?? draftError} />
       {disabledReason ? <div className="alert warn">{disabledReason}</div> : null}

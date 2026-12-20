@@ -1241,29 +1241,6 @@ textarea:focus {
   -webkit-overflow-scrolling: touch;
   flex: 1;
 }
-.file-panel-search {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 10px;
-  color: var(--muted);
-  border-bottom: 1px solid var(--border);
-}
-.file-panel-search > svg { flex-shrink: 0; }
-.file-panel-search > input { width: 100%; min-width: 0; }
-.file-list-limit { padding: 0 10px; font-size: 12px; }
-.file-inline-preview { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
-.file-inline-header, .file-inline-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border);
-}
-.file-inline-header strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-inline-actions { flex-wrap: wrap; }
-.file-inline-content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 10px; }
-.file-inline-text { margin: 0; font-size: calc(13px * var(--font-scale)); white-space: pre-wrap; overflow-wrap: anywhere; }
 .file-row {
   display: flex;
   align-items: center;
@@ -1299,9 +1276,6 @@ textarea:focus {
 .file-row .name small {
   color: var(--muted);
   font-size: calc(11.5px * var(--font-scale));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .file-row .actions {
   display: flex;
@@ -2503,28 +2477,110 @@ details.advanced summary {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px 10px;
+  padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--surface-2);
   font-size: calc(13px * var(--font-scale));
+  max-height: min(176px, 24vh);
+  min-height: 0;
+  overflow: hidden;
+}
+.queue-list.is-collapsed {
+  padding-block: 5px;
 }
 .queue-head {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
   color: var(--muted);
   font-weight: 600;
   font-size: calc(12px * var(--font-scale));
 }
+.queue-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.queue-toggle > svg:last-child {
+  margin-left: auto;
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+.queue-toggle:hover {
+  color: var(--ink);
+}
+.queue-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface-3, rgba(127, 127, 127, 0.16));
+  color: var(--ink-2, var(--ink));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.queue-preview {
+  flex: 1;
+  min-width: 0;
+  font-weight: 400;
+  color: var(--ink-2, var(--muted));
+  opacity: 0.85;
+}
 .queue-head .btn {
   margin-left: auto;
+  flex-shrink: 0;
+}
+.queue-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(124px, 18vh);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
 }
 .queue-item {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 0 2px 20px;
+  flex-shrink: 0;
+  min-width: 0;
+  padding: 1px 0 1px 4px;
+}
+.queue-item > .clip-text {
+  flex: 1;
+  min-width: 0;
+}
+.queue-item > .btn {
+  flex-shrink: 0;
+}
+.queue-index {
+  flex-shrink: 0;
+  min-width: 16px;
+  text-align: right;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  opacity: 0.75;
 }
 
 .message-actions {
@@ -3421,8 +3477,11 @@ dialog.file-preview-dialog { width:min(1400px,calc(100vw - 20px)); height:calc(1
   .composer .composer-bar .picker-effort, .side-chat-panel .side-chat-picker .picker-effort { display: none; }
   .composer .send-btn { width: 44px; height: 44px; flex-shrink: 0; margin-inline-start: auto; }
   .main > .banners { max-height: min(24%, 100px); overflow: auto; overscroll-behavior: contain; }
+  .queue-list { max-height: min(132px, 20vh); }
+  .queue-items { max-height: min(88px, 14vh); }
   :root[data-phone-keyboard] .main > .banners { max-height: 48px; padding-block-start: 3px; }
-  :root[data-phone-keyboard] .composer .chips, :root[data-phone-keyboard] .composer .queue-list { max-height: 52px; overflow: auto; }
+  :root[data-phone-keyboard] .composer .chips, :root[data-phone-keyboard] .composer .queue-list { max-height: 52px; overflow: hidden; }
+  :root[data-phone-keyboard] .composer .queue-items { max-height: 26px; }
   :root[data-phone-keyboard] .composer textarea { max-height: min(92px, calc(var(--phone-viewport-height, 100dvh) * .3)); }
   .composer textarea, .side-chat-panel .side-chat-composer textarea { font-size: max(16px, var(--reading-size)); min-height: 46px; max-height: calc(var(--phone-viewport-height, 100dvh) * .4); }
   .side-chat-panel .side-chat-composer { padding: 4px 6px max(6px, env(safe-area-inset-bottom)); }

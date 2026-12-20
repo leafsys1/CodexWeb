@@ -4,6 +4,7 @@ import { ApiFailure, del, get, post, put, qs, uploadProjectSkill } from '../../a
 import { ConfirmDialog, ErrorAlert, Modal, Spinner } from '../../components/ui';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
+import { clearProjectNameOverride, renameProject } from './projectRename';
 import './projects.css';
 
 const recommendedDirectory = 'projects';
@@ -157,13 +158,62 @@ export function AddProjectDialog({ parentProject, onClose, onAdded }: { parentPr
   </Modal>;
 }
 
-export function ProjectSettingsDialog({ project, onClose, onRemoved, onAddSubproject }: {
+export function RenameProjectDialog({ project, onClose, onRenamed }: {
+  project: ConsoleProject;
+  onClose: () => void;
+  onRenamed: (updated: ConsoleProject) => void;
+}) {
+  const { t } = useI18n();
+  const [name, setName] = useState(project.name);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const trimmed = name.trim();
+  const unchanged = trimmed === project.name;
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !trimmed) return;
+    if (unchanged) { onClose(); return; }
+    setBusy(true);
+    setError(null);
+    try {
+      const { project: updated } = await renameProject(project, trimmed);
+      onRenamed(updated);
+    } catch (err) {
+      setError(err);
+      setBusy(false);
+    }
+  }
+
+  return <Modal title={t('projects.rename')} onClose={busy ? () => undefined : onClose}>
+    <form onSubmit={submit}>
+      <div className="field">
+        <label htmlFor="rename-project-name">{t('projects.name')}</label>
+        <input id="rename-project-name" required maxLength={120} value={name}
+          onChange={event => setName(event.target.value)} autoFocus disabled={busy} />
+        <span className="hint mono">{project.path}</span>
+        <span className="hint">{t('projects.renameHint')}</span>
+      </div>
+      <ErrorAlert error={error} />
+      <div className="row project-dialog-actions">
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>{t('common.cancel')}</button>
+        <button type="submit" className="btn primary" disabled={busy || !trimmed}>{t('common.save')}</button>
+      </div>
+    </form>
+  </Modal>;
+}
+
+export function ProjectSettingsDialog({ project, onClose, onRemoved, onRenamed, onAddSubproject }: {
   project: ConsoleProject;
   onClose: () => void;
   onRemoved: () => void;
+  onRenamed?: (updated: ConsoleProject) => void;
   onAddSubproject?: () => void;
 }) {
   const { t } = useI18n();
+  const [displayName, setDisplayName] = useState(project.name);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(project.name);
   const [settings, setSettings] = useState<ProjectSettings | null>(null);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -174,12 +224,39 @@ export function ProjectSettingsDialog({ project, onClose, onRemoved, onAddSubpro
   const uploadInput = useRef<HTMLInputElement>(null);
   const url = `/api/projects/${project.id}`;
   useEffect(() => {
+    setDisplayName(project.name);
+    setNameDraft(project.name);
+    setEditingName(false);
+  }, [project.id, project.name]);
+  useEffect(() => {
     let active = true;
     get<ProjectSettings>(url + '/settings').then(value => {
       if (active) { setSettings(value); setDraft(value.agents); }
     }).catch(err => { if (active) setError(err); });
     return () => { active = false; };
   }, [url]);
+
+  async function saveName(event: FormEvent) {
+    event.preventDefault();
+    const next = nameDraft.trim();
+    if (!next || busy) return;
+    if (next === displayName) { setEditingName(false); return; }
+    setBusy(true);
+    setError(null);
+    setNotice('');
+    try {
+      const { project: updated } = await renameProject({ ...project, name: displayName }, next);
+      setDisplayName(updated.name);
+      setNameDraft(updated.name);
+      setEditingName(false);
+      setNotice(t('projects.renamed', { name: updated.name }));
+      onRenamed?.(updated);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -219,7 +296,26 @@ export function ProjectSettingsDialog({ project, onClose, onRemoved, onAddSubpro
       <div className="project-settings-content">
         <div className="project-settings-banner">
           <div className="project-settings-emblem"><Icon name="folder" size={22} /></div>
-          <div className="project-settings-name"><strong>{project.name}</strong><div className="mono">{project.path}</div></div>
+          <div className="project-settings-name">
+            {editingName ? (
+              <form className="project-rename-inline" onSubmit={saveName}>
+                <input aria-label={t('projects.name')} maxLength={120} value={nameDraft}
+                  onChange={event => setNameDraft(event.target.value)} autoFocus disabled={busy} />
+                <button type="submit" className="btn primary small" disabled={busy || !nameDraft.trim()}>{t('common.save')}</button>
+                <button type="button" className="btn ghost small" disabled={busy} onClick={() => { setNameDraft(displayName); setEditingName(false); }}>{t('common.cancel')}</button>
+              </form>
+            ) : (
+              <div className="project-settings-title-row">
+                <strong>{displayName}</strong>
+                <button type="button" className="btn ghost icon small" disabled={busy}
+                  aria-label={t('projects.rename')} title={t('projects.rename')}
+                  onClick={() => { setNameDraft(displayName); setEditingName(true); }}>
+                  <Icon name="edit" size={14} />
+                </button>
+              </div>
+            )}
+            <div className="mono">{project.path}</div>
+          </div>
         </div>
         {onAddSubproject ? <div className="row"><button type="button" className="btn primary" disabled={busy} onClick={onAddSubproject}><Icon name="folderPlus" size={16} />{t('projects.addSubproject')}</button></div> : null}
         <div className="project-settings-nav" role="group" aria-label={t('projects.manage')}>
@@ -272,13 +368,14 @@ export function ProjectSettingsDialog({ project, onClose, onRemoved, onAddSubpro
     {removing ? <ConfirmDialog
       title={t(removing.kind === 'project' ? 'projects.remove' : 'projects.removeSkill')}
       message={removing.kind === 'project'
-        ? t('projects.removeConfirm', { name: project.name })
+        ? t('projects.removeConfirm', { name: displayName })
         : t('projects.removeSkillConfirm', { name: removing.name })}
       confirmLabel={t('projects.removeAction')}
       danger onClose={() => setRemoving(null)}
       onConfirm={async () => {
         if (removing.kind === 'project') {
           await del(url);
+          clearProjectNameOverride(project.id);
           onRemoved();
           return;
         }

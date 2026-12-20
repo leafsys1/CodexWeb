@@ -1,5 +1,6 @@
 import { ApiFailure, fileUrl } from './api';
-export interface FilePreviewSource { path:string;name:string;sessionId?:string;workspaceRoot?:string|null;fragment?:string;mime?:string|null;size?:number|null }
+import { UNAVAILABLE_FILE } from './workspaceFileLink';
+export interface FilePreviewSource { unavailable?: boolean; path:string;name:string;sessionId?:string;workspaceRoot?:string|null;fragment?:string;mime?:string|null;size?:number|null }
 export type PreviewKind='html'|'markdown'|'csv'|'json'|'text'|'pdf'|'image'|'video'|'audio'|'office'|'presentation'|'unknown';
 export function previewKind(name:string,mime?:string|null):PreviewKind {
   const ext=name.toLowerCase().split('.').pop()??'';
@@ -12,6 +13,11 @@ export function previewKind(name:string,mime?:string|null):PreviewKind {
   return 'unknown';
 }
 export function filePreviewSource(href:string,origin:string,root?:string|null):FilePreviewSource|null{
+  if (href.startsWith(UNAVAILABLE_FILE)) {
+    let path = href.slice(UNAVAILABLE_FILE.length);
+    try { path = decodeURIComponent(path); } catch { /* retain invalid text for diagnosis */ }
+    return { unavailable: true, path, name: path.split('/').pop() || path };
+  }
   try{const url=new URL(href,origin);if(url.origin!==origin||!['/api/files/view','/api/files/download','/api/files/html-preview'].includes(url.pathname))return null;const path=url.searchParams.get('path');if(!path)return null;return {path,name:path.split('/').pop()||path,sessionId:url.searchParams.get('session')??undefined,workspaceRoot:root,fragment:url.hash};}catch{return null;}
 }
 export function parseDelimited(text:string,delimiter= ',',maxRows=1000,maxColumns=100):{rows:string[][];truncated:boolean}{

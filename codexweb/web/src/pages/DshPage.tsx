@@ -16,13 +16,16 @@ import { Icon } from '../icons';
 import { useLocation, useNavigate } from '../router';
 import { AGY_GROUP_COLORS, AgyAttentionDialog, AgyGroupDialog } from './agy/AgyOrgDialogs';
 import { relativeWorkspacePath } from './agy/api';
-import { AddProjectDialog, ProjectSettingsDialog } from './console/ProjectDialogs';
+import { AddProjectDialog, ProjectSettingsDialog, RenameProjectDialog } from './console/ProjectDialogs';
+import { applyProjectNameOverrides, subscribeProjectRename } from './console/projectRename';
 import { useLocalAttentionLabels } from './console/localAttentionLabels';
 import {
   applyProjectOrder, moveSidebarItem, projectActivity, readConversationOrder, readExpansion,
   readProjectIds, readSidebarValue, runningFirst, saveSidebarValue,
 } from './console/sidebarState';
+import { DshFileLinks } from './DshFileLinks';
 import { openDshControl, type DshControl } from './dshControls';
+import { syncDshIframeTheme } from './dshTheme';
 import { dshFolder } from './dshFolders';
 import './agy/agy.css';
 
@@ -67,7 +70,7 @@ type DshDropTarget = {
 
 type DshDialog =
   | { kind: 'project'; parent?: ConsoleProject }
-  | { kind: 'project-settings'; project: ConsoleProject }
+  | { kind: 'project-settings' | 'rename-project'; project: ConsoleProject }
   | { kind: 'rename-session'; session: DshCatalogSession }
   | { kind: 'attention'; session: DshCatalogSession }
   | { kind: 'create-group'; project: ConsoleProject; parentGroup?: DshProjectGroup }
@@ -259,10 +262,14 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
   const readProjects = useCallback(async () => {
     try {
       const data = await get<{ projects: ConsoleProject[]; workspaceRoot: string }>('/api/projects');
-      setProjects(data.projects);
+      setProjects(applyProjectNameOverrides(data.projects));
       setRoot(data.workspaceRoot);
     } catch { /* ignore */ }
   }, []);
+
+  useEffect(() => subscribeProjectRename(updated => {
+    setProjects(current => current.map(item => item.id === updated.id ? { ...item, name: updated.name } : item));
+  }), []);
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => { void readProjects(); }, [readProjects]);
@@ -277,6 +284,14 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
     if (!bridge) return;
     send('set-hide-sidebar', catalogReady && !showNativeSidebar);
   }, [bridge, catalogReady, showNativeSidebar, send]);
+
+  // Keep embedded DSH iframe synced with CodexWeb's warm paper theme
+  useEffect(() => {
+    syncDshIframeTheme(frame.current);
+    const observer = new MutationObserver(() => syncDshIframeTheme(frame.current));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, [active, bridge, status?.state]);
 
   const setNodeExpanded = useCallback((id: string, expanded: boolean) => {
     setExpansion(prev => {
@@ -312,7 +327,12 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
         }
       } else if (kind === 'catalog' && value && Array.isArray(value.sessions)) {
         setCatalogReady(true);
-        setRows(value.sessions as DshCatalogSession[]);
+        const list = value.sessions as DshCatalogSession[];
+        setRows(list);
+        try {
+          sessionStorage.setItem('cc.dsh.catalog.v1', JSON.stringify({ updatedAt: Date.now(), sessions: list.slice(0, 200) }));
+          window.dispatchEvent(new CustomEvent('cc:dsh-catalog', { detail: list }));
+        } catch { /* ignore storage limits */ }
         if (typeof value.currentSessionId === 'string' || value.currentSessionId === null) {
           setActiveId(value.currentSessionId);
         }
@@ -1151,7 +1171,8 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
         }}><Icon name="x" size={15} /></button>
       </div> : null}
       <iframe className="dsh-frame" data-codexweb-dsh-frame ref={frame} src={frameUrl} title={t('nav.dsh')}
-        allow="clipboard-read; clipboard-write; fullscreen" referrerPolicy="no-referrer" onLoad={() => send('hello')} />
+        allow="clipboard-read; clipboard-write; fullscreen" referrerPolicy="no-referrer" onLoad={() => { syncDshIframeTheme(frame.current); send('hello'); }} />
+      {frameUrl ? <DshFileLinks frame={frame} root={root} activeId={activeId} cwd={rows?.find(row => row.id === activeId)?.cwd} /> : null}
     </div>
     {dialog?.kind === 'project' ? <AddProjectDialog parentProject={dialog.parent} onClose={() => setDialog(null)} onAdded={project => {
       setProjects(current => [...current.filter(item => item.id !== project.id), project]);
@@ -1160,8 +1181,16 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
       setQuery('');
       setDialog(null);
     }} /> : null}
+    {dialog?.kind === 'rename-project' ? <RenameProjectDialog project={dialog.project} onClose={() => setDialog(null)}
+      onRenamed={updated => {
+        setProjects(current => current.map(item => item.id === updated.id ? { ...item, name: updated.name } : item));
+        setDialog(null);
+      }} /> : null}
     {dialog?.kind === 'project-settings' ? <ProjectSettingsDialog project={dialog.project} onClose={() => setDialog(null)}
       onAddSubproject={() => setDialog({ kind: 'project', parent: dialog.project })}
+      onRenamed={updated => {
+        setProjects(current => current.map(item => item.id === updated.id ? { ...item, name: updated.name } : item));
+      }}
       onRemoved={() => { setProjects(current => current.filter(item => item.id !== dialog.project.id)); setDialog(null); }} /> : null}
     {dialog?.kind === 'attention' ? <AgyAttentionDialog current={localAttention.labels[dialog.session.id]}
       onClose={() => setDialog(null)}
@@ -1264,6 +1293,11 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
         setProjectMenu(null);
         setProjectParent(project.id, undefined, true);
       }}><Icon name="undo" size={14} />{t('agy.projectResetParent')}</button> : null}
+      <button type="button" role="menuitem" onClick={() => {
+        const project = projectMenu.project;
+        setProjectMenu(null);
+        setDialog({ kind: 'rename-project', project });
+      }}><Icon name="edit" size={14} />{t('projects.rename')}</button>
       <button type="button" role="menuitem" onClick={() => {
         const project = projectMenu.project;
         setProjectMenu(null);

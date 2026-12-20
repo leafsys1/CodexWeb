@@ -879,3 +879,10 @@ export interface AgyIntegrationStatus {
   state: 'ready' | 'not_configured' | 'not_running';
   frameUrl: string | null;
 }
+/** State of the optional same-machine Orca orchestration bridge; never includes credentials. */
+export interface OrcaIntegrationStatus {
+  state: 'ready' | 'not_configured' | 'not_running';
+  baseUrl: string | null;
+  appVersion?: string | null;
+  runtimeState?: string | null;
+}

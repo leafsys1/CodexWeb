@@ -15,10 +15,12 @@ import { Icon } from '../../icons';
 import { AskInSideChat } from '../console/AskInSideChat';
 import { ContextWindowMeter } from '../console/ContextWindowMeter';
 import { ConversationOutlineRail, type OutlineRailItem } from '../console/ConversationOutline';
+import { isProcessOpen, saveProcessOpen } from '../console/conversationViewState';
 import { downloadText } from '../console/exportMarkdown';
 import { FilesPanel } from '../console/FilesPanel';
 import { LatestMessagesButton } from '../console/LatestMessagesButton';
 import { MobileComposerPill, useMobileComposer } from '../../components/MobileComposerDock';
+import { LaunchCollabDialog } from '../../components/LaunchCollabDialog';
 import {
   KnowledgeLibraryDialog,
   ReadingNavigatorButton,
@@ -33,6 +35,7 @@ import { flashReadingTarget } from '../../readingKnowledge';
 import { validTime } from '../console/messageTimes';
 import { AgyMentionDialog, AgySkillsDialog } from './AgyComposerDialogs';
 import { AgyConfigPicker } from './AgyConfigPicker';
+import { groupAgyMessages, latestAgyLiveStatus, summarizeAgyProcessGroup } from './agyProcess';
 import { AgySecurityPresetButton } from './AgySecurityPreset';
 import { AgySideChatPanel, type AgySideChatRequest } from './AgySideChatPanel';
 import { AgySubagentsButton } from './AgySubagentsPanel';
@@ -95,6 +98,38 @@ function CollapsibleThought({ role, text }: { role: 'thinking' | 'plan'; text?: 
     {opened ? <div className="agy-plain">{text}</div> : null}
   </details>;
 }
+
+const AgyProcessGroup = memo(function AgyProcessGroup({ sessionId, blockId, items, isLiveTail }: {
+  sessionId: string;
+  blockId: string;
+  items: AgyMessage[];
+  isLiveTail: boolean;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(() => isProcessOpen(sessionId, blockId));
+  const summary = summarizeAgyProcessGroup(items, isLiveTail);
+  if (summary.count === 0) return null;
+  return <details className="turn-process agy-turn-process" open={open} data-process-count={summary.count}
+    onToggle={event => {
+      const next = event.currentTarget.open;
+      setOpen(next);
+      saveProcessOpen(sessionId, blockId, next);
+    }}>
+    <summary>
+      <Icon name="chevronRight" size={14} className="chev" />
+      <span>{t('turn.process', { count: summary.count })}</span>
+      {summary.active ? <span className="working"><span className="spinner" />{t('turn.processActive', { count: summary.active })}</span> : null}
+      {summary.failures ? <span className="badge bad">{t('turn.processFailures', { count: summary.failures })}</span> : null}
+    </summary>
+    {open ? <div className="turn-process-items">
+      {items.map(item => item.role === 'tool' && item.tool
+        ? <CollapsibleTool key={item.id} sessionId={sessionId} messageId={item.id} tool={item.tool} />
+        : item.role === 'thinking' || item.role === 'plan'
+          ? <CollapsibleThought key={item.id} role={item.role} text={item.text} />
+          : null)}
+    </div> : null}
+  </details>;
+});
 
 /** Collect only each turn's final assistant output (excluding intermediate thinking/tool/narration steps). */
 function buildFinalOutputCopyMap(messages: AgyMessage[]): Map<string, string> {
@@ -251,6 +286,7 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   const [working, setWorking] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [files, setFiles] = useState(false);
+  const [launchCollabOpen, setLaunchCollabOpen] = useState(false);
   const [sideRequest, setSideRequest] = useState<AgySideChatRequest | null>(null);
   const sideRequestId = useRef(0);
   const [outline, setOutline] = useState(false);
@@ -261,6 +297,7 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   const [deletingGoal, setDeletingGoal] = useState(false);
   const [goalTick, setGoalTick] = useState(() => Date.now());
   const [editing, setEditing] = useState<{ id: string; text: string; imageCount: number } | null>(null);
+  const [queueExpandedPref, setQueueExpandedPref] = useState<boolean | null>(null);
   const [editRerunTarget, setEditRerunTarget] = useState<{ id: string; text: string } | null>(null);
   const [editRerunBusy, setEditRerunBusy] = useState(false);
   const [editRerunError, setEditRerunError] = useState<unknown>(null);
@@ -280,6 +317,11 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_WINDOW);
   const prependScrollHeight = useRef<number | null>(null);
   const { snapshot, error, connected, action, appendOptimistic, rollbackOptimistic, retry } = useAgySession(id, onChange, onGatewayError, subscribed);
+  const agyQueueCount = snapshot?.queue.length ?? 0;
+  useEffect(() => {
+    if (agyQueueCount === 0) setQueueExpandedPref(null);
+  }, [agyQueueCount]);
+  const agyQueueExpanded = queueExpandedPref ?? (agyQueueCount <= 3);
   const handoffCount = snapshot?.handoff?.count ?? 0;
   useEffect(() => {
     if (!snapshot?.handoff) {
@@ -768,9 +810,21 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
   const renderedMessages = useMemo(() => {
     const start = Math.max(0, allMessages.length - visibleLimit);
     const handoffBoundary = handoffMessages.length;
-    return allMessages.slice(start).map((item, offset) => {
-      const index = start + offset;
-      const showDivider = handoffBoundary > 0 && index === handoffBoundary;
+    const blocks = groupAgyMessages(allMessages.slice(start), start, handoffBoundary);
+    return blocks.map((block, blockIdx) => {
+      if (block.kind === 'process') {
+        const firstId = block.items[0]!.id;
+        const isLiveTail = Boolean(snapshot?.busy) && blockIdx === blocks.length - 1;
+        return <div className="transcript-entry agy-process-entry" key={`process-${firstId}`}>
+          {block.showDivider ? (
+            <div className="agy-handoff-divider" role="separator">
+              <span>{t('agy.handoff.divider', { count: handoffBoundary })}</span>
+            </div>
+          ) : null}
+          <AgyProcessGroup sessionId={id} blockId={firstId} items={block.items} isLiveTail={isLiveTail} />
+        </div>;
+      }
+      const { item, index, showDivider } = block;
       const isOutlineTarget = item.role === 'user' || (index === 0 && item.role === 'assistant');
       return <article className="transcript-entry" key={item.id}
         data-outline-entry={isOutlineTarget ? index + 1 : undefined}
@@ -789,7 +843,12 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
           onCopy={handleCopyPrompt} onEditRerun={handleOpenEditRerun} />
       </article>;
     });
-  }, [allMessages, handoffMessages.length, finalOutputCopy, visibleLimit, id, title, root, relative, handleCopyPrompt, handleOpenEditRerun, t]);
+  }, [allMessages, handoffMessages.length, snapshot?.busy, finalOutputCopy, visibleLimit, id, title, root, relative, handleCopyPrompt, handleOpenEditRerun, t]);
+
+  const liveStatusText = useMemo(
+    () => (snapshot?.busy ? latestAgyLiveStatus(snapshot.messages) : ''),
+    [snapshot?.busy, snapshot?.messages],
+  );
 
   const navigatorTurns = useMemo<ReadingTurnItem[]>(() => outlineItems.map((item, idx) => ({
     key: item.key,
@@ -828,6 +887,11 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
             aria-pressed={outline} onClick={() => setOutline(value => !value)}><Icon name="search" /></button>
           <AgySubagentsButton sessionId={id} running={snapshot.busy} root={root} folder={relative}
             active={subscribed} hasHint={hasSubagentHint} />
+          <button type="button" className="btn small" title={t('hub.launch.button')} aria-label={t('hub.launch.button')}
+            onClick={() => setLaunchCollabOpen(true)}>
+            <Icon name="layers" size={15} />
+            <span className="hide-mobile">{t('hub.launch.button')}</span>
+          </button>
           <button type="button" className="btn small" title={t('sideChat.title')} aria-label={t('sideChat.title')}
             aria-expanded={Boolean(sideRequest)}
             onClick={() => sideRequest ? setSideRequest(null) : openSideChat()}>
@@ -910,7 +974,14 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
             {snapshot && !snapshot.handoff && !allMessages.length && !error ? <p className="empty">{t('agy.emptyTranscript')}</p> : null}
             {renderedMessages}
             {snapshot?.error ? <p className="alert error" role="alert">{snapshot.error}</p> : null}
-            {snapshot?.busy ? <Spinner label={t('sessions.running')} /> : null}
+            {snapshot?.busy ? (
+              liveStatusText ? (
+                <div className="working live-reasoning-status" role="status">
+                  <span className="spinner" aria-hidden="true" />
+                  <span className="live-reasoning-text" title={liveStatusText}>{liveStatusText}</span>
+                </div>
+              ) : <Spinner label={t('sessions.running')} />
+            ) : null}
           </div>
         </div>
         {isCurrent ? <ConversationOutlineRail blocks={outlineItems} revision={outlineItems.length} scroller={transcript}
@@ -993,17 +1064,35 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
               onClick={() => void perform('permission', { requestId: permission.id, optionId: option.optionId })}>
               {option.name}</button>)}</div>
           </div>)}
-          {snapshot.queue.length ? <section className="agy-queue" aria-label={t('queue.title')}>
-            <strong>{t(snapshot.queuePaused ? 'queue.paused' : 'queue.title')}</strong>
-            {snapshot.queue.map(item => <div className="agy-queue-item" key={item.id}>
-              <span title={item.text}>{item.text || t('queue.attachmentsOnly')}{item.text && item.imageCount ? ` · ${item.imageCount}` : ''}</span>
-              <button type="button" className="btn ghost small icon" disabled={!connected || working} aria-label={t('agy.editQueued')}
-                onClick={() => setEditing(item)}><Icon name="edit" size={14} /></button>
-              <button type="button" className="btn ghost small icon" disabled={!connected || working} aria-label={t('queue.remove')}
-                onClick={() => void perform('queue', { action: 'remove', id: item.id })}><Icon name="x" size={14} /></button>
-            </div>)}
-            {snapshot.queuePaused ? <button type="button" className="btn small" disabled={!connected || working || snapshot.busy}
-              onClick={() => void perform('queue', { action: 'resume' })}>{t('queue.resume')}</button> : null}
+          {snapshot.queue.length ? <section className={`agy-queue${agyQueueExpanded ? '' : ' is-collapsed'}`} aria-label={t('queue.title')}>
+            <div className="queue-head">
+              <button
+                type="button"
+                className="queue-toggle"
+                aria-expanded={agyQueueExpanded}
+                aria-label={t(agyQueueExpanded ? 'queue.collapse' : 'queue.expand')}
+                title={t(agyQueueExpanded ? 'queue.collapse' : 'queue.expand')}
+                onClick={() => setQueueExpandedPref(!agyQueueExpanded)}
+              >
+                <Icon name="layers" size={14} />
+                <span>{t(snapshot.queuePaused ? 'queue.paused' : 'queue.title')}</span>
+                <span className="queue-count">{snapshot.queue.length}</span>
+                {!agyQueueExpanded ? <span className="queue-preview clip-text">{snapshot.queue[0]?.text || t('queue.attachmentsOnly')}</span> : null}
+                <Icon name={agyQueueExpanded ? 'chevronDown' : 'chevronUp'} size={14} />
+              </button>
+              {snapshot.queuePaused ? <button type="button" className="btn small" disabled={!connected || working || snapshot.busy}
+                onClick={() => void perform('queue', { action: 'resume' })}>{t('queue.resume')}</button> : null}
+            </div>
+            {agyQueueExpanded ? <div className="queue-items">
+              {snapshot.queue.map((item, index) => <div className="agy-queue-item" key={item.id}>
+                <span className="queue-index">{index + 1}</span>
+                <span className="agy-queue-text" title={item.text}>{item.text || t('queue.attachmentsOnly')}{item.text && item.imageCount ? ` · ${item.imageCount}` : ''}</span>
+                <button type="button" className="btn ghost small icon" disabled={!connected || working} aria-label={t('agy.editQueued')}
+                  onClick={() => setEditing(item)}><Icon name="edit" size={14} /></button>
+                <button type="button" className="btn ghost small icon" disabled={!connected || working} aria-label={t('queue.remove')}
+                  onClick={() => void perform('queue', { action: 'remove', id: item.id })}><Icon name="x" size={14} /></button>
+              </div>)}
+            </div> : null}
           </section> : null}
           <form className="composer-card" onSubmit={event => { event.preventDefault(); void send('auto'); }}
             onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
@@ -1100,9 +1189,12 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
       </div> : null}
     </section>
     {sideRequest && snapshot ? <AgySideChatPanel parentId={id} parentRunning={snapshot.busy} root={root} folder={relative}
-      request={sideRequest} onClose={() => setSideRequest(null)} onGatewayError={onGatewayError} />
+      imagesAllowed={imagesAllowed} request={sideRequest} onClose={() => setSideRequest(null)} onGatewayError={onGatewayError} />
       : files && relative !== null ? <FilesPanel panelId={`agy-workspace-files-panel-${id}`} startPath={relative} workspaceRoot={root}
         onReference={(entry: FileEntry) => attachPath(entry.path)} onClose={() => setFiles(false)} /> : null}
+    {launchCollabOpen && snapshot ? <LaunchCollabDialog source="agy" sessionId={id} defaultTitle={title}
+      cwd={snapshot.cwd} projectName={project?.name || ''} workspaceRoot={root ?? ''}
+      onClose={() => setLaunchCollabOpen(false)} /> : null}
     {composerDialog === 'mention' && relative !== null ? <AgyMentionDialog basePath={relative} onClose={() => setComposerDialog(null)}
       onPick={file => attachPath(file.path)} /> : null}
     {composerDialog === 'skills' && snapshot ? <AgySkillsDialog cwd={snapshot.cwd} projectRoot={projectRoot}

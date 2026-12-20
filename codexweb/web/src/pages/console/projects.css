@@ -139,8 +139,11 @@
   border-radius: 12px;
 }
 .project-settings-emblem { width: 44px; height: 44px; background: var(--surface); }
-.project-settings-name { min-width: 0; }
-.project-settings-name strong { font-size: calc(17px * var(--font-scale)); }
+.project-settings-name { flex: 1; min-width: 0; }
+.project-settings-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.project-settings-name strong { font-size: calc(17px * var(--font-scale)); overflow-wrap: anywhere; }
+.project-rename-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
+.project-rename-inline input { flex: 1; min-width: 140px; padding: 4px 8px; }
 .project-settings-name .mono { font-size: calc(12px * var(--font-scale)); color: var(--muted); overflow-wrap: anywhere; }
 .project-settings-nav {
   display: flex;

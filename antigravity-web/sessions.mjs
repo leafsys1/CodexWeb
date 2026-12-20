@@ -1190,7 +1190,6 @@ export class SessionManager {
         this.acp.notify('session/cancel', { sessionId: state.sessionId });
         this.#cancelPermissions(state);
         state.cancelling = true;
-        state.queuePaused = state.queue.length > 0;
       }
       this.changed(state);
       return this.snapshot(state);
@@ -1276,6 +1275,10 @@ export class SessionManager {
       if (state.queue.length >= 10 || (payload.attachments.length && state.queue.some(item => item.attachments.length)))
         throw new HttpError(409, 'Message queue is full');
       state.queue.push({ id: randomUUID(), ...payload });
+      if (!state.busy && state.queuePaused) {
+        state.queuePaused = false;
+        this.#advanceQueue(state);
+      }
       this.changed(state);
     } else {
       this.#startPrompt(state, payload);
@@ -1373,10 +1376,13 @@ export class SessionManager {
         };
         await this.#saveGoal(state);
       }
+      const wasGoalPausing = state.goalPausing;
       state.goalPausing = false;
       state.busy = false;
       state.activeCommand = null;
-      if (state.error || state.cancelling || state.stopReason !== 'end_turn') state.queuePaused = state.queue.length > 0;
+      if (state.error || (!wasGoalPausing && (state.cancelling || state.stopReason !== 'end_turn'))) {
+        state.queuePaused = state.queue.length > 0;
+      }
       state.cancelling = false;
       state.lastMessage = null;
       this.changed(state);

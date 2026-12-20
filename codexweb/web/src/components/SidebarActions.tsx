@@ -20,12 +20,13 @@ export function SidebarNewMenu({ onProject, onSession }: {
 const statusIcons = { all: null, running: 'activity', pinned: 'pin', attention: 'inbox' } as const;
 type Filter = keyof typeof statusIcons;
 
-export function SidebarFilters<T extends Filter>({ filters, counts, value, onChange, onLocate }: {
+export function SidebarFilters<T extends Filter>({ filters, counts, value, onChange, onLocate, collabDenoise }: {
   filters: readonly T[];
   counts: Record<T, number>;
   value: T;
   onChange: (id: T) => void;
   onLocate?: () => void;
+  collabDenoise?: { active: boolean; count: number; onToggle: () => void };
 }) {
   const { t } = useI18n();
   return <div className="agy-status-filters" role="group" aria-label={t('sessions.title')}>
@@ -42,6 +43,19 @@ export function SidebarFilters<T extends Filter>({ filters, counts, value, onCha
         {id !== 'all' && count > 0 ? <small>{count}</small> : null}
       </button>;
     })}
+    {collabDenoise && (collabDenoise.count > 0 || collabDenoise.active) ? (
+      <button
+        type="button"
+        className={`agy-filter-pill${collabDenoise.active ? ' active' : ''}`}
+        title={t(collabDenoise.active ? 'hub.denoise.showWorkers' : 'hub.denoise.hideWorkers', { count: collabDenoise.count })}
+        aria-label={t(collabDenoise.active ? 'hub.denoise.showWorkers' : 'hub.denoise.hideWorkers', { count: collabDenoise.count })}
+        aria-pressed={collabDenoise.active}
+        onClick={collabDenoise.onToggle}
+      >
+        <Icon name="layers" size={14} />
+        {collabDenoise.count > 0 ? <small>{collabDenoise.count}</small> : null}
+      </button>
+    ) : null}
     {onLocate && <button type="button" className="agy-filter-pill sidebar-locate-pill"
       title={t('sidebar.locateCurrent')} aria-label={t('sidebar.locateCurrent')} onClick={onLocate}>
       <Icon name="target" size={15} />

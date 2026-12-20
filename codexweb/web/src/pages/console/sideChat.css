@@ -20,7 +20,8 @@
 .side-chat-panel .side-chat-composer { display: grid; gap: 8px; padding: 8px 12px max(12px, env(safe-area-inset-bottom)); }
 .side-chat-attachment-hint { margin: 4px 12px; font-size: calc(12px * var(--font-scale)); color: var(--muted); }
 .side-chat-composer textarea { display: block; }
-.side-chat-composer .queue-list { max-height: 20vh; overflow: auto; }
+.side-chat-composer .queue-list { max-height: min(148px, 20vh); overflow: hidden; }
+.side-chat-composer .queue-items { max-height: min(104px, 15vh); }
 .side-chat-quote, .side-chat-actions { display: flex; align-items: center; gap: 6px; }
 .side-chat-quote { margin: 10px 10px 0; padding-left: 8px; border-left: 2px solid var(--border-strong); color: var(--ink-2); }
 .side-chat-quote blockquote { flex: 1; min-width: 0; margin: 0; font-size: calc(12px * var(--font-scale)); white-space: pre-wrap; max-height: 4.5em; overflow: auto; overflow-wrap: anywhere; }

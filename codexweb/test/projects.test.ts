@@ -167,4 +167,28 @@ describe('project folders', () => {
     expect(own.id).not.toBe(main.id);
     expect((await client.get('/api/projects')).json().projects).toEqual([main]);
   });
+
+  it('renames a project or subproject without changing its id, hierarchy, or disk path', async () => {
+    const parent = await project('weekly-report');
+    const subRes = await client.post('/api/projects', { name: 'sub-a', path: 'weekly-report/sub-a', mode: 'new', parentId: parent.id });
+    expect(subRes.statusCode, subRes.body).toBe(200);
+    const child = subRes.json().project as ConsoleProject;
+
+    const renamedParent = await client.req('PATCH', '/api/projects/' + parent.id, { body: { name: '  部门周报  ' } });
+    expect(renamedParent.statusCode, renamedParent.body).toBe(200);
+    expect(renamedParent.json().project).toEqual({ ...parent, name: '部门周报' });
+
+    const renamedChild = await client.req('PATCH', '/api/projects/' + child.id, { body: { name: 'Andy 专项' } });
+    expect(renamedChild.statusCode, renamedChild.body).toBe(200);
+    expect(renamedChild.json().project).toEqual({ ...child, name: 'Andy 专项' });
+
+    const list = (await client.get('/api/projects')).json().projects as ConsoleProject[];
+    expect(list).toEqual([
+      { ...parent, name: '部门周报' },
+      { ...child, name: 'Andy 专项' },
+    ]);
+
+    expect((await client.req('PATCH', '/api/projects/' + parent.id, { body: { name: '   ' } })).statusCode).toBe(400);
+    expect((await client.req('PATCH', '/api/projects/00000000-0000-0000-0000-000000000000', { body: { name: 'Ghost' } })).statusCode).toBe(404);
+  });
 });

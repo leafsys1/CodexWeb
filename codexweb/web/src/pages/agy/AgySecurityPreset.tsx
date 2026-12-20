@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ApiFailure } from '../../api';
 import { ErrorAlert, Modal, Spinner } from '../../components/ui';
@@ -38,6 +38,8 @@ export function AgySecurityPresetButton({ onGatewayError, composer = false }: {
   const [selected, setSelected] = useState<AgySecurityPreset | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
+  const onGatewayErrorRef = useRef(onGatewayError);
+  onGatewayErrorRef.current = onGatewayError;
 
   useEffect(() => {
     const onUpdate = (next: AgySecurityPreset) => setCurrent(next);
@@ -60,11 +62,11 @@ export function AgySecurityPresetButton({ onGatewayError, composer = false }: {
       if (open) setSelected(preset);
     }).catch(cause => {
       if (!alive) return;
-      onGatewayError(cause);
+      onGatewayErrorRef.current(cause);
       setError(cause);
     });
     return () => { alive = false; };
-  }, [composer, open, onGatewayError]);
+  }, [composer, open]);
 
   async function save() {
     if (!selected || selected === current || saving) return;

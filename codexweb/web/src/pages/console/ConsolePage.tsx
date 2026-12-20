@@ -1,4 +1,5 @@
 import { SidebarFilters, SidebarNewMenu } from '../../components/SidebarActions';
+import { useCollabSidebarFilter } from '../collab/useCollabSidebarFilter';
 import { readConversationOrder, readExpansion, readProjectIds, applyProjectOrder, readSidebarValue, recentSessionOrder, revealProjectPath, saveSidebarValue, runningFirst, projectActivity, splitArchiveVersions, moveSidebarItem } from './sidebarState';
 import { discardMainDraft } from './mainChatDraft';
 import { forgetConversationView } from './conversationViewState';
@@ -19,7 +20,8 @@ import { RetainedConversation } from './RetainedConversation';
 import { PanelResizer } from '../../components/PanelResizer';
 import { useSessionSidebarWidth } from '../../components/panelSizing';
 import { flashReadingTarget } from '../../readingKnowledge';
-import { AddProjectDialog, ProjectSettingsDialog } from './ProjectDialogs';
+import { AddProjectDialog, ProjectSettingsDialog, RenameProjectDialog } from './ProjectDialogs';
+import { applyProjectNameOverrides, subscribeProjectRename } from './projectRename';
 import { SessionCollectionDialog } from './SessionCollectionDialog';
 import { AttentionLabelDialog } from './AttentionLabelDialog';
 import { useLocalAttentionLabels } from './localAttentionLabels';
@@ -149,7 +151,7 @@ export function ConsolePage() {
 
   const [dialog, setDialog] = useState<
     { kind: 'new' | 'import' | 'add-project'; project?: ConsoleProject }
-    | { kind: 'project-settings'; project: ConsoleProject }
+    | { kind: 'project-settings' | 'rename-project'; project: ConsoleProject }
     | { kind: 'delete-session' | 'rename-session' | 'attention'; session: SessionInfo }
     | { kind: 'collect'; ids: string[] }
     | { kind: 'rename-collection' | 'dissolve-collection'; folder: SessionCollection }
@@ -166,6 +168,7 @@ export function ConsolePage() {
   const [selection, setSelection] = useState(() => new Map<string, SessionInfo>());
   const [batchFailures, setBatchFailures] = useState<Array<{ title: string; code: SessionArchiveBatchResult['failed'][number]['code'] }>>([]);
   const [projects, setProjects] = useState<ConsoleProject[]>([]);
+  const collabFilter = useCollabSidebarFilter('codex', active);
   const [projectsLoaded,setProjectsLoaded]=useState(false);
   const [projectError, setProjectError] = useState<unknown>(null);
   const [sidebarNotice, setSidebarNotice] = useState('');
@@ -289,10 +292,14 @@ export function ConsolePage() {
   useEffect(() => {
     let active = true;setProjectsLoaded(false);
     get<{ projects: ConsoleProject[] }>('/api/projects')
-      .then(result => { if (active) { setProjects(result.projects); setProjectError(null);setProjectsLoaded(true); } })
+      .then(result => { if (active) { setProjects(applyProjectNameOverrides(result.projects)); setProjectError(null);setProjectsLoaded(true); } })
       .catch(err => { if (active) {setProjectError(err);setProjectsLoaded(true);} });
     return () => { active = false; };
   }, [key?.id]);
+
+  useEffect(() => subscribeProjectRename(updated => {
+    setProjects(current => current.map(item => (item.id === updated.id ? { ...item, name: updated.name } : item)));
+  }), []);
 
   const load = useCallback(async (opts?: { background?: boolean; includeArchived?: boolean }) => {
     const now = performance.now();
@@ -538,11 +545,16 @@ export function ConsolePage() {
 
   const statusLists = useMemo(() => {
     const pending = new Set(waiting.map(w => w.sessionId));
-    const all = (sessions ?? []).filter(s => s.archivedAt === null);
+    const rawAll = (sessions ?? []).filter(s => s.archivedAt === null);
+    const collabWorkerCount = rawAll.filter(s => {
+      const meta = collabFilter.linkedMap[s.id];
+      return Boolean(meta && !meta.isLead);
+    }).length;
+    const all = rawAll.filter(s => !collabFilter.shouldHide(s.id, pending.has(s.id), s.id === selectedSessionId));
     const running = all.filter(s => s.running);
     const attention = all.filter(s => s.attentionLabel || localAttention.labels[s.id] || pending.has(s.id));
-    return { all, running, attention };
-  }, [sessions, waiting, localAttention.labels]);
+    return { all, running, attention, collabWorkerCount };
+  }, [sessions, waiting, localAttention.labels, collabFilter.linkedMap, collabFilter.shouldHide, selectedSessionId]);
   const waitingElsewhere = waiting.filter((w) => w.sessionId !== selectedSessionId);
   const titleOf = (id: string) => sessions?.find((s) => s.id === id)?.title || t('sessions.untitled');
 
@@ -902,7 +914,8 @@ export function ConsolePage() {
           </div>
           {!archived && !query.trim() ? <SidebarFilters filters={['all','running','attention']}
             counts={{ all: statusLists.all.length, running: statusLists.running.length, attention: statusLists.attention.length }}
-            value={statusFilter} onChange={setStatusFilter} onLocate={selectedSessionId ? locateCurrentSession : undefined} />
+            value={statusFilter} onChange={setStatusFilter} onLocate={selectedSessionId ? locateCurrentSession : undefined}
+            collabDenoise={{ active: collabFilter.hideWorkers, count: statusLists.collabWorkerCount, onToggle: collabFilter.toggleHideWorkers }} />
             : selectedSessionId ? <button type="button" className="btn ghost small" onClick={locateCurrentSession}>
               <Icon name="target" size={15} />{t('sidebar.locateCurrent')}
             </button> : null}
@@ -1080,16 +1093,27 @@ export function ConsolePage() {
       }} /> : null}
       {dialog?.kind === 'project-settings' ? <ProjectSettingsDialog key={dialog.project.id} project={dialog.project}
         onAddSubproject={dialog.project.parentId ? undefined : () => setDialog({ kind: 'add-project', project: dialog.project })}
+        onRenamed={updated => {
+          setProjects(current => current.map(item => (item.id === updated.id ? { ...item, name: updated.name } : item)));
+          setDialog(cur => (cur?.kind === 'project-settings' && cur.project.id === updated.id ? { kind: 'project-settings', project: { ...cur.project, name: updated.name } } : cur));
+        }}
         onClose={() => setDialog(null)} onRemoved={() => {
           const removed = dialog.project;
           setProjects(current => current.filter(item => item.id !== removed.id).map(item => item.parentId === removed.id ? { ...item, parentId: removed.parentId } : item));
-          void get<{ projects: ConsoleProject[] }>('/api/projects').then(result => setProjects(result.projects)).catch(setProjectError);
+          void get<{ projects: ConsoleProject[] }>('/api/projects').then(result => setProjects(applyProjectNameOverrides(result.projects))).catch(setProjectError);
           setSidebarNotice(t('projects.removed', { name: removed.name }));
+          setDialog(null);
+        }} /> : null}
+      {dialog?.kind === 'rename-project' ? <RenameProjectDialog key={dialog.project.id} project={dialog.project}
+        onClose={() => setDialog(null)}
+        onRenamed={updated => {
+          setProjects(current => current.map(item => (item.id === updated.id ? { ...item, name: updated.name } : item)));
           setDialog(null);
         }} /> : null}
       {projectMenu&&menuProject?<ContextMenu key={menuProject.id} x={projectMenu.x} y={projectMenu.y} label={t('projects.actionsNamed',{name:menuProject.name})} onClose={()=>setProjectMenu(null)}>
         <button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setProjectOpen(menuProject.id,true);setDialog({kind:'new',project:menuProject});}}><Icon name="plus" size={15}/>{t('sessions.new')}</button>
         {!menuProject.parentId?<button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setDialog({kind:'add-project',project:menuProject});}}><Icon name="folderPlus" size={15}/>{t('projects.addSubproject')}</button>:null}
+        <button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setDialog({kind:'rename-project',project:menuProject});}}><Icon name="edit" size={15}/>{t('projects.rename')}</button>
         <button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setDialog({kind:'project-settings',project:menuProject});}}><Icon name="sliders" size={15}/>{t('projects.manage')}</button>
         {menuIndex >= 0 && menuSiblings.length > 1 ? <>
           <button type="button" role="menuitem" disabled={menuIndex === 0}

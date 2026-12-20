@@ -72,21 +72,22 @@ async function setup() {
   return { keyFile, client: await signIn(h) };
 }
 
-it('requires owner unlock and full-console permissions before the gateway is contacted', async () => {
+it('allows full-console keys without admin unlock, blocks restricted keys and keeps /api/admin admin-only', async () => {
   await setup();
   const unsigned = new Client(h!.app);
   for (const url of ['/api/integrations/agy/status', prefix + '/', prefix + '/assets/main.js']) {
     expect((await unsigned.get(url)).statusCode).toBe(401);
   }
-  const locked = await signIn(h!, new Client(h!.app), { admin: false });
-  expect((await locked.get('/api/integrations/agy/status')).json().error.code).toBe('admin_required');
-  expect((await locked.get(prefix + '/')).statusCode).toBe(403);
   for (const restriction of [{ consoleAccess: 'folder' as const }, { maxSandbox: 'read-only' as const }, { allowNetwork: false }, { approvals: 'deny' as const }]) {
     const client = await signIn(h!, new Client(h!.app), { key: issueConsoleKey(h!, 'restricted', restriction).secret });
     expect((await client.get('/api/integrations/agy/status')).json().error.code).toBe('agy_access_denied');
     expect((await client.get(prefix + '/')).statusCode).toBe(403);
   }
+  const nonAdmin = await signIn(h!, new Client(h!.app), { admin: false });
+  expect((await nonAdmin.get(prefix + '/api/admin/config')).json().error.code).toBe('admin_required');
   expect(requests).toHaveLength(0);
+  expect((await nonAdmin.get('/api/integrations/agy/status')).json()).toEqual({ state: 'ready', frameUrl: prefix + '/' });
+  expect((await nonAdmin.get(prefix + '/')).statusCode).toBe(200);
 });
 
 it('checks local health, keeps the gateway secret server-side, and applies framing only to AGY', async () => {

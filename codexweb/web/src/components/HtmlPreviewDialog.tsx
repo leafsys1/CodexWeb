@@ -10,12 +10,12 @@ export const isHtmlFile = (name:string) => /\.html?$/i.test(name);
 /** Render generated documents in an opaque-origin, network-isolated frame. */
 export function HtmlPreviewDialog({ source,onClose,onEdit,onAttach,onReference }: { source:HtmlPreviewSource;onClose:()=>void;onEdit?:()=>void;onAttach?:()=>void;onReference?:()=>void }) {
   const {t}=useI18n();const iframe=useRef<HTMLIFrameElement>(null);
-  const [revision,setRevision]=useState(0);const [status,setStatus]=useState<'loading'|'ready'|'failed'>('loading');
+  const [revision,setRevision]=useState(0);const [status,setStatus]=useState<'loading'|'ready'|'download'|'failed'>('loading');
   const url=fileUrl(source.path,'html-preview',source.sessionId)+(source.fragment??'');
   useEffect(()=>{
     const controller=new AbortController();setStatus('loading');
     fetch(url,{method:'HEAD',credentials:'same-origin',cache:'no-store',signal:controller.signal})
-      .then(r=>{if(!controller.signal.aborted)setStatus(r.ok&&r.headers.get('content-type')?.includes('text/html')?'ready':'failed');})
+      .then(r=>{if(!controller.signal.aborted)setStatus(r.ok&&r.headers.get('content-type')?.includes('text/html')? 'ready' : r.status===413 || r.status===400 ? 'download' : 'failed');})
       .catch(()=>{if(!controller.signal.aborted)setStatus('failed');});
     return()=>controller.abort();
   },[url,revision]);
@@ -29,9 +29,9 @@ export function HtmlPreviewDialog({ source,onClose,onEdit,onAttach,onReference }
       {onAttach?<button type="button" className="btn small" onClick={onAttach}>{t('files.attach')}</button>:null}
       <span className="spacer"/>
       {status==='ready'?<a className="btn small" target="_blank" rel="noopener noreferrer" href={url}>{t('files.openHtmlTab')}</a>:null}
-      <a className="btn small" href={fileUrl(source.path,'download',source.sessionId)} download><Icon name="download" size={15}/>{t('common.download')}</a>
+      {status==='ready'||status==='download'?<a className="btn small" href={fileUrl(source.path,'download',source.sessionId)} download><Icon name="download" size={15}/>{t('common.download')}</a>:null}
     </div>
-    {status==='loading'?<div className="html-preview-status"><Spinner label={t('common.loading')}/></div>:status==='failed'?<div className="html-preview-status" role="alert">{t('files.htmlUnavailable')}</div>:
+    {status==='loading'?<div className="html-preview-status"><Spinner label={t('common.loading')}/></div>:status!=='ready'?<div className="html-preview-status" role="alert">{t(status==='download'?'files.htmlUnavailable':'files.missingHelp')}</div>:
       <iframe key={`${url}:${revision}`} ref={iframe} className="html-preview-frame" title={source.name} src={url} sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={theme}/>}
   </Modal>;
 }

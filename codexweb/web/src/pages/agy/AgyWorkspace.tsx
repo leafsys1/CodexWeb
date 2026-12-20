@@ -4,6 +4,7 @@ import { get, qs } from '../../api';
 import { useSignedInKey } from '../../auth';
 import { ContextMenu } from '../../components/ContextMenu';
 import { SidebarFilters, SidebarNewMenu } from '../../components/SidebarActions';
+import { useCollabSidebarFilter } from '../collab/useCollabSidebarFilter';
 import { PanelResizer } from '../../components/PanelResizer';
 import { useSessionSidebarWidth } from '../../components/panelSizing';
 import { ConfirmDialog, ErrorAlert, Modal, Spinner } from '../../components/ui';
@@ -12,7 +13,8 @@ import { fmtRelative } from '../../format';
 import { useI18n } from '../../i18n';
 import { Icon } from '../../icons';
 import { useLocation, useNavigate } from '../../router';
-import { AddProjectDialog, ProjectSettingsDialog } from '../console/ProjectDialogs';
+import { AddProjectDialog, ProjectSettingsDialog, RenameProjectDialog } from '../console/ProjectDialogs';
+import { applyProjectNameOverrides, subscribeProjectRename } from '../console/projectRename';
 import {
   applyProjectOrder, moveSidebarItem, projectActivity, readConversationOrder, readExpansion,
   readProjectIds, readSidebarValue, runningFirst, saveSidebarValue,
@@ -43,7 +45,7 @@ type StatusFilter = 'all' | 'running' | 'pinned' | 'attention';
 type CreateDialog =
   | { kind: 'project'; parent?: ConsoleProject }
   | { kind: 'session'; project?: ConsoleProject; groupId?: string }
-  | { kind: 'project-settings'; project: ConsoleProject }
+  | { kind: 'project-settings' | 'rename-project'; project: ConsoleProject }
   | { kind: 'rename-session'; session: AgySession }
   | { kind: 'delete-session'; session: AgySession }
   | { kind: 'attention'; session: AgySession }
@@ -368,10 +370,14 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
   const readProjects = useCallback(async () => {
     try {
       const data = await get<{ projects: ConsoleProject[]; workspaceRoot: string }>('/api/projects');
-      setProjects(data.projects);
+      setProjects(applyProjectNameOverrides(data.projects));
       setRoot(data.workspaceRoot);
     } catch { /* ignore */ }
   }, []);
+
+  useEffect(() => subscribeProjectRename(updated => {
+    setProjects(current => current.map(item => item.id === updated.id ? { ...item, name: updated.name } : item));
+  }), []);
 
   useEffect(() => {
     if (!tabActive) return;
@@ -509,10 +515,24 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
     setRows(current => current?.map(row => row.sessionId === sessionId ? { ...row, web: res.web ?? { ...row.web, ...patch } } : row) ?? current);
   }, []);
 
+  const collabFilter = useCollabSidebarFilter('agy', tabActive);
   const term = query.trim().toLocaleLowerCase();
-  const baseMatches = useMemo(() => (rows ?? []).filter(row => Boolean(row.web?.archived) === archived && (
+  const rawBaseMatches = useMemo(() => (rows ?? []).filter(row => Boolean(row.web?.archived) === archived && (
     !term || [row.web?.title ?? row.title, row.cwd, row.web?.attentionLabel?.text ?? ''].some(value => value.toLocaleLowerCase().includes(term))
   )), [rows, archived, term]);
+
+  const collabWorkerCount = useMemo(
+    () => rawBaseMatches.filter(row => {
+      const meta = collabFilter.linkedMap[row.sessionId];
+      return Boolean(meta && !meta.isLead);
+    }).length,
+    [rawBaseMatches, collabFilter.linkedMap],
+  );
+
+  const baseMatches = useMemo(
+    () => rawBaseMatches.filter(row => !collabFilter.shouldHide(row.sessionId, Boolean(row.needsApproval), row.sessionId === active)),
+    [rawBaseMatches, collabFilter.shouldHide, active],
+  );
 
   const statusCounts = useMemo(() => {
     let running = 0;
@@ -1410,7 +1430,8 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
           <input type="search" value={query} aria-label={t('sessions.search')} placeholder={t('sessions.search')}
             onChange={event => setQuery(event.target.value)} /></div>
         <SidebarFilters filters={['all', 'running', 'pinned', 'attention']} counts={statusCounts}
-          value={statusFilter} onChange={setStatusFilter} onLocate={active ? locateCurrentSession : undefined} />
+          value={statusFilter} onChange={setStatusFilter} onLocate={active ? locateCurrentSession : undefined}
+          collabDenoise={{ active: collabFilter.hideWorkers, count: collabWorkerCount, onToggle: collabFilter.toggleHideWorkers }} />
         {selecting && selectedIds.size > 0 ? <div className="agy-batch-bar">
           <button type="button" className="btn small" disabled={batchBusy}
             onClick={() => setDialog({ kind: 'collect', ids: [...selectedIds] })}>
@@ -1554,8 +1575,16 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
       setQuery('');
       setDialog(null);
     }} /> : null}
+    {dialog?.kind === 'rename-project' ? <RenameProjectDialog project={dialog.project} onClose={() => setDialog(null)}
+      onRenamed={updated => {
+        setProjects(current => current.map(item => item.id === updated.id ? { ...item, name: updated.name } : item));
+        setDialog(null);
+      }} /> : null}
     {dialog?.kind === 'project-settings' ? <ProjectSettingsDialog project={dialog.project} onClose={() => setDialog(null)}
       onAddSubproject={() => setDialog({ kind: 'project', parent: dialog.project })}
+      onRenamed={updated => {
+        setProjects(current => current.map(item => item.id === updated.id ? { ...item, name: updated.name } : item));
+      }}
       onRemoved={() => { setProjects(current => current.filter(item => item.id !== dialog.project.id)); setDialog(null); }} /> : null}
     {dialog?.kind === 'session' || (!dialog && projectTarget) ? <NewAgySession key={`${sessionProject?.id ?? 'new'}:${dialog?.kind === 'session' ? dialog.groupId ?? '' : ''}`} root={root} projects={projects}
       project={sessionProject} onClose={() => {
@@ -1707,6 +1736,11 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
         setProjectMenu(null);
         setProjectParent(project.id, undefined, true);
       }}><Icon name="undo" size={14} />{t('agy.projectResetParent')}</button> : null}
+      <button type="button" role="menuitem" onClick={() => {
+        const project = projectMenu.project;
+        setProjectMenu(null);
+        setDialog({ kind: 'rename-project', project });
+      }}><Icon name="edit" size={14} />{t('projects.rename')}</button>
       <button type="button" role="menuitem" onClick={() => {
         const project = projectMenu.project;
         setProjectMenu(null);

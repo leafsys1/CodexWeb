@@ -34,10 +34,11 @@ WORKDIR /opt/codexweb
 COPY --from=build --chmod=a+rX /opt/codexweb/codexweb ./codexweb
 COPY --from=build --chmod=a+rX /opt/codexweb/dsh-runtime ./dsh-runtime
 COPY antigravity-web/ ./antigravity-web
+COPY orca-bridge/ ./orca-bridge
 COPY docker/ ./docker
 COPY --chmod=a+rX licenses/ ./licenses
 COPY --chmod=0644 README.md compose.yaml ./
-RUN chmod -R a+rX /opt/codexweb/antigravity-web /opt/codexweb/docker \
+RUN chmod -R a+rX /opt/codexweb/antigravity-web /opt/codexweb/orca-bridge /opt/codexweb/docker \
     && chmod 0755 /opt/codexweb/docker/*.sh \
     && ln -s /opt/codexweb/codexweb/node_modules/.bin/codex /usr/local/bin/codex \
     && ln -s /opt/codexweb/dsh-runtime/node_modules/.bin/dsh /usr/local/bin/dsh \
@@ -78,7 +79,16 @@ ENV PUID=1000 \
     AGY_BIN=/state/bin/agy \
     AGY_GATEWAY_TOKEN_FILE=/state/codexweb/agy/gateway.key \
     AGY_WORKSPACE_ROOT=/workspace \
-    AGY_PORT=3999
+    AGY_PORT=3999 \
+    CC_ORCA_URL=http://127.0.0.1:4099 \
+    CC_ORCA_GATEWAY_FILE=/state/codexweb/orca/gateway.key \
+    ORCA_BRIDGE_HOST=127.0.0.1 \
+    ORCA_BRIDGE_PORT=4099 \
+    ORCA_GATEWAY_KEY_FILE=/state/codexweb/orca/gateway.key \
+    ORCA_WORKSPACE_ROOT=/workspace \
+    ORCA_DATA_DIR=/state/codexweb/orca \
+    COLLAB_DATA_DIR=/state/codexweb/collab \
+    AGY_GATEWAY_KEY_FILE=/state/codexweb/agy/gateway.key
 
 EXPOSE 8787
 VOLUME ["/state", "/workspace"]
