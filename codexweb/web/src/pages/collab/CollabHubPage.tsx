@@ -941,7 +941,7 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
 
   const resolveProject = useCallback((projId: string) => {
     const found = effectiveProjectsById.get(projId);
-    const root = (workspaceRoot || '/workspace').replace(/\/+$/, '');
+    const root = (workspaceRoot || '/home/hzzg/.hermes/workspace/codexweb-install/workspace').replace(/\/+$/, '');
     if (!found) return { projectId: null as string | null, projectName: t('collab.workspaceRoot'), cwd: root };
     const rel = found.path.replace(/^\/+/, '');
     return { projectId: found.id, projectName: found.name, cwd: rel ? `${root}/${rel}` : root };
@@ -2498,18 +2498,16 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
 
               <div className="hub-ribbon">
                 <div className="hub-ribbon-channels" role="tablist">
-                  {selectedHasDocs ? (
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={channel.kind === 'overview'}
-                      className={`hub-chan-pill hub-chan-overview ${channel.kind === 'overview' ? 'is-active' : ''}`}
-                      onClick={() => setChannel({ kind: 'overview' })}
-                    >
-                      <Icon name="file" size={12} />
-                      <span>{t('hub.channel.overview')}</span>
-                    </button>
-                  ) : null}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={channel.kind === 'overview'}
+                    className={`hub-chan-pill hub-chan-overview ${channel.kind === 'overview' ? 'is-active' : ''}`}
+                    onClick={() => setChannel({ kind: 'overview' })}
+                  >
+                    <Icon name="file" size={12} />
+                    <span>{t('hub.channel.overview')}</span>
+                  </button>
                   <button
                     type="button"
                     role="tab"
@@ -2645,12 +2643,13 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
 
               {actionError ? <div className="hub-error-bar">{actionError}</div> : null}
 
-              {channel.kind === 'overview' && selectedHasDocs ? (
+              {channel.kind === 'overview' ? (
                 <CollabOverviewDocStage
                   task={selectedTask}
                   workspaceRoot={workspaceRoot}
                   active={active}
                   onToggleSidebar={toggleSidebar}
+                  onTaskUpdated={(u) => setTasks((prev) => prev.map((x) => (x.id === u.id ? u : x)))}
                 />
               ) : activeStageTarget ? (
                 <CollabNativeStage
