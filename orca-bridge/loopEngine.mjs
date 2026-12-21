@@ -13,8 +13,12 @@ import {
 const AGY_API_BASE = process.env.AGY_LOCAL_API || 'http://127.0.0.1:3999/api';
 const AGY_PUBLIC_ORIGIN = (process.env.AGYWEB_ORIGIN || (process.env.CC_PUBLIC_ORIGIN || 'http://127.0.0.1:8787')).replace(/\/+$/, '');
 const AGY_KEY_FILE = process.env.AGY_GATEWAY_KEY_FILE || '/state/codexweb/agy/gateway.key';
+const ORCA_GATEWAY_KEY_FILE = process.env.ORCA_GATEWAY_KEY_FILE || process.env.CC_ORCA_GATEWAY_FILE || '/state/codexweb/orca/gateway.key';
+const ORCA_GATEWAY_HEADER = 'x-codexweb-orca-gateway';
+const CODEX_LOCAL_ORIGIN = (process.env.CODEX_LOCAL_ORIGIN || `http://127.0.0.1:${process.env.CC_PORT || 8787}`).replace(/\/+$/, '');
 const CODEX_SESSION_CONFIG = process.env.CODEX_SESSION_CONFIG || '/state/codexweb/session-input/config.json';
 const MAX_RELAY_CHARS = 60_000;
+const MAX_GOAL_RELAY_CHARS = 12_000;
 
 export function textHash(text) {
   const clean = String(text || '').trim();
@@ -87,33 +91,49 @@ function clipForRelay(text) {
   return `${clean.slice(0, MAX_RELAY_CHARS)}\n\n…（输出过长，已保留前 ${MAX_RELAY_CHARS} 字符，完整记录请查看工作区文件或开发方原会话）`;
 }
 
-export function buildAuditHandoffMessage(loop, devOutput) {
+export function buildAuditHandoffMessage(loop, devOutput, taskGoal = '') {
   const devLabel = loop.devEngine === 'agy' ? 'Antigravity (Gemini)' : 'Codex (GPT)';
-  return [
+  const cleanGoal = String(taskGoal || '').trim().slice(0, MAX_GOAL_RELAY_CHARS);
+  const lines = [
     `【双核自动对抗审计 · 第 ${loop.round}/${loop.maxRounds} 轮 · 来自开发方 ${devLabel}】`,
     '',
     loop.auditPrompt || DEFAULT_AUDIT_PROMPT,
     '',
     `（自动闭环判定协议：若全部验收通过请单独一行输出 ${loop.passMarker}；若遇硬阻塞需人工决策请单独一行输出 ${loop.blockedMarker}；否则直接列出须整改的问题清单，系统将自动发回开发方修改。）`,
-    '',
-    '---',
-    '### 开发方本轮交付输出',
-    '',
-    clipForRelay(devOutput),
-  ].join('\n');
+  ];
+  if (cleanGoal) {
+    lines.push('', '---', '### 当前开发任务目标（请以此最新目标为验收基准）', '', cleanGoal);
+  }
+  lines.push('', '---', '### 开发方本轮交付输出', '', clipForRelay(devOutput));
+  return lines.join('\n');
 }
 
-export function buildFixHandoffMessage(loop, nextRound, auditOutput) {
+export function buildFixHandoffMessage(loop, nextRound, auditOutput, taskGoal = '') {
   const auditLabel = loop.auditEngine === 'codex' ? 'Codex (GPT)' : 'Antigravity (Gemini)';
-  return [
+  const cleanGoal = String(taskGoal || '').trim().slice(0, MAX_GOAL_RELAY_CHARS);
+  const lines = [
     `【双核自动对抗整改 · 第 ${nextRound}/${loop.maxRounds} 轮 · 来自审计方 ${auditLabel}】`,
     '',
     loop.fixPrompt || DEFAULT_FIX_PROMPT,
+  ];
+  if (cleanGoal) {
+    lines.push('', '---', '### 当前开发任务目标（最新权威目标）', '', cleanGoal);
+  }
+  lines.push('', '---', '### 审计方本轮对抗测试与审计意见', '', clipForRelay(auditOutput));
+  return lines.join('\n');
+}
+
+export function buildGoalUpdateMessage(newGoal, round = null, maxRounds = null) {
+  const header = round && maxRounds
+    ? `【双核协作 · 第 ${round}/${maxRounds} 轮 · 开发任务目标已更新】`
+    : '【双核协作 · 开发任务目标已更新】';
+  return [
+    header,
+    '',
+    '用户已中途更新本任务的开发目标，请立即以以下最新目标为准推进后续开发、验证与交付（如与此前目标有冲突，以本次更新为准）：',
     '',
     '---',
-    '### 审计方本轮对抗测试与审计意见',
-    '',
-    clipForRelay(auditOutput),
+    String(newGoal || '').trim().slice(0, MAX_GOAL_RELAY_CHARS),
   ].join('\n');
 }
 
@@ -153,24 +173,50 @@ function createDefaultClients() {
     return data;
   }
 
+  function readOrcaGatewayKey() {
+    const stat = fs.statSync(ORCA_GATEWAY_KEY_FILE);
+    if (!stat.isFile() || (stat.mode & 0o077) !== 0 || stat.size > 512) {
+      throw new Error('Orca gateway key permissions invalid');
+    }
+    const val = fs.readFileSync(ORCA_GATEWAY_KEY_FILE, 'utf8').trim();
+    if (!/^[A-Za-z0-9_-]{32,256}$/.test(val)) {
+      throw new Error('Orca gateway key format invalid');
+    }
+    return val;
+  }
+
   function loadCodexConfig() {
     if (codexConfigCache) return codexConfigCache;
-    const raw = JSON.parse(fs.readFileSync(CODEX_SESSION_CONFIG, 'utf8'));
-    const origin = new URL(raw.origin);
-    const keyStat = fs.statSync(raw.keyFile);
-    if (!keyStat.isFile() || (keyStat.mode & 0o077) !== 0) {
-      throw new Error('Codex session key permissions invalid');
+    // If legacy session-input config exists on disk (e.g. standalone host with TLS), honor it;
+    // otherwise authenticate directly to local CodexWeb loopback using the shared Orca gateway key.
+    if (fs.existsSync(CODEX_SESSION_CONFIG)) {
+      const raw = JSON.parse(fs.readFileSync(CODEX_SESSION_CONFIG, 'utf8'));
+      const origin = new URL(raw.origin);
+      const keyStat = fs.statSync(raw.keyFile);
+      if (!keyStat.isFile() || (keyStat.mode & 0o077) !== 0) {
+        throw new Error('Codex session key permissions invalid');
+      }
+      const secret = fs.readFileSync(raw.keyFile, 'utf8').trim();
+      const ca = raw.caFile ? fs.readFileSync(raw.caFile) : undefined;
+      codexConfigCache = { mode: 'session-input', origin, secret, ca };
+      return codexConfigCache;
     }
-    const secret = fs.readFileSync(raw.keyFile, 'utf8').trim();
-    const ca = raw.caFile ? fs.readFileSync(raw.caFile) : undefined;
-    codexConfigCache = { origin, secret, ca };
-    return codexConfigCache;
+    if (fs.existsSync(ORCA_GATEWAY_KEY_FILE)) {
+      readOrcaGatewayKey();
+      codexConfigCache = { mode: 'gateway', origin: new URL(CODEX_LOCAL_ORIGIN), secret: null, ca: undefined };
+      return codexConfigCache;
+    }
+    throw new Error(`CodexWeb loopback auth unavailable (missing ${ORCA_GATEWAY_KEY_FILE} and ${CODEX_SESSION_CONFIG})`);
   }
 
   function codexRawRequest(method, route, body) {
-    const { origin, ca } = loadCodexConfig();
+    const cfg = loadCodexConfig();
+    const { origin, ca } = cfg;
     const transport = origin.protocol === 'https:' ? https : http;
     const payload = body === undefined ? undefined : JSON.stringify(body);
+    const extraAuth = cfg.mode === 'gateway'
+      ? { [ORCA_GATEWAY_HEADER]: readOrcaGatewayKey() }
+      : (codexCookie ? { Cookie: codexCookie } : {});
     return new Promise((resolve, reject) => {
       const req = transport.request(
         new URL(route, origin),
@@ -178,10 +224,11 @@ function createDefaultClients() {
           method,
           ca,
           headers: {
+            Host: origin.host,
             Origin: origin.origin,
             'X-Codex-Console': '1',
             'User-Agent': 'collab-loop-engine',
-            ...(codexCookie ? { Cookie: codexCookie } : {}),
+            ...extraAuth,
             ...(payload
               ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }
               : {}),
@@ -212,9 +259,9 @@ function createDefaultClients() {
   }
 
   async function codexRequest(method, route, body, retried = false) {
-    if (!codexCookie) {
-      const { secret } = loadCodexConfig();
-      const auth = await codexRawRequest('POST', '/api/auth/key', { key: secret });
+    const cfg = loadCodexConfig();
+    if (cfg.mode === 'session-input' && !codexCookie) {
+      const auth = await codexRawRequest('POST', '/api/auth/key', { key: cfg.secret });
       if (auth.status < 200 || auth.status >= 300 || !codexCookie) {
         throw new Error(`Codex auth failed (${auth.status})`);
       }
@@ -222,6 +269,7 @@ function createDefaultClients() {
     const res = await codexRawRequest(method, route, body);
     if (res.status === 401 && !retried) {
       codexCookie = null;
+      codexConfigCache = null;
       return codexRequest(method, route, body, true);
     }
     if (res.status < 200 || res.status >= 300) {
@@ -245,18 +293,22 @@ function createDefaultClients() {
         };
       }
       if (engine === 'codex') {
-        const [sessionRes, histRes, approvalsRes] = await Promise.all([
+        const [sessionRes, histRes, approvalsRes, goalRes] = await Promise.all([
           codexRequest('GET', `/api/sessions/${encodeURIComponent(sessionId)}`),
           codexRequest('GET', `/api/sessions/${encodeURIComponent(sessionId)}/history?limit=400`),
           codexRequest('GET', '/api/approvals').catch(() => ({ approvals: [] })),
+          codexRequest('GET', `/api/sessions/${encodeURIComponent(sessionId)}/goal`).catch(() => ({ goal: null })),
         ]);
         const s = sessionRes.session || {};
         const approvals = Array.isArray(approvalsRes.approvals) ? approvalsRes.approvals : [];
         const needsApproval = approvals.some((a) => a.sessionId === sessionId);
+        const goalStatus = goalRes?.goal?.status || null;
         return {
           loaded: true,
           running: Boolean(s.running),
           needsApproval,
+          goalActive: goalStatus === 'active',
+          goalStatus,
           error: null,
           latestText: extractLatestCodexText(histRes.entries || []),
           title: s.title || sessionId,
@@ -300,6 +352,64 @@ function createDefaultClients() {
       }
       throw new Error(`Unsupported loop engine: ${engine}`);
     },
+
+    async sendGoalUpdate(engine, sessionId, text, newGoal) {
+      if (engine === 'codex') {
+        let goalSynced = false;
+        try {
+          const gRes = await codexRequest('GET', `/api/sessions/${encodeURIComponent(sessionId)}/goal`);
+          if (gRes?.goal && gRes.goal.status && gRes.goal.status !== 'completed') {
+            await codexRequest('PATCH', `/api/sessions/${encodeURIComponent(sessionId)}/goal`, {
+              objective: String(newGoal || '').trim().slice(0, MAX_GOAL_RELAY_CHARS),
+            });
+            goalSynced = true;
+          }
+        } catch {
+          // Best-effort sync with native Codex Goal Mode; continue delivering prompt/steer.
+        }
+        const sessionRes = await codexRequest('GET', `/api/sessions/${encodeURIComponent(sessionId)}`).catch(() => ({ session: {} }));
+        if (sessionRes?.session?.running) {
+          try {
+            await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/steer`, { text });
+            return { delivery: 'steered', goalSynced };
+          } catch {
+            await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/queue`, { text });
+            return { delivery: 'queued', goalSynced };
+          }
+        }
+        try {
+          await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/turns`, { text });
+          return { delivery: 'started', goalSynced };
+        } catch (err) {
+          if (err?.status === 409 || err?.code === 'turn_in_progress') {
+            await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/queue`, { text });
+            return { delivery: 'queued', goalSynced };
+          }
+          throw err;
+        }
+      }
+      if (engine === 'agy') {
+        await agyPost(`/sessions/${encodeURIComponent(sessionId)}/open`, { slim: true });
+        try {
+          await agyPost(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+            prompt: text,
+            enqueue: false,
+          });
+          return { delivery: 'started', goalSynced: false };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('409') || msg.toLowerCase().includes('busy') || msg.toLowerCase().includes('progress')) {
+            await agyPost(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+              prompt: text,
+              enqueue: true,
+            });
+            return { delivery: 'queued', goalSynced: false };
+          }
+          throw err;
+        }
+      }
+      throw new Error(`Unsupported loop engine: ${engine}`);
+    },
   };
 }
 
@@ -319,7 +429,7 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
   async function relayDevToAudit(taskId, task, devState) {
     const loop = task.loop;
     const hash = textHash(devState.latestText);
-    const msg = buildAuditHandoffMessage(loop, devState.latestText);
+    const msg = buildAuditHandoffMessage(loop, devState.latestText, task.goal);
     await clients.sendMessage(loop.auditEngine, loop.auditSessionId, msg);
     const now = Date.now();
     return mutateCollabTask(taskId, (cur) => {
@@ -450,7 +560,7 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
     }
 
     const nextRound = loop.round + 1;
-    const msg = buildFixHandoffMessage(loop, nextRound, auditState.latestText);
+    const msg = buildFixHandoffMessage(loop, nextRound, auditState.latestText, task.goal);
     await clients.sendMessage(loop.devEngine, loop.devSessionId, msg);
     return mutateCollabTask(taskId, (cur) => {
       if (!cur.loop) return null;
@@ -509,7 +619,18 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
             loop: { ...cur.loop, enabled: false, state: 'error', lastError: dev.error, lastSummary: '开发方运行出错，自动闭环已暂停' },
           }) : null, workspaceRoot);
         }
-        if (!dev.loaded || dev.running) return task;
+        if (!dev.loaded || dev.running) {
+          const desiredSummary = dev.running && dev.goalActive
+            ? `第 ${loop.round}/${loop.maxRounds} 轮 · 开发方目标模式运行中，待目标暂停或完成后自动转交审计`
+            : (loop.lastError ? `第 ${loop.round}/${loop.maxRounds} 轮 · 等待开发方完成后自动转交审计` : loop.lastSummary);
+          if (loop.lastError || desiredSummary !== loop.lastSummary) {
+            return mutateCollabTask(taskId, (cur) => cur.loop ? ({
+              ...cur,
+              loop: { ...cur.loop, lastError: null, lastSummary: desiredSummary },
+            }) : null, workspaceRoot);
+          }
+          return task;
+        }
         const hash = textHash(dev.latestText);
         if (!hash || hash === loop.lastDevHash) return task;
         return await relayDevToAudit(taskId, task, dev);
@@ -529,7 +650,15 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
             loop: { ...cur.loop, enabled: false, state: 'error', lastError: audit.error, lastSummary: '审计方运行出错，自动闭环已暂停' },
           }) : null, workspaceRoot);
         }
-        if (!audit.loaded || audit.running) return task;
+        if (!audit.loaded || audit.running) {
+          if (loop.lastError) {
+            return mutateCollabTask(taskId, (cur) => cur.loop ? ({
+              ...cur,
+              loop: { ...cur.loop, lastError: null },
+            }) : null, workspaceRoot);
+          }
+          return task;
+        }
         const hash = textHash(audit.latestText);
         if (!hash || hash === loop.lastAuditHash) return task;
         return await relayAuditDecision(taskId, task, audit);
@@ -661,6 +790,88 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
     return updated;
   }
 
+  async function updateTaskGoal(taskId, body = {}) {
+    const task = getCollabTask(taskId, workspaceRoot);
+    if (!task) {
+      throw Object.assign(new Error('Collab task not found'), { status: 404, code: 'not_found' });
+    }
+    if (typeof body.goal !== 'string') {
+      throw Object.assign(new Error('goal must be a string'), { status: 400, code: 'invalid_param' });
+    }
+    const nextGoal = body.goal.trim().slice(0, MAX_GOAL_RELAY_CHARS);
+    const syncToDev = Boolean(body.syncToDev);
+    const targetEngine = task.loop?.devEngine || task.leadEngine;
+    const targetSessionId = task.loop?.devSessionId || task.leadSessionId || '';
+    let delivery = 'saved_only';
+    let goalSynced = false;
+    let devHashAfterSync = null;
+
+    if (syncToDev && nextGoal && targetSessionId && (targetEngine === 'codex' || targetEngine === 'agy')) {
+      const devBefore = await clients.readSession(targetEngine, targetSessionId).catch(() => null);
+      if (devBefore?.latestText) {
+        devHashAfterSync = textHash(devBefore.latestText);
+      }
+      const msg = buildGoalUpdateMessage(nextGoal, task.loop?.round ?? null, task.loop?.maxRounds ?? null);
+      if (typeof clients.sendGoalUpdate === 'function') {
+        const res = await clients.sendGoalUpdate(targetEngine, targetSessionId, msg, nextGoal);
+        delivery = res?.delivery || 'sent';
+        goalSynced = Boolean(res?.goalSynced);
+      } else {
+        await clients.sendMessage(targetEngine, targetSessionId, msg);
+        delivery = 'sent';
+      }
+    }
+
+    const now = Date.now();
+    const deliveryNote = delivery === 'steered'
+      ? (goalSynced ? '已实时引导开发方并同步目标模式' : '已实时引导运行中的开发方')
+      : delivery === 'queued'
+        ? (goalSynced ? '已排队发送给开发方并同步目标模式' : '已排队发送给开发方')
+        : delivery === 'started' || delivery === 'sent'
+          ? (goalSynced ? '已发送给开发方并同步目标模式' : '已发送给开发方执行')
+          : '已更新任务目标';
+
+    const updated = mutateCollabTask(taskId, (cur) => {
+      if (!cur.loop) {
+        return {
+          ...cur,
+          goal: nextGoal,
+        };
+      }
+      const history = [
+        ...(cur.loop.history || []),
+        {
+          round: cur.loop.round,
+          from: 'user',
+          to: 'dev',
+          at: now,
+          snippet: `${deliveryNote}：${makeSnippet(nextGoal || '（已清空目标）')}`,
+        },
+      ].slice(-30);
+      const workers = syncToDev && nextGoal
+        ? updateWorkerInList(cur.workers, cur.loop.devEngine, cur.loop.devSessionId, {
+            status: 'running',
+            summary: `第 ${cur.loop.round} 轮按新目标推进中`,
+          })
+        : cur.workers;
+      const shouldSnapshotHash = syncToDev && nextGoal && cur.loop.state === 'waiting_dev' && devHashAfterSync;
+      return {
+        ...cur,
+        goal: nextGoal,
+        workers,
+        loop: {
+          ...cur.loop,
+          lastDevHash: shouldSnapshotHash ? devHashAfterSync : cur.loop.lastDevHash,
+          lastError: null,
+          lastSummary: `第 ${cur.loop.round}/${cur.loop.maxRounds} 轮 · ${deliveryNote}`,
+          history,
+        },
+      };
+    }, workspaceRoot);
+
+    return { task: updated, delivery, goalSynced };
+  }
+
   async function controlLoop(taskId, body) {
     const task = getCollabTask(taskId, workspaceRoot);
     if (!task) {
@@ -679,14 +890,19 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
     if (action === 'stop') {
       return mutateCollabTask(taskId, (cur) => ({ ...cur, loop: null }), workspaceRoot);
     }
+    if (action === 'update_goal') {
+      const res = await updateTaskGoal(taskId, body);
+      return res.task;
+    }
     if (action === 'update') {
-      return mutateCollabTask(taskId, (cur) => {
+      let updated = mutateCollabTask(taskId, (cur) => {
         if (!cur.loop) return null;
         const maxRounds = body.maxRounds !== undefined
           ? Math.min(200, Math.max(cur.loop.round, Math.trunc(Number(body.maxRounds) || cur.loop.maxRounds)))
           : cur.loop.maxRounds;
         return {
           ...cur,
+          ...(typeof body.goal === 'string' && !body.syncToDev ? { goal: body.goal.trim().slice(0, MAX_GOAL_RELAY_CHARS) } : {}),
           loop: {
             ...cur.loop,
             maxRounds,
@@ -697,6 +913,11 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
           },
         };
       }, workspaceRoot);
+      if (typeof body.goal === 'string' && body.syncToDev) {
+        const res = await updateTaskGoal(taskId, { goal: body.goal, syncToDev: true });
+        updated = res.task;
+      }
+      return updated;
     }
     if (action === 'resume') {
       const targetPhase = body.phase === 'waiting_audit' || body.phase === 'waiting_dev'
@@ -776,5 +997,6 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
     tickTask,
     configureLoop,
     controlLoop,
+    updateTaskGoal,
   };
 }

@@ -26,7 +26,7 @@ export type CollabLoopState = 'idle' | 'waiting_dev' | 'waiting_audit' | 'paused
 
 export interface CollabLoopHistoryEntry {
   round: number;
-  from: 'dev' | 'audit';
+  from: 'dev' | 'audit' | 'user';
   to: 'audit' | 'dev' | 'done' | 'blocked';
   at: number;
   snippet: string;
@@ -385,7 +385,7 @@ export async function configureServerCollabLoop(
 export async function controlServerCollabLoop(
   taskId: string,
   body: {
-    action: 'pause' | 'resume' | 'relay_now' | 'stop' | 'update';
+    action: 'pause' | 'resume' | 'relay_now' | 'stop' | 'update' | 'update_goal';
     phase?: 'waiting_dev' | 'waiting_audit';
     direction?: 'dev_to_audit' | 'audit_to_dev';
     forceSend?: boolean;
@@ -394,6 +394,8 @@ export async function controlServerCollabLoop(
     fixPrompt?: string;
     passMarker?: string;
     blockedMarker?: string;
+    goal?: string;
+    syncToDev?: boolean;
   },
 ): Promise<CollabTaskRecord> {
   const res = await orcaMethod<{ task: CollabTaskRecord }>(
@@ -402,6 +404,29 @@ export async function controlServerCollabLoop(
     body,
   );
   return res.task;
+}
+
+export interface CollabGoalUpdateResult {
+  task: CollabTaskRecord;
+  delivery: 'saved_only' | 'steered' | 'queued' | 'started' | 'sent';
+  goalSynced: boolean;
+}
+
+export async function updateServerCollabGoal(
+  taskId: string,
+  body: { goal: string; syncToDev: boolean },
+): Promise<CollabGoalUpdateResult> {
+  const res = await orcaMethod<{
+    ok: boolean;
+    task: CollabTaskRecord;
+    delivery?: CollabGoalUpdateResult['delivery'];
+    goalSynced?: boolean;
+  }>('POST', `/collab/tasks/${encodeURIComponent(taskId)}/goal`, body);
+  return {
+    task: res.task,
+    delivery: res.delivery ?? 'saved_only',
+    goalSynced: Boolean(res.goalSynced),
+  };
 }
 
 function extractFolderName(cwd: string): string {

@@ -1527,6 +1527,31 @@
   flex-direction: column;
   gap: 12px;
 }
+.hub-loop-sync-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  cursor: pointer;
+}
+.hub-loop-sync-check input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.hub-loop-sync-check > span {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.hub-loop-sync-check small {
+  color: var(--muted);
+  font-size: 11.5px;
+}
 .hub-loop-history {
   border: 1px solid var(--border);
   border-radius: 10px;

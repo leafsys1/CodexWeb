@@ -53,7 +53,7 @@ import {
   type ExistingEngineSessionPool,
   type LiveEndpointState,
 } from './collabHubApi';
-import { CollabLoopBar, CollabLoopModal, MaxRoundsInput, SessionSidePicker } from './CollabLoopPanel';
+import { CollabGoalModal, CollabLoopBar, CollabLoopModal, MaxRoundsInput, SessionSidePicker } from './CollabLoopPanel';
 import { CollabNativeStage } from './CollabNativeStage';
 import { CollabOverviewDocStage } from './CollabOverviewDocStage';
 import './collabHub.css';
@@ -254,6 +254,7 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
   const [actionError, setActionError] = useState<string | null>(null);
   const [handoffBusyKey, setHandoffBusyKey] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CollabTaskRecord | null>(null);
+  const [goalEditOpen, setGoalEditOpen] = useState<boolean>(false);
 
   // Right-drawer quick dispatch worker (pure AGY / Codex)
   const [dispatchOpen, setDispatchOpen] = useState<boolean>(false);
@@ -1132,7 +1133,7 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
 
       const created = await createServerCollabTask({
         title,
-        goal: '',
+        goal: loopDevGoal.trim(),
         cwd: inferredCwd,
         projectName: inferredProj?.name || proj.projectName,
         source: 'collab',
@@ -2235,6 +2236,17 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
                           <option value="paused">{t('hub.loop.phasePaused')}</option>
                         </select>
                       </label>
+
+                      <label className="hub-field">
+                        <span>{t('hub.loop.devGoalLabel')}</span>
+                        <textarea
+                          className="hub-goal-input"
+                          rows={3}
+                          value={loopDevGoal}
+                          placeholder={t('hub.loop.editGoalPlaceholder')}
+                          onChange={(e) => setLoopDevGoal(e.target.value)}
+                        />
+                      </label>
                     </>
                   )}
 
@@ -2609,15 +2621,26 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
                     <option value="paused">{statusLabel('paused')}</option>
                   </select>
                   {!selectedTask.loop ? (
-                    <button
-                      type="button"
-                      className="btn small"
-                      title={t('hub.loop.setupBtn')}
-                      onClick={() => setLoopSettingsOpen(true)}
-                    >
-                      <Icon name="refresh" size={13} />
-                      <span className="hide-mobile">{t('hub.loop.setupBtn')}</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="btn small"
+                        title={t('hub.loop.editGoalTitle')}
+                        onClick={() => setGoalEditOpen(true)}
+                      >
+                        <Icon name="edit" size={12} />
+                        <span className="hide-mobile">{t('hub.loop.editGoalBtn')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn small"
+                        title={t('hub.loop.setupBtn')}
+                        onClick={() => setLoopSettingsOpen(true)}
+                      >
+                        <Icon name="refresh" size={13} />
+                        <span className="hide-mobile">{t('hub.loop.setupBtn')}</span>
+                      </button>
+                    </>
                   ) : null}
                   <button
                     type="button"
@@ -2637,6 +2660,7 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
                   task={selectedTask}
                   onTaskUpdated={(u) => setTasks((prev) => prev.map((x) => (x.id === u.id ? u : x)))}
                   onJumpChannel={(eng, sid) => jumpToTaskParticipant(selectedTask, eng, sid)}
+                  onEditGoal={() => setGoalEditOpen(true)}
                   onOpenSettings={() => setLoopSettingsOpen(true)}
                 />
               ) : null}
@@ -2870,6 +2894,13 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
       </div>
 
       {/* Shared Project, Group, Attention & Rename Dialogs */}
+      {goalEditOpen && selectedTask ? (
+        <CollabGoalModal
+          task={selectedTask}
+          onClose={() => setGoalEditOpen(false)}
+          onTaskUpdated={(u) => setTasks((prev) => prev.map((x) => (x.id === u.id ? u : x)))}
+        />
+      ) : null}
       {loopSettingsOpen && selectedTask ? (
         <CollabLoopModal
           task={selectedTask}

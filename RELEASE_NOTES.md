@@ -1,3 +1,9 @@
+## 20261221-r02
+
+- **Fix Dual-Core Collab Loop Auth in Containers**: CodexWeb now accepts strictly loopback-only internal requests authenticated with the shared `x-codexweb-orca-gateway` key (`/state/codexweb/orca/gateway.key`, rejecting forwarded headers and non-loopback peers), and `orca-bridge/loopEngine.mjs` authenticates to local CodexWeb directly via this gateway key (with legacy `session-input/config.json` fallback). Eliminates `ENOENT: open '/state/codexweb/session-input/config.json'` that blocked all Codex↔AGY automatic audit relays in containerized deployments.
+- **Mid-Flight Developer Goal Editing & Sync**: Added `POST /api/collab/tasks/:id/goal` and `CollabGoalModal` / `CollabLoopModal` goal editing controls so users can modify the developer's task goal mid-flight at any time, optionally sync it immediately to the developer session (Codex real-time `steer` when running / `turns` when idle + automatic native Codex Goal Mode objective sync; AGY prompt/enqueue), preserve `lastDevHash` to avoid premature stale relays, and automatically include the latest task goal in all subsequent audit and fix handoffs.
+- **Codex Goal Mode Visibility in Dual-Core Loop**: When a Codex developer session has an active Goal Mode running, the loop status bar clearly reports that Goal Mode is active and audit relay will trigger once the goal pauses or finishes.
+
 ## 20261221-r01
 
 - Collaboration Hub Briefing: added a **Switch report** picker modal in `CollabOverviewDocStage` (auto-scans workspace `result.md` / `research.md` tasks with instant search, manual path binding, and auto-detect reset) and always exposes the Briefing tab so bound sessions can rebind their report files at any time.

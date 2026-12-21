@@ -5,7 +5,10 @@ import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import Fastify, { LogController, type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from 'fastify';
 import { TRUST_COOKIE, trustCookieOptions } from '../auth/trustedBrowsers.js';
+import type { LoginSessionRow } from '../auth/loginSessions.js';
+import { safeEqual } from '../lib/crypto.js';
 import { ApiError } from '../lib/errors.js';
+import { normalizeIp } from '../lib/net.js';
 import { clientIp, cookieOptions, eventCtx, sessionCookie, type AppDeps } from './context.js';
 import { handleError } from './errorHandler.js';
 import { CSP } from './headers.js';
@@ -15,7 +18,7 @@ import { registerCodexAdminRoutes } from './routes/codexAdmin.js';
 import { registerMcpRoutes } from './routes/mcp.js';
 import { DSH_CSP, isDshProxy, registerDshRoutes } from './routes/dsh.js';
 import { AGY_CSP, isAgyProxy, registerAgyRoutes } from './routes/agy.js';
-import { isOrcaProxy, registerOrcaRoutes } from './routes/orca.js';
+import { isOrcaProxy, ORCA_GATEWAY_HEADER, readOrcaGatewayKey, registerOrcaRoutes } from './routes/orca.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerVisualizationRoutes } from './routes/visualizations.js';
 import { isVisualizationFrame } from './visualizationFrame.js';
@@ -27,6 +30,32 @@ import { registerSetupRoutes } from './routes/setup.js';
 
 const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const UNAUTH_API_PER_MIN = 120;
+const INTERNAL_GATEWAY_API_PER_MIN = 600;
+
+function isLoopbackRemote(addr: string | undefined): boolean {
+  if (!addr) return false;
+  const ip = normalizeIp(addr);
+  return ip === '127.0.0.1' || ip === '::1';
+}
+
+function makeInternalGatewayLogin(apiKeyId: string): LoginSessionRow {
+  const now = Date.now();
+  return {
+    id: 'orca-internal-gateway',
+    id_hash: '',
+    api_key_id: apiKeyId,
+    created_at: now,
+    last_seen_at: now,
+    expires_at: now + 60_000,
+    ip: '127.0.0.1',
+    user_agent: 'orca-internal-gateway',
+    revoked_at: null,
+    admin_verified_at: null,
+    admin_seen_at: null,
+    trusted_browser_id: null,
+    mfa_verified_at: null,
+  };
+}
 /** Client-side routes of the web app; every other non-API path is a 404. */
 const APP_ROUTES = ['/', '/setup', '/s/:sessionId', '/admin', '/admin/:tab', '/dsh', '/dsh/s/:sessionId', '/agy', '/agy/s/:sessionId', '/overview', '/duo', '/duo/:id', '/collab', '/collab/:id', '/orca', '/orca/:id'];
 
@@ -110,11 +139,38 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
       }
     }
 
+    let internalGateway = false;
+    if (!req.auth.login && isApi(req) && deps.owner.exists()) {
+      const providedRaw = req.headers[ORCA_GATEWAY_HEADER];
+      const provided = typeof providedRaw === 'string' ? providedRaw.trim() : '';
+      const hasForwarding = Boolean(req.headers['x-forwarded-for'] || req.headers.forwarded);
+      if (provided && !hasForwarding && isLoopbackRemote(req.socket.remoteAddress)) {
+        const expected = await readOrcaGatewayKey(deps.config.orca.gatewayFile);
+        if (expected && safeEqual(provided, expected)) {
+          const allKeys = deps.keys.list();
+          const fullKey =
+            allKeys.find(
+              (k) =>
+                deps.keys.status(k) === 'active' &&
+                k.consoleAccess === 'full' &&
+                k.maxSandbox === 'danger-full-access' &&
+                k.allowNetwork &&
+                k.approvals !== 'deny',
+            ) ??
+            allKeys.find((k) => deps.keys.status(k) === 'active' && k.consoleAccess === 'full');
+          if (fullKey) {
+            req.auth = { login: makeInternalGatewayLogin(fullKey.id), key: fullKey, admin: false };
+            internalGateway = true;
+          }
+        }
+      }
+    }
+
     if (!isApi(req)) return;
     const signedIn = req.auth.key;
     const limited = limiter.consume(
-      signedIn ? `api:key:${signedIn.id}` : `api:ip:${ip}`,
-      signedIn ? config.limits.apiPerMinute : UNAUTH_API_PER_MIN,
+      internalGateway ? 'api:internal:orca' : signedIn ? `api:key:${signedIn.id}` : `api:ip:${ip}`,
+      internalGateway ? Math.max(INTERNAL_GATEWAY_API_PER_MIN, config.limits.apiPerMinute) : signedIn ? config.limits.apiPerMinute : UNAUTH_API_PER_MIN,
       60_000,
     );
     if (!limited.ok) {

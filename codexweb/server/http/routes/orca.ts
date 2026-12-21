@@ -8,7 +8,8 @@ import { ApiError } from '../../lib/errors.js';
 import { clientIp, type AppDeps } from '../context.js';
 
 export const ORCA_PREFIX = '/integrations/orca';
-const GATEWAY_HEADER = 'x-codexweb-orca-gateway';
+export const ORCA_GATEWAY_HEADER = 'x-codexweb-orca-gateway';
+const GATEWAY_HEADER = ORCA_GATEWAY_HEADER;
 
 export function isOrcaProxy(req: FastifyRequest): boolean {
   const route = req.routeOptions.url ?? '';
@@ -30,7 +31,7 @@ function requireOrcaAccess(req: FastifyRequest, deps: AppDeps): void {
   deps.logins.touchAdmin(req.auth.login);
 }
 
-async function readGatewayKey(file: string): Promise<string | null> {
+export async function readOrcaGatewayKey(file: string): Promise<string | null> {
   try {
     const handle = await fs.open(file, 'r');
     try {
@@ -45,6 +46,8 @@ async function readGatewayKey(file: string): Promise<string | null> {
     return null;
   }
 }
+
+const readGatewayKey = readOrcaGatewayKey;
 
 export async function registerOrcaRoutes(app: FastifyInstance, deps: AppDeps): Promise<void> {
   const upstream = new URL(deps.config.orca.url);

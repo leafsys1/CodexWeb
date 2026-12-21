@@ -11,6 +11,7 @@ import {
   fetchExistingEngineSessions,
   filterExistingSessions,
   formatSessionOptionLabel,
+  updateServerCollabGoal,
   type CollabLeadEngine,
   type CollabLoopConfig,
   type CollabTaskRecord,
@@ -242,11 +243,13 @@ export function CollabLoopBar({
   task,
   onTaskUpdated,
   onJumpChannel,
+  onEditGoal,
   onOpenSettings,
 }: {
   task: CollabTaskRecord;
   onTaskUpdated: (next: CollabTaskRecord) => void;
   onJumpChannel: (engine: CollabLeadEngine, sessionId: string) => void;
+  onEditGoal: () => void;
   onOpenSettings: () => void;
 }) {
   const { t } = useI18n();
@@ -328,6 +331,16 @@ export function CollabLoopBar({
         ) : null}
         <button
           type="button"
+          className="btn small"
+          disabled={busy}
+          title={t('hub.loop.editGoalTitle')}
+          onClick={onEditGoal}
+        >
+          <Icon name="edit" size={12} />
+          <span className="hide-mobile">{t('hub.loop.editGoalBtn')}</span>
+        </button>
+        <button
+          type="button"
           className="btn ghost icon small"
           title={t('hub.loop.settings')}
           aria-label={t('hub.loop.settings')}
@@ -338,6 +351,85 @@ export function CollabLoopBar({
       </div>
       {err || loop.lastError ? <div className="hub-loop-err">{err || loop.lastError}</div> : null}
     </div>
+  );
+}
+
+export function CollabGoalModal({
+  task,
+  onClose,
+  onTaskUpdated,
+}: {
+  task: CollabTaskRecord;
+  onClose: () => void;
+  onTaskUpdated: (next: CollabTaskRecord) => void;
+}) {
+  const { t } = useI18n();
+  const [goalDraft, setGoalDraft] = useState<string>(task.goal ?? '');
+  const hasDevSession = Boolean(task.loop?.devSessionId || task.leadSessionId);
+  const [syncToDev, setSyncToDev] = useState<boolean>(hasDevSession);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSave = async () => {
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await updateServerCollabGoal(task.id, {
+        goal: goalDraft,
+        syncToDev: hasDevSession && syncToDev && Boolean(goalDraft.trim()),
+      });
+      onTaskUpdated(res.task);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal title={t('hub.loop.editGoalTitle')} onClose={saving ? () => undefined : onClose} wide>
+      <div className="hub-loop-modal">
+        <label className="hub-field">
+          <span>{t('hub.loop.devGoalLabel')}</span>
+          <textarea
+            className="hub-goal-input"
+            rows={8}
+            maxLength={12000}
+            value={goalDraft}
+            placeholder={t('hub.loop.editGoalPlaceholder')}
+            onChange={(e) => setGoalDraft(e.target.value)}
+            autoFocus
+          />
+        </label>
+
+        {hasDevSession ? (
+          <label className="hub-loop-sync-check">
+            <input
+              type="checkbox"
+              checked={syncToDev}
+              onChange={(e) => setSyncToDev(e.target.checked)}
+              disabled={!goalDraft.trim()}
+            />
+            <span>
+              <strong>{t('hub.loop.syncGoalToDev')}</strong>
+              <small>{t('hub.loop.syncGoalToDevHint')}</small>
+            </span>
+          </label>
+        ) : null}
+
+        {error ? <p className="hub-error">{error}</p> : null}
+
+        <div className="hub-create-foot">
+          <span className="spacer" />
+          <button type="button" className="btn" disabled={saving} onClick={onClose}>{t('common.cancel')}</button>
+          <button type="button" className="btn primary" disabled={saving} onClick={() => void handleSave()}>
+            {t('common.save')}
+          </button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -365,8 +457,11 @@ export function CollabLoopModal({
   const [auditEngine, setAuditEngine] = useState<CollabLeadEngine>(defaultAuditEngine);
   const [auditSessionId, setAuditSessionId] = useState<string>(defaultAuditId);
   const [maxRounds, setMaxRounds] = useState<number>(existing?.maxRounds ?? 5);
+  const [devGoal, setDevGoal] = useState<string>(task.goal ?? '');
+  const [syncGoalToDev, setSyncGoalToDev] = useState<boolean>(true);
   const [auditPrompt, setAuditPrompt] = useState<string>(existing?.auditPrompt ?? DEFAULT_AUDIT_PROMPT);
   const [fixPrompt, setFixPrompt] = useState<string>(existing?.fixPrompt ?? DEFAULT_FIX_PROMPT);
+  const goalChanged = devGoal.trim() !== (task.goal ?? '').trim();
   const [startPhase, setStartPhase] = useState<'waiting_dev' | 'relay_dev_now' | 'waiting_audit' | 'relay_audit_now' | 'paused'>(
     existing ? (existing.state === 'waiting_audit' ? 'waiting_audit' : 'waiting_dev') : 'waiting_dev',
   );
@@ -403,8 +498,14 @@ export function CollabLoopModal({
         && existing.devSessionId === devSessionId
         && existing.auditEngine === auditEngine
         && existing.auditSessionId === auditSessionId;
-      const updated = sameBinding
-        ? await controlServerCollabLoop(task.id, { action: 'update', maxRounds, auditPrompt, fixPrompt })
+      let updated = sameBinding
+        ? await controlServerCollabLoop(task.id, {
+            action: 'update',
+            maxRounds,
+            auditPrompt,
+            fixPrompt,
+            ...(goalChanged ? { goal: devGoal, syncToDev: syncGoalToDev && Boolean(devGoal.trim()) } : {}),
+          })
         : await configureServerCollabLoop(task.id, {
             devEngine,
             devSessionId,
@@ -416,6 +517,13 @@ export function CollabLoopModal({
             startPhase,
             attachExisting: true,
           });
+      if (!sameBinding && goalChanged) {
+        const goalRes = await updateServerCollabGoal(task.id, {
+          goal: devGoal,
+          syncToDev: syncGoalToDev && Boolean(devGoal.trim()),
+        });
+        updated = goalRes.task;
+      }
       onTaskUpdated(updated);
       onClose();
     } catch (e) {
@@ -495,6 +603,32 @@ export function CollabLoopModal({
         </div>
 
         <label className="hub-field">
+          <span>{t('hub.loop.devGoalLabel')}</span>
+          <textarea
+            className="hub-goal-input"
+            rows={4}
+            maxLength={12000}
+            value={devGoal}
+            placeholder={t('hub.loop.editGoalPlaceholder')}
+            onChange={(e) => setDevGoal(e.target.value)}
+          />
+        </label>
+
+        {goalChanged && devGoal.trim() ? (
+          <label className="hub-loop-sync-check">
+            <input
+              type="checkbox"
+              checked={syncGoalToDev}
+              onChange={(e) => setSyncGoalToDev(e.target.checked)}
+            />
+            <span>
+              <strong>{t('hub.loop.syncGoalToDev')}</strong>
+              <small>{t('hub.loop.syncGoalToDevHint')}</small>
+            </span>
+          </label>
+        ) : null}
+
+        <label className="hub-field">
           <span>{t('hub.loop.auditPromptLabel')}</span>
           <textarea rows={4} value={auditPrompt} onChange={(e) => setAuditPrompt(e.target.value)} />
         </label>
@@ -516,13 +650,15 @@ export function CollabLoopModal({
                     <span className="hub-loop-h-meta">
                       <strong>{`#${h.round}`}</strong>
                       <span>
-                        {h.to === 'audit'
-                          ? t('hub.loop.historyDevToAudit')
-                          : h.to === 'dev'
-                            ? t('hub.loop.historyAuditToDev')
-                            : h.to === 'done'
-                              ? t('hub.loop.historyPassed')
-                              : t('hub.loop.historyBlocked')}
+                        {h.from === 'user'
+                          ? t('hub.loop.historyGoalUpdated')
+                          : h.to === 'audit'
+                            ? t('hub.loop.historyDevToAudit')
+                            : h.to === 'dev'
+                              ? t('hub.loop.historyAuditToDev')
+                              : h.to === 'done'
+                                ? t('hub.loop.historyPassed')
+                                : t('hub.loop.historyBlocked')}
                       </span>
                       {h.at ? <span className="muted">{fmtRelative(lang, t, h.at)}</span> : null}
                     </span>

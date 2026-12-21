@@ -152,7 +152,7 @@ function normalizeLoop(raw) {
         .slice(-30)
         .map((h) => ({
           round: Math.max(1, Math.trunc(Number(h.round) || 1)),
-          from: h.from === 'audit' ? 'audit' : 'dev',
+          from: h.from === 'audit' ? 'audit' : (h.from === 'user' ? 'user' : 'dev'),
           to: ['audit', 'dev', 'done', 'blocked'].includes(h.to) ? h.to : 'audit',
           at: Number(h.at) || 0,
           snippet: typeof h.snippet === 'string' ? h.snippet.slice(0, 260) : '',

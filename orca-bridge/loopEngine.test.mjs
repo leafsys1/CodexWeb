@@ -130,5 +130,158 @@ test('full multi-round AGY dev <-> Codex audit loop relays, deduplicates, pauses
   assert.equal(t.loop.enabled, false);
   assert.equal(t.status, 'done');
   assert.equal(t.loop.history.length, 4);
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('mid-flight dev goal update syncs to dev, prevents stale relay, and injects latest goal into audit/fix handoffs', async () => {
+  const stateMap = new Map([
+    ['codex:dev-2', { loaded: true, running: false, needsApproval: false, goalActive: false, error: null, latestText: '旧目标阶段输出', title: '开发' }],
+    ['agy:aud-2', { loaded: true, running: false, needsApproval: false, error: null, latestText: '', title: '审计' }],
+  ]);
+  const sent = [];
+  const goalUpdates = [];
+  const clients = {
+    async readSession(engine, id) {
+      return { ...stateMap.get(`${engine}:${id}`) };
+    },
+    async sendMessage(engine, id, text) {
+      sent.push({ engine, id, text });
+      const cur = stateMap.get(`${engine}:${id}`);
+      stateMap.set(`${engine}:${id}`, { ...cur, running: true });
+    },
+    async sendGoalUpdate(engine, id, text, newGoal) {
+      goalUpdates.push({ engine, id, text, newGoal });
+      const cur = stateMap.get(`${engine}:${id}`);
+      stateMap.set(`${engine}:${id}`, { ...cur, running: true });
+      return { delivery: 'started', goalSynced: true };
+    },
+  };
+
+  const engine = createLoopEngine({ workspaceRoot: tmpDir, clients, pollIntervalMs: 60_000 });
+  const task = createCollabTask({
+    title: '形式化验证',
+    goal: '初始目标：只测单机确定性',
+    cwd: tmpDir,
+    leadEngine: 'codex',
+    leadSessionId: 'dev-2',
+    workers: [{ engine: 'agy', id: 'aud-2', title: '审计', role: 'auditor' }],
+  }, tmpDir);
+
+  await engine.configureLoop(task.id, {
+    devEngine: 'codex',
+    devSessionId: 'dev-2',
+    auditEngine: 'agy',
+    auditSessionId: 'aud-2',
+    maxRounds: 5,
+    startPhase: 'waiting_dev',
+    attachExisting: true,
+  });
+
+  // Update dev goal mid-flight with syncToDev=true
+  const res = await engine.updateTaskGoal(task.id, {
+    goal: '新目标：阶段一先完成确定性与断连回收并输出验收报告',
+    syncToDev: true,
+  });
+  assert.equal(res.delivery, 'started');
+  assert.equal(res.goalSynced, true);
+  assert.equal(res.task.goal, '新目标：阶段一先完成确定性与断连回收并输出验收报告');
+  assert.equal(goalUpdates.length, 1);
+  assert.match(goalUpdates[0].text, /开发任务目标已更新/);
+  assert.match(goalUpdates[0].text, /阶段一先完成确定性与断连回收/);
+  assert.equal(res.task.loop.history.at(-1).from, 'user');
+
+  // If dev has goalActive=true while running, summary surfaces clear hint without error
+  stateMap.set('codex:dev-2', { loaded: true, running: true, needsApproval: false, goalActive: true, error: null, latestText: '旧目标阶段输出', title: '开发' });
+  let t = await engine.tickTask(task.id);
+  assert.match(t.loop.lastSummary, /目标模式运行中/);
+  assert.equal(sent.length, 0);
+
+  // Even if dev briefly becomes idle before producing new text (still showing old text), stale reply must NOT be relayed
+  stateMap.set('codex:dev-2', { loaded: true, running: false, needsApproval: false, goalActive: false, error: null, latestText: '旧目标阶段输出', title: '开发' });
+  t = await engine.tickTask(task.id);
+  assert.equal(sent.length, 0);
+  assert.equal(t.loop.state, 'waiting_dev');
+
+  // Dev completes new turn under updated goal -> relays to auditor WITH updated goal
+  stateMap.set('codex:dev-2', { loaded: true, running: false, needsApproval: false, goalActive: false, error: null, latestText: '阶段一确定性与断连回收报告已完成', title: '开发' });
+  t = await engine.tickTask(task.id);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].engine, 'agy');
+  assert.match(sent[0].text, /当前开发任务目标/);
+  assert.match(sent[0].text, /阶段一先完成确定性与断连回收/);
+  assert.match(sent[0].text, /阶段一确定性与断连回收报告已完成/);
+  assert.equal(t.loop.state, 'waiting_audit');
+
+  // Auditor rejects -> relays back to dev WITH latest updated goal
+  stateMap.set('agy:aud-2', { loaded: true, running: false, needsApproval: false, error: null, latestText: '断连回收缺少首秒采样，请补齐。', title: '审计' });
+  t = await engine.tickTask(task.id);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].engine, 'codex');
+  assert.match(sent[1].text, /当前开发任务目标/);
+  assert.match(sent[1].text, /阶段一先完成确定性与断连回收/);
+  assert.match(sent[1].text, /断连回收缺少首秒采样/);
+});
+
+test('default Codex client authenticates via loopback orca gateway key without session-input/config.json', async () => {
+  const http = await import('node:http');
+  const keyFile = path.join(tmpDir, 'orca-gateway.key');
+  const gatewayKey = 'a'.repeat(64);
+  fs.writeFileSync(keyFile, gatewayKey + '\n', { mode: 0o600 });
+
+  const calls = [];
+  let running = true;
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      assert.equal(req.headers['x-codexweb-orca-gateway'], gatewayKey);
+      assert.equal(req.headers['x-codex-console'], '1');
+      calls.push({ method: req.method, url: req.url, body: body ? JSON.parse(body) : null });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.method === 'GET' && req.url === '/api/sessions/ses_demo') {
+        return res.end(JSON.stringify({ session: { id: 'ses_demo', title: 'Demo Dev', running } }));
+      }
+      if (req.method === 'GET' && req.url.startsWith('/api/sessions/ses_demo/history')) {
+        return res.end(JSON.stringify({ entries: [{ kind: 'agentMessage', data: { item: { text: 'hello dev' } } }] }));
+      }
+      if (req.method === 'GET' && req.url === '/api/approvals') {
+        return res.end(JSON.stringify({ approvals: [] }));
+      }
+      if (req.method === 'GET' && req.url === '/api/sessions/ses_demo/goal') {
+        return res.end(JSON.stringify({ goal: { status: 'active', objective: 'old' } }));
+      }
+      if (req.method === 'PATCH' && req.url === '/api/sessions/ses_demo/goal') {
+        return res.end(JSON.stringify({ goal: { status: 'active', objective: JSON.parse(body).objective } }));
+      }
+      if (req.method === 'POST' && req.url === '/api/sessions/ses_demo/steer') {
+        return res.end(JSON.stringify({ ok: true }));
+      }
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    process.env.ORCA_GATEWAY_KEY_FILE = keyFile;
+    process.env.CODEX_LOCAL_ORIGIN = `http://127.0.0.1:${port}`;
+    process.env.CODEX_SESSION_CONFIG = path.join(tmpDir, 'nonexistent-session-input.json');
+    const freshMod = await import(`./loopEngine.mjs?gatewayTest=${Date.now()}`);
+    const loopEng = freshMod.createLoopEngine({ workspaceRoot: tmpDir, pollIntervalMs: 60_000 });
+    const task = createCollabTask({
+      title: 'Gateway Loopback Test',
+      goal: 'old goal',
+      cwd: tmpDir,
+      leadEngine: 'codex',
+      leadSessionId: 'ses_demo',
+    }, tmpDir);
+
+    const res = await loopEng.updateTaskGoal(task.id, { goal: 'new goal via gateway', syncToDev: true });
+    assert.equal(res.delivery, 'steered');
+    assert.equal(res.goalSynced, true);
+    assert.ok(calls.some((c) => c.method === 'PATCH' && c.url === '/api/sessions/ses_demo/goal' && c.body?.objective === 'new goal via gateway'));
+    assert.ok(calls.some((c) => c.method === 'POST' && c.url === '/api/sessions/ses_demo/steer' && /new goal via gateway/.test(c.body?.text || '')));
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
