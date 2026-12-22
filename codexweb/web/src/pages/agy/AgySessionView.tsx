@@ -36,6 +36,8 @@ import { validTime } from '../console/messageTimes';
 import { AgyMentionDialog, AgySkillsDialog } from './AgyComposerDialogs';
 import { AgyConfigPicker } from './AgyConfigPicker';
 import { groupAgyMessages, latestAgyLiveStatus, summarizeAgyProcessGroup } from './agyProcess';
+import { AgyQuestionCard } from './AgyQuestionCard';
+import { findPendingAgyQuestion } from './agyQuestions';
 import { AgySecurityPresetButton } from './AgySecurityPreset';
 import { AgySideChatPanel, type AgySideChatRequest } from './AgySideChatPanel';
 import { AgySubagentsButton } from './AgySubagentsPanel';
@@ -865,6 +867,10 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
 
   const composerOptions = snapshot?.configOptions.filter(option => option.type === 'select' && Array.isArray(option.options)) ?? [];
   const canStopExecution = Boolean(snapshot?.busy || goal?.status === 'active');
+  const pendingQuestion = useMemo(
+    () => findPendingAgyQuestion(snapshot?.messages ?? [], Boolean(snapshot?.busy)),
+    [snapshot?.messages, snapshot?.busy],
+  );
   const agyCollapsed = mobileComposer.collapsed && !(snapshot?.permissions.length);
   const primaryLabel = canSteerNow ? t('agy.steerSend') : (snapshot?.busy || snapshot?.queue.length) ? t('composer.queue') : t('composer.send');
 
@@ -1064,6 +1070,14 @@ export const AgySessionView = memo(function AgySessionView({ id, root, project, 
               onClick={() => void perform('permission', { requestId: permission.id, optionId: option.optionId })}>
               {option.name}</button>)}</div>
           </div>)}
+          {pendingQuestion ? (
+            <AgyQuestionCard
+              sessionId={id}
+              pending={pendingQuestion}
+              disabled={!connected || working || Boolean(snapshot.busy)}
+              onSubmit={answerText => perform('prompt', { prompt: answerText, images: [], enqueue: false, steer: false })}
+            />
+          ) : null}
           {snapshot.queue.length ? <section className={`agy-queue${agyQueueExpanded ? '' : ' is-collapsed'}`} aria-label={t('queue.title')}>
             <div className="queue-head">
               <button

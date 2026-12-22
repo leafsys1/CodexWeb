@@ -22,6 +22,7 @@ import {
 import { AGY_GROUP_COLORS, AgyAttentionDialog, AgyCollectionDialog, AgyGroupDialog } from './AgyOrgDialogs';
 import { AgySecurityPresetButton } from './AgySecurityPreset';
 import { AgySessionView } from './AgySessionView';
+import { hasPendingAgyQuestion } from './agyQuestions';
 import { readLocalSideChatParents } from './AgySideChatPanel';
 import { prefetchAgySession } from './useAgySession';
 import {
@@ -398,7 +399,7 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
     setRows(current => {
       if (!current) return current;
       const prior = current.find(row => row.sessionId === state.sessionId);
-      const needsApproval = Boolean(state.permissions?.length);
+      const needsApproval = Boolean(state.permissions?.length || hasPendingAgyQuestion(state.messages, state.busy));
       if (prior && prior.title === state.title && prior.running === state.busy && prior.needsApproval === needsApproval &&
           prior.web?.title === state.web?.title && prior.web?.pinned === state.web?.pinned &&
           prior.web?.archived === state.web?.archived &&
@@ -449,7 +450,7 @@ export function AgyWorkspace({ active: tabActive = true, version, email, imagesA
       title: state.title,
       web: state.web,
       running: state.busy,
-      needsApproval: Boolean(state.permissions?.length),
+      needsApproval: Boolean(state.permissions?.length || hasPendingAgyQuestion(state.messages, state.busy)),
       updatedAt: new Date().toISOString(),
     };
     setRows(current => {

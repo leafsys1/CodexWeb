@@ -140,10 +140,31 @@ function newState(sessionId, cwd, title = '') {
   };
 }
 
+function isAskQuestionTool(tool) {
+  if (!tool) return false;
+  const title = String(tool.title || '').trim();
+  return title === 'Run ask_question' || /\bask_question\b/i.test(title);
+}
+
+function hasPendingAskQuestion(state) {
+  if (!state || state.busy || !Array.isArray(state.messages) || !state.messages.length) return false;
+  for (let i = state.messages.length - 1; i >= 0; i--) {
+    const item = state.messages[i];
+    if (!item) continue;
+    if (item.role === 'user') return false;
+    if (item.role === 'tool' && item.tool && isAskQuestionTool(item.tool)) {
+      const st = String(item.tool.status || '').trim().toLowerCase();
+      return !st || st === 'pending' || st === 'in_progress' || st === 'running';
+    }
+  }
+  return false;
+}
+
 function slimTool(tool) {
   if (!tool) return tool;
   const hasDetails = tool.input != null || tool.content != null || tool.locations != null;
   const out = { id: tool.id, title: tool.title, kind: tool.kind, status: tool.status };
+  if (isAskQuestionTool(tool) && tool.input != null) out.input = tool.input;
   if (hasDetails) out.hasDetails = true;
   return out;
 }
@@ -648,7 +669,7 @@ export class SessionManager {
         history.set(item.sessionId, {
           sessionId: item.sessionId, cwd, title: shortText(item.title || state?.title || '对话', 4000),
           updatedAt: item.updatedAt || state?.updatedAt || null, web: publicMetadata(metadata.get(item.sessionId)),
-          running: state?.busy === true, needsApproval: Boolean(state?.permissions.length)
+          running: state?.busy === true, needsApproval: Boolean(state?.permissions.length || hasPendingAskQuestion(state))
         });
       }
       const next = result?.nextCursor;
@@ -666,13 +687,13 @@ export class SessionManager {
       const state = this.states.get(sessionId);
       history.set(sessionId, {
         sessionId, cwd, title: state?.title || '新对话', updatedAt: state?.updatedAt || record.createdAt || null,
-        web: publicMetadata(record), running: state?.busy === true, needsApproval: Boolean(state?.permissions.length),
+        web: publicMetadata(record), running: state?.busy === true, needsApproval: Boolean(state?.permissions.length || hasPendingAskQuestion(state)),
       });
     }
     for (const state of this.states.values()) {
       if (state.loaded && !listed.has(state.sessionId) && !history.has(state.sessionId)) history.set(state.sessionId, {
       sessionId: state.sessionId, cwd: state.cwd, title: state.title, updatedAt: state.updatedAt || null,
-      web: publicMetadata(metadata.get(state.sessionId)), running: state.busy, needsApproval: Boolean(state.permissions.length)
+      web: publicMetadata(metadata.get(state.sessionId)), running: state.busy, needsApproval: Boolean(state.permissions.length || hasPendingAskQuestion(state))
       });
     }
     const currentMetadata = await this.metadata.all();
@@ -1368,7 +1389,7 @@ export class SessionManager {
         let status = 'paused';
         if (state.goalPausing || state.cancelling) status = 'paused';
         else if (state.error) status = 'failed';
-        else if (state.stopReason === 'end_turn') status = 'complete';
+        else if (state.stopReason === 'end_turn') status = hasPendingAskQuestion(state) ? 'paused' : 'complete';
         state.goal = {
           objective: goal.objective,
           status,

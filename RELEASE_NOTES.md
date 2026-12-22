@@ -1,3 +1,7 @@
+## 20261222-r03
+
+- Antigravity Interactive Questions: added a compact non-blocking pending-question bar + Codex-style modal selector (`AgyQuestionCard`) for `ask_question` tool calls (single/multi-select, recommended badge, custom Other input), fixed completed-turn `pending` spinner in `agyProcess`, preserved `ask_question` input in `slimTool`, surfaced unanswered questions in sidebar `needsApproval`, and paused active goals instead of mis-marking them complete while waiting for user input.
+
 ## 20261222-r01
 
 - **Dual-Core Live CLI Peer Collaboration (Retires Polling Auto-Loop)**: Replaced the legacy server-side 4s polling adversarial loop with non-blocking bilateral CLI peer messaging (`POST /api/collab/tasks/:id/send` + `collab-task send <taskId> --to audit|dev [--steer] [--verdict fix|pass|blocked]`). The developer can run continuously in Goal Mode and push milestones to the auditor without pausing; the auditor steers verdicts back live without interrupting active development.

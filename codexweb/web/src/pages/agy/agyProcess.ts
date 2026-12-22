@@ -1,4 +1,5 @@
 import type { AgyMessage, AgyTool } from './api';
+import { isAgyAskQuestionTool } from './agyQuestions';
 
 export type AgyTranscriptBlock =
   | { kind: 'message'; item: AgyMessage; index: number; showDivider: boolean }
@@ -13,6 +14,7 @@ export function isAgyProcessMessage(item: AgyMessage): boolean {
 
 export function isAgyToolActive(tool?: AgyTool, sessionBusy = false): boolean {
   if (!tool) return false;
+  if (isAgyAskQuestionTool(tool) && !sessionBusy) return false;
   const status = (tool.status ?? '').trim().toLowerCase();
   if (!status) return sessionBusy;
   return ACTIVE_TOOL_STATUSES.has(status);
