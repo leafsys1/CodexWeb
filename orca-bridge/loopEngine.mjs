@@ -23,7 +23,8 @@ const ORCA_GATEWAY_KEY_FILE = process.env.ORCA_GATEWAY_KEY_FILE || process.env.C
     : '/home/hzzg/.hermes/workspace/codexweb-install/data/orca/gateway.key'
 );
 const ORCA_GATEWAY_HEADER = 'x-codexweb-orca-gateway';
-const CODEX_LOCAL_ORIGIN = (process.env.CODEX_LOCAL_ORIGIN || `http://127.0.0.1:${process.env.CC_PORT || 8787}`).replace(/\/+$/, '');
+const CODEX_LOCAL_SCHEME = (process.env.CC_TLS_CERT && process.env.CC_TLS_KEY) ? 'https' : 'http';
+const CODEX_LOCAL_ORIGIN = (process.env.CODEX_LOCAL_ORIGIN || `${CODEX_LOCAL_SCHEME}://127.0.0.1:${process.env.CC_PORT || 8787}`).replace(/\/+$/, '');
 const CODEX_SESSION_CONFIG = process.env.CODEX_SESSION_CONFIG || (
   fs.existsSync('/state/codexweb/session-input/config.json')
     ? '/state/codexweb/session-input/config.json'
@@ -292,6 +293,7 @@ function createDefaultClients() {
         {
           method,
           ca,
+          ...(origin.protocol === 'https:' && cfg.mode === 'gateway' && !ca ? { rejectUnauthorized: false } : {}),
           headers: {
             Host: origin.host,
             Origin: origin.origin,
