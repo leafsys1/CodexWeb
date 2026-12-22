@@ -22,7 +22,7 @@ export type CollabLeadEngine = 'agy' | 'codex';
 export type CollabWorkerEngine = 'codex' | 'agy' | 'orca';
 export type CollabTaskStatus = 'active' | 'review' | 'done' | 'paused';
 export type CollabWorkerStatus = 'idle' | 'running' | 'review' | 'done' | 'failed' | 'blocked';
-export type CollabLoopState = 'idle' | 'waiting_dev' | 'waiting_audit' | 'paused' | 'passed' | 'blocked' | 'max_rounds' | 'error';
+export type CollabLoopState = 'idle' | 'cli_active' | 'waiting_dev' | 'waiting_audit' | 'paused' | 'passed' | 'blocked' | 'max_rounds' | 'error';
 
 export interface CollabLoopHistoryEntry {
   round: number;
@@ -33,7 +33,9 @@ export interface CollabLoopHistoryEntry {
 }
 
 export interface CollabLoopConfig {
+  mode?: 'cli_peer';
   enabled: boolean;
+  devGoalMode?: boolean;
   state: CollabLoopState;
   devEngine: CollabLeadEngine;
   devSessionId: string;
@@ -95,14 +97,14 @@ export function formatSessionOptionLabel(s: ExistingEngineSessionOption): string
 export const DEFAULT_AUDIT_PROMPT = [
   '请作为严格、独立的对抗审计与验收专家，核查开发方本轮交付：',
   '1. 核对真实源码、实验原件、数值口径与独立复算，主动寻找逻辑漏洞、过拟合/作弊、边界遗漏、精度退化或未验证断言；',
-  '2. 如发现任何阻断问题或待修复缺陷，请逐条列出证据与明确修改要求；',
-  '3. 仅当全部核心指标与边界验证均无异议、可直接放行时，在回复末尾单独一行输出：[AUDIT_PASS]',
-  '4. 若遇到必须由人工拍板或缺少外部权限/资源的硬阻塞，在回复末尾单独一行输出：[AUDIT_BLOCKED]',
+  '2. 核查完成后，使用下方提供的 collab-task send --to dev 命令直接把裁定实时回传给开发方（审计期间开发方并行推进，无需等待其停止）；',
+  '3. 发现阻断问题或待修复缺陷时使用 --verdict fix 并逐条列出证据与修改要求；',
+  '4. 仅当全部核心指标与边界验证均无异议、可直接放行时使用 --verdict pass；遇必须由人工拍板或缺少外部权限/资源的硬阻塞时使用 --verdict blocked。',
 ].join('\n');
 
 export const DEFAULT_FIX_PROMPT = [
-  '请根据审计方反馈的每一条问题逐项核实、修复代码或补齐真实实验证据；',
-  '完成后请给出清晰的逐条整改对照与最新验证结果。',
+  '请根据审计方实时回传的每一条问题逐项核实、修复代码或补齐真实实验证据；',
+  '完成阶段整改与验证后，再次使用 collab-task send --to audit 命令主动送审，同时可继续推进下一项低冲突工作。',
 ].join('\n');
 
 export interface CollabWorkerRef {
@@ -370,7 +372,9 @@ export async function configureServerCollabLoop(
     fixPrompt?: string;
     passMarker?: string;
     blockedMarker?: string;
-    startPhase?: 'waiting_dev' | 'waiting_audit' | 'relay_dev_now' | 'relay_audit_now' | 'paused';
+    enableDevGoal?: boolean;
+    launchDev?: boolean;
+    notifyPeers?: boolean;
     attachExisting?: boolean;
   },
 ): Promise<CollabTaskRecord> {
@@ -385,11 +389,10 @@ export async function configureServerCollabLoop(
 export async function controlServerCollabLoop(
   taskId: string,
   body: {
-    action: 'pause' | 'resume' | 'relay_now' | 'stop' | 'update' | 'update_goal';
-    phase?: 'waiting_dev' | 'waiting_audit';
+    action: 'pause' | 'resume' | 'relay_now' | 'stop' | 'update' | 'update_goal' | 'mark_passed';
     direction?: 'dev_to_audit' | 'audit_to_dev';
     forceSend?: boolean;
-    maxRounds?: number;
+    devGoalMode?: boolean;
     auditPrompt?: string;
     fixPrompt?: string;
     passMarker?: string;
@@ -404,6 +407,23 @@ export async function controlServerCollabLoop(
     body,
   );
   return res.task;
+}
+
+export async function sendServerCollabPeer(
+  taskId: string,
+  body: {
+    to: 'audit' | 'dev';
+    message: string;
+    verdict?: 'fix' | 'pass' | 'blocked';
+    steer?: boolean;
+  },
+): Promise<{ task: CollabTaskRecord; delivery: string; round: number }> {
+  const res = await orcaMethod<{ ok: boolean; task: CollabTaskRecord; delivery: string; round: number }>(
+    'POST',
+    `/collab/tasks/${encodeURIComponent(taskId)}/send`,
+    body,
+  );
+  return { task: res.task, delivery: res.delivery, round: res.round };
 }
 
 export interface CollabGoalUpdateResult {

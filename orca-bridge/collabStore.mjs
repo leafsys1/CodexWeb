@@ -2,24 +2,28 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-const DATA_DIR = process.env.COLLAB_DATA_DIR || '/state/codexweb/collab';
+const DATA_DIR = process.env.COLLAB_DATA_DIR || (
+  fs.existsSync('/state/codexweb')
+    ? '/state/codexweb/collab'
+    : '/home/hzzg/.hermes/workspace/codexweb-install/data/collab'
+);
 const STORE_FILE = path.join(DATA_DIR, 'tasks.json');
 
 export const VALID_TASK_STATUSES = ['active', 'review', 'done', 'paused'];
 export const VALID_WORKER_STATUSES = ['idle', 'running', 'review', 'done', 'failed', 'blocked'];
-export const VALID_LOOP_STATES = ['idle', 'waiting_dev', 'waiting_audit', 'paused', 'passed', 'blocked', 'max_rounds', 'error'];
+export const VALID_LOOP_STATES = ['idle', 'cli_active', 'waiting_dev', 'waiting_audit', 'paused', 'passed', 'blocked', 'max_rounds', 'error'];
 
 export const DEFAULT_AUDIT_PROMPT = [
   '请作为严格、独立的对抗审计与验收专家，核查开发方本轮交付：',
   '1. 核对真实源码、实验原件、数值口径与独立复算，主动寻找逻辑漏洞、过拟合/作弊、边界遗漏、精度退化或未验证断言；',
-  '2. 如发现任何阻断问题或待修复缺陷，请逐条列出证据与明确修改要求；',
-  '3. 仅当全部核心指标与边界验证均无异议、可直接放行时，在回复末尾单独一行输出：[AUDIT_PASS]',
-  '4. 若遇到必须由人工拍板或缺少外部权限/资源的硬阻塞，在回复末尾单独一行输出：[AUDIT_BLOCKED]',
+  '2. 核查完成后，使用下方提供的 collab-task send --to dev 命令直接把裁定实时回传给开发方（审计期间开发方并行推进，无需等待其停止）；',
+  '3. 发现阻断问题或待修复缺陷时使用 --verdict fix 并逐条列出证据与修改要求；',
+  '4. 仅当全部核心指标与边界验证均无异议、可直接放行时使用 --verdict pass；遇必须由人工拍板或缺少外部权限/资源的硬阻塞时使用 --verdict blocked。',
 ].join('\n');
 
 export const DEFAULT_FIX_PROMPT = [
-  '请根据审计方反馈的每一条问题逐项核实、修复代码或补齐真实实验证据；',
-  '完成后请给出清晰的逐条整改对照与最新验证结果。',
+  '请根据审计方实时回传的每一条问题逐项核实、修复代码或补齐真实实验证据；',
+  '完成阶段整改与验证后，再次使用 collab-task send --to audit 命令主动送审，同时可继续推进下一项低冲突工作。',
 ].join('\n');
 
 export function workerRoleRank(role) {
@@ -143,13 +147,17 @@ function normalizeLoop(raw) {
   const devSessionId = typeof raw.devSessionId === 'string' ? raw.devSessionId.trim() : '';
   const auditSessionId = typeof raw.auditSessionId === 'string' ? raw.auditSessionId.trim() : '';
   if (!devSessionId || !auditSessionId) return null;
-  const maxRounds = Math.min(200, Math.max(1, Math.trunc(Number(raw.maxRounds) || 5)));
+  const maxRounds = Math.min(200, Math.max(1, Math.trunc(Number(raw.maxRounds) || 20)));
   const round = Math.min(maxRounds + 1, Math.max(1, Math.trunc(Number(raw.round) || 1)));
-  const state = VALID_LOOP_STATES.includes(raw.state) ? raw.state : 'paused';
+  const rawState = VALID_LOOP_STATES.includes(raw.state) ? raw.state : 'cli_active';
+  // Migrate legacy polling states to bilateral CLI peer collaboration mode automatically
+  const state = (rawState === 'waiting_dev' || rawState === 'waiting_audit' || rawState === 'idle')
+    ? 'cli_active'
+    : rawState;
   const history = Array.isArray(raw.history)
     ? raw.history
         .filter((h) => h && typeof h === 'object')
-        .slice(-30)
+        .slice(-50)
         .map((h) => ({
           round: Math.max(1, Math.trunc(Number(h.round) || 1)),
           from: h.from === 'audit' ? 'audit' : (h.from === 'user' ? 'user' : 'dev'),
@@ -159,7 +167,9 @@ function normalizeLoop(raw) {
         }))
     : [];
   return {
-    enabled: Boolean(raw.enabled),
+    mode: 'cli_peer',
+    enabled: false,
+    devGoalMode: Boolean(raw.devGoalMode),
     state,
     devEngine,
     devSessionId,

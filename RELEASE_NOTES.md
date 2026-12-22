@@ -1,3 +1,9 @@
+## 20261222-r01
+
+- **Dual-Core Live CLI Peer Collaboration (Retires Polling Auto-Loop)**: Replaced the legacy server-side 4s polling adversarial loop with non-blocking bilateral CLI peer messaging (`POST /api/collab/tasks/:id/send` + `collab-task send <taskId> --to audit|dev [--steer] [--verdict fix|pass|blocked]`). The developer can run continuously in Goal Mode and push milestones to the auditor without pausing; the auditor steers verdicts back live without interrupting active development.
+- **Zero-Config `collab-task` in Containers & Host**: Installed `/usr/local/bin/collab-task` in the Docker image and auto-resolved `/state/codexweb/orca/gateway.key` vs host gateway key.
+- **Unified Goal Mode Launch & Live Mid-Flight Goal Sync**: New dual-core tasks launch the developer with Goal Mode enabled by default and embed the exact CLI submit protocol; mid-flight goal edits now live-sync both AGY Goal Mode (`POST /goal action=update`) and Codex Goal Mode (`PATCH /goal` + `/steer`).
+
 ## 20261221-r02
 
 - **Fix Dual-Core Collab Loop Auth in Containers**: CodexWeb now accepts strictly loopback-only internal requests authenticated with the shared `x-codexweb-orca-gateway` key (`/state/codexweb/orca/gateway.key`, rejecting forwarded headers and non-loopback peers), and `orca-bridge/loopEngine.mjs` authenticates to local CodexWeb directly via this gateway key (with legacy `session-input/config.json` fallback). Eliminates `ENOENT: open '/state/codexweb/session-input/config.json'` that blocked all Codex↔AGY automatic audit relays in containerized deployments.

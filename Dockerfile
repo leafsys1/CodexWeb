@@ -39,9 +39,10 @@ COPY docker/ ./docker
 COPY --chmod=a+rX licenses/ ./licenses
 COPY --chmod=0644 README.md compose.yaml ./
 RUN chmod -R a+rX /opt/codexweb/antigravity-web /opt/codexweb/orca-bridge /opt/codexweb/docker \
-    && chmod 0755 /opt/codexweb/docker/*.sh \
+    && chmod 0755 /opt/codexweb/docker/*.sh /opt/codexweb/orca-bridge/collab-task.mjs \
     && ln -s /opt/codexweb/codexweb/node_modules/.bin/codex /usr/local/bin/codex \
     && ln -s /opt/codexweb/dsh-runtime/node_modules/.bin/dsh /usr/local/bin/dsh \
+    && ln -s /opt/codexweb/orca-bridge/collab-task.mjs /usr/local/bin/collab-task \
     && mkdir -p /state /workspace \
     && chown node:node /state /workspace \
     && chmod 0700 /state

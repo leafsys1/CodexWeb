@@ -1394,6 +1394,7 @@
   border-radius: 50%;
   background: var(--muted);
 }
+.hub-loop-badge.is-cli_active .hub-loop-dot { background: var(--accent, #2563eb); }
 .hub-loop-badge.is-passed .hub-loop-dot { background: var(--good, #2bb673); }
 .hub-loop-badge.is-blocked .hub-loop-dot,
 .hub-loop-badge.is-error .hub-loop-dot { background: var(--critical, #e5484d); }
@@ -1550,6 +1551,48 @@
 }
 .hub-loop-sync-check small {
   color: var(--muted);
+  font-size: 11.5px;
+}
+.hub-cli-cheat {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.hub-cli-cheat-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.hub-cli-cheat-head .muted {
+  font-size: 11.5px;
+}
+.hub-cli-cheat-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.hub-cli-cheat-label {
+  color: var(--ink-2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.hub-cli-cheat-row code {
+  display: block;
+  overflow-x: auto;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
   font-size: 11.5px;
 }
 .hub-loop-history {

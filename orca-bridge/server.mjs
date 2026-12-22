@@ -242,6 +242,14 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, readCollabTaskDoc(task, WORKSPACE_ROOT, kind));
     }
 
+    const collabTaskSendMatch = pathname.match(/^\/api\/collab\/tasks\/([^/]+)\/send$/);
+    if (collabTaskSendMatch && method === 'POST') {
+      const taskId = sanitizeId(decodeURIComponent(collabTaskSendMatch[1]), 'taskId');
+      const body = await readBody(req);
+      const result = await loopEngine.sendPeerMessage(taskId, body);
+      return sendJson(res, 200, { ok: true, ...result });
+    }
+
     const collabTaskGoalMatch = pathname.match(/^\/api\/collab\/tasks\/([^/]+)\/goal$/);
     if (collabTaskGoalMatch && (method === 'POST' || method === 'PATCH')) {
       const taskId = sanitizeId(decodeURIComponent(collabTaskGoalMatch[1]), 'taskId');

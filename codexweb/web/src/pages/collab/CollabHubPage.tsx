@@ -53,7 +53,7 @@ import {
   type ExistingEngineSessionPool,
   type LiveEndpointState,
 } from './collabHubApi';
-import { CollabGoalModal, CollabLoopBar, CollabLoopModal, MaxRoundsInput, SessionSidePicker } from './CollabLoopPanel';
+import { CollabGoalModal, CollabLoopBar, CollabLoopModal, SessionSidePicker } from './CollabLoopPanel';
 import { CollabNativeStage } from './CollabNativeStage';
 import { CollabOverviewDocStage } from './CollabOverviewDocStage';
 import './collabHub.css';
@@ -270,23 +270,23 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
     return saved === 'codex' ? 'codex' : 'agy';
   });
 
-  // Mode 1: Adversarial Audit Loop fields (supports both fresh creation & binding existing sessions)
+  // Mode 1: Bilateral CLI Peer Collaboration fields (supports fresh creation & binding existing sessions)
   const [loopTitle, setLoopTitle] = useState<string>('');
   const [loopDevGoal, setLoopDevGoal] = useState<string>('');
   const [loopDevEngine, setLoopDevEngine] = useState<CollabLeadEngine>('agy');
   const [loopAuditEngine, setLoopAuditEngine] = useState<CollabLeadEngine>('codex');
   const [loopAuditProjectId, setLoopAuditProjectId] = useState<string>('__same__');
-  const [loopMaxRounds, setLoopMaxRounds] = useState<number>(5);
+  const [loopEnableDevGoal, setLoopEnableDevGoal] = useState<boolean>(true);
   const [loopAuditPrompt, setLoopAuditPrompt] = useState<string>(DEFAULT_AUDIT_PROMPT);
   const [loopFixPrompt, setLoopFixPrompt] = useState<string>(DEFAULT_FIX_PROMPT);
   const [loopShowAdvanced, setLoopShowAdvanced] = useState<boolean>(false);
 
-  // Mode 2: Bind Existing Sessions into Auto Loop
+  // Mode 2: Bind Existing Sessions into Bilateral CLI Collaboration
   const [bindDevEngine, setBindDevEngine] = useState<CollabLeadEngine>('agy');
   const [bindDevSessionId, setBindDevSessionId] = useState<string>('');
   const [bindAuditEngine, setBindAuditEngine] = useState<CollabLeadEngine>('codex');
   const [bindAuditSessionId, setBindAuditSessionId] = useState<string>('');
-  const [bindStartPhase, setBindStartPhase] = useState<'waiting_dev' | 'relay_dev_now' | 'waiting_audit' | 'relay_audit_now' | 'paused'>('waiting_dev');
+  const [bindNotifyPeers, setBindNotifyPeers] = useState<boolean>(true);
   const [existingPool, setExistingPool] = useState<ExistingEngineSessionPool>({ agy: [], codex: [] });
   const [loadingExistingPool, setLoadingExistingPool] = useState<boolean>(false);
 
@@ -1049,16 +1049,16 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
       const devProj = resolveProject(newProjectId);
       const auditProj = loopAuditProjectId === '__same__' ? devProj : resolveProject(loopAuditProjectId);
       const title = loopTitle.trim() || goal.split('\n')[0]!.trim().slice(0, 48) || t('collab.untitled');
+      // Create empty Dev & Auditor sessions first so configureServerCollabLoop can inject exact taskId + CLI peer commands & optional Goal Mode
       const devRes = await dispatchWorkerSession({
         target: loopDevEngine,
         title: `${t('hub.roleBadge.dev')} · ${title}`,
-        prompt: goal,
+        prompt: '',
         cwd: devProj.cwd,
         workspaceRoot,
         projectId: devProj.projectId,
         isLead: true,
       });
-      // Create auditor session cleanly in its chosen project without sending a prompt yet; backend loop forwards Round 1 dev output automatically
       const auditRes = await dispatchWorkerSession({
         target: loopAuditEngine,
         title: `${t('hub.roleBadge.auditor')} · ${title}`,
@@ -1093,10 +1093,10 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
         devSessionId: devRes.id,
         auditEngine: loopAuditEngine,
         auditSessionId: auditRes.id,
-        maxRounds: loopMaxRounds,
         auditPrompt: loopAuditPrompt,
         fixPrompt: loopFixPrompt,
-        startPhase: 'waiting_dev',
+        enableDevGoal: loopEnableDevGoal,
+        launchDev: true,
       });
 
       finalizeCreatedTask(withLoop, devProj.projectId);
@@ -1156,18 +1156,15 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
         devSessionId: bindDevSessionId,
         auditEngine: bindAuditEngine,
         auditSessionId: bindAuditSessionId,
-        maxRounds: loopMaxRounds,
         auditPrompt: loopAuditPrompt,
         fixPrompt: loopFixPrompt,
-        startPhase: bindStartPhase,
+        notifyPeers: bindNotifyPeers,
         attachExisting: true,
       });
 
       finalizeCreatedTask(withLoop, inferredProj?.id ?? proj.projectId);
-      if (bindStartPhase === 'relay_dev_now' || bindStartPhase === 'waiting_audit') {
-        setChannel({ kind: 'worker', engine: bindAuditEngine, id: bindAuditSessionId });
-      }
       setLoopTitle('');
+      setLoopDevGoal('');
       setBindDevSessionId('');
       setBindAuditSessionId('');
       setWorkersOpen(false);
@@ -2076,21 +2073,15 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
                     </button>
                   </div>
 
-                  <div className="hub-form-grid hub-form-grid-2">
-                    <label className="hub-field">
-                      <span>{t('hub.create.taskTitle')}</span>
-                      <input
-                        type="text"
-                        value={loopTitle}
-                        placeholder={t('hub.create.titlePlaceholder')}
-                        onChange={(e) => setLoopTitle(e.target.value)}
-                      />
-                    </label>
-                    <div className="hub-field">
-                      <span>{t('hub.loop.maxRounds')}</span>
-                      <MaxRoundsInput value={loopMaxRounds} onChange={setLoopMaxRounds} />
-                    </div>
-                  </div>
+                  <label className="hub-field">
+                    <span>{t('hub.create.taskTitle')}</span>
+                    <input
+                      type="text"
+                      value={loopTitle}
+                      placeholder={t('hub.create.titlePlaceholder')}
+                      onChange={(e) => setLoopTitle(e.target.value)}
+                    />
+                  </label>
 
                   {loopSource === 'new' ? (() => {
                     const resolvedDevProj = resolveProject(newProjectId);
@@ -2187,6 +2178,18 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
                             }}
                           />
                         </label>
+
+                        <label className="hub-loop-sync-check">
+                          <input
+                            type="checkbox"
+                            checked={loopEnableDevGoal}
+                            onChange={(e) => setLoopEnableDevGoal(e.target.checked)}
+                          />
+                          <span>
+                            <strong>{t('hub.loop.enableDevGoalLabel')}</strong>
+                            <small>{t('hub.loop.enableDevGoalHint')}</small>
+                          </span>
+                        </label>
                       </>
                     );
                   })() : (
@@ -2227,17 +2230,6 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
                       )}
 
                       <label className="hub-field">
-                        <span>{t('hub.loop.startPhase')}</span>
-                        <select value={bindStartPhase} onChange={(e) => setBindStartPhase(e.target.value as typeof bindStartPhase)}>
-                          <option value="waiting_dev">{t('hub.loop.phaseWaitDev')}</option>
-                          <option value="relay_dev_now">{t('hub.loop.phaseRelayDevNow')}</option>
-                          <option value="waiting_audit">{t('hub.loop.phaseWaitAudit')}</option>
-                          <option value="relay_audit_now">{t('hub.loop.phaseRelayAuditNow')}</option>
-                          <option value="paused">{t('hub.loop.phasePaused')}</option>
-                        </select>
-                      </label>
-
-                      <label className="hub-field">
                         <span>{t('hub.loop.devGoalLabel')}</span>
                         <textarea
                           className="hub-goal-input"
@@ -2246,6 +2238,18 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
                           placeholder={t('hub.loop.editGoalPlaceholder')}
                           onChange={(e) => setLoopDevGoal(e.target.value)}
                         />
+                      </label>
+
+                      <label className="hub-loop-sync-check">
+                        <input
+                          type="checkbox"
+                          checked={bindNotifyPeers}
+                          onChange={(e) => setBindNotifyPeers(e.target.checked)}
+                        />
+                        <span>
+                          <strong>{t('hub.loop.notifyBindLabel')}</strong>
+                          <small>{t('hub.loop.notifyBindHint')}</small>
+                        </span>
                       </label>
                     </>
                   )}

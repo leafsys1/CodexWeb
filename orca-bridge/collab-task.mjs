@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const BRIDGE_URL = process.env.ORCA_BRIDGE_URL || 'http://127.0.0.1:4099';
-const KEY_FILE = process.env.ORCA_GATEWAY_KEY_FILE || '/state/codexweb/orca/gateway.key';
+const KEY_FILE = process.env.ORCA_GATEWAY_KEY_FILE || (
+  fs.existsSync('/state/codexweb/orca/gateway.key')
+    ? '/state/codexweb/orca/gateway.key'
+    : '/home/hzzg/.hermes/workspace/codexweb-install/data/orca/gateway.key'
+);
 
 function getKey() {
   return fs.readFileSync(KEY_FILE, 'utf8').trim();
@@ -86,6 +90,9 @@ Usage:
                      [--status idle|running|review|done|failed|blocked] [--summary <text>]
                      [--title <shortTitle>] [--role <role>] [--order <int>] [--run-id <runId>]
   collab-task remove-worker <taskId> --engine <codex|agy|orca> --id <sessionOrDispatchId>
+  collab-task send <taskId> --to audit|dev [--message <text> | --file <path> | --stdin]
+                     [--verdict fix|pass|blocked] [--steer | --no-steer] [--raw]
+  collab-task goal <taskId> --goal <text> [--sync]
   collab-task delete <taskId>`);
 }
 
@@ -192,6 +199,45 @@ async function main() {
       versionTag: optStr(flags.version),
       runLabel: optStr(flags.run),
       headline: optStr(flags.headline),
+    });
+    console.log(JSON.stringify(out, null, 2));
+    return;
+  }
+  if (cmd === 'send') {
+    const id = pos[0];
+    if (!id) throw new Error('taskId required');
+    const to = optStr(flags.to);
+    if (to !== 'audit' && to !== 'dev') throw new Error('--to must be audit or dev');
+    let message = optStr(flags.message) || '';
+    if (!message && typeof flags.file === 'string') {
+      message = fs.readFileSync(path.resolve(flags.file), 'utf8');
+    } else if (!message && flags.stdin === true) {
+      message = fs.readFileSync(0, 'utf8');
+    }
+    if (!message.trim()) throw new Error('One of --message, --file, or --stdin is required');
+    const steer = flags['no-steer'] === true
+      ? false
+      : (flags.steer === true ? true : (to === 'dev'));
+    const out = await req('POST', `/api/collab/tasks/${encodeURIComponent(id)}/send`, {
+      to,
+      message,
+      verdict: optStr(flags.verdict),
+      steer,
+      raw: flags.raw === true,
+    });
+    console.log(JSON.stringify(out, null, 2));
+    return;
+  }
+  if (cmd === 'goal') {
+    const id = pos[0];
+    if (!id) throw new Error('taskId required');
+    let goal = optStr(flags.goal) || '';
+    if (!goal && typeof flags.file === 'string') {
+      goal = fs.readFileSync(path.resolve(flags.file), 'utf8');
+    }
+    const out = await req('POST', `/api/collab/tasks/${encodeURIComponent(id)}/goal`, {
+      goal,
+      syncToDev: flags.sync === true,
     });
     console.log(JSON.stringify(out, null, 2));
     return;

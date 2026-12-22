@@ -258,7 +258,7 @@ export function CollabLoopBar({
   const loop = task.loop;
   if (!loop) return null;
 
-  const isRunning = loop.enabled && (loop.state === 'waiting_dev' || loop.state === 'waiting_audit');
+  const isActive = loop.state === 'cli_active' || loop.state === 'waiting_dev' || loop.state === 'waiting_audit';
   const engineShort = (eng: CollabLeadEngine) => (eng === 'agy' ? t('nav.agy') : t('nav.console'));
 
   const runAction = async (body: Parameters<typeof controlServerCollabLoop>[1]) => {
@@ -278,15 +278,15 @@ export function CollabLoopBar({
   return (
     <div className={`hub-loop-bar hub-loop-st-${loop.state}`} role="region" aria-label={t('hub.mode.loop')}>
       <div className="hub-loop-bar-main">
-        <span className={`hub-loop-badge is-${loop.state}`}>
-          {isRunning ? <span className="spinner" aria-hidden="true" /> : <span className="hub-loop-dot" aria-hidden="true" />}
-          <span>{t(`hub.loop.state.${loop.state}`)}</span>
+        <span className={`hub-loop-badge is-${isActive ? 'cli_active' : loop.state}`}>
+          <span className="hub-loop-dot" aria-hidden="true" />
+          <span>{t(`hub.loop.state.${isActive ? 'cli_active' : loop.state}`)}</span>
         </span>
-        <span className="hub-loop-round">{t('hub.loop.roundBadge', { round: loop.round, max: loop.maxRounds })}</span>
+        <span className="hub-loop-round">{t('hub.loop.cliRoundBadge', { round: loop.round })}</span>
         <div className="hub-loop-pair">
           <button
             type="button"
-            className={`hub-loop-node ${loop.state === 'waiting_dev' ? 'is-current' : ''}`}
+            className="hub-loop-node is-current"
             onClick={() => onJumpChannel(loop.devEngine, loop.devSessionId)}
           >
             <span className={`hub-eng-dot hub-eng-dot-${loop.devEngine}`} aria-hidden="true" />
@@ -295,7 +295,7 @@ export function CollabLoopBar({
           <span className="hub-loop-arrow" aria-hidden="true">⇄</span>
           <button
             type="button"
-            className={`hub-loop-node ${loop.state === 'waiting_audit' ? 'is-current' : ''}`}
+            className="hub-loop-node"
             onClick={() => onJumpChannel(loop.auditEngine, loop.auditSessionId)}
           >
             <span className={`hub-eng-dot hub-eng-dot-${loop.auditEngine}`} aria-hidden="true" />
@@ -306,24 +306,13 @@ export function CollabLoopBar({
       </div>
 
       <div className="hub-loop-actions">
-        {isRunning ? (
-          <button type="button" className="btn small" disabled={busy} onClick={() => void runAction({ action: 'pause' })}>
-            <Icon name="pauseCircle" size={13} />
-            <span>{t('hub.loop.pause')}</span>
-          </button>
-        ) : loop.state !== 'passed' ? (
-          <button type="button" className="btn small primary" disabled={busy} onClick={() => void runAction({ action: 'resume' })}>
-            <Icon name="play" size={12} />
-            <span>{t('hub.loop.resume')}</span>
-          </button>
-        ) : null}
         {loop.state !== 'passed' ? (
           <button
             type="button"
             className="btn small"
             disabled={busy}
-            title={t('hub.loop.relayNow')}
-            onClick={() => void runAction({ action: 'relay_now' })}
+            title={t('hub.loop.relayNowTitle')}
+            onClick={() => void runAction({ action: 'relay_now', direction: 'dev_to_audit' })}
           >
             <Icon name="send" size={12} />
             <span className="hide-mobile">{t('hub.loop.relayNow')}</span>
@@ -339,6 +328,17 @@ export function CollabLoopBar({
           <Icon name="edit" size={12} />
           <span className="hide-mobile">{t('hub.loop.editGoalBtn')}</span>
         </button>
+        {isActive ? (
+          <button type="button" className="btn small" disabled={busy} onClick={() => void runAction({ action: 'pause' })}>
+            <Icon name="pauseCircle" size={13} />
+            <span className="hide-mobile">{t('hub.loop.pause')}</span>
+          </button>
+        ) : loop.state !== 'passed' ? (
+          <button type="button" className="btn small primary" disabled={busy} onClick={() => void runAction({ action: 'resume' })}>
+            <Icon name="play" size={12} />
+            <span className="hide-mobile">{t('hub.loop.resume')}</span>
+          </button>
+        ) : null}
         <button
           type="button"
           className="btn ghost icon small"
@@ -456,15 +456,13 @@ export function CollabLoopModal({
   const [devSessionId, setDevSessionId] = useState<string>(defaultDevId);
   const [auditEngine, setAuditEngine] = useState<CollabLeadEngine>(defaultAuditEngine);
   const [auditSessionId, setAuditSessionId] = useState<string>(defaultAuditId);
-  const [maxRounds, setMaxRounds] = useState<number>(existing?.maxRounds ?? 5);
   const [devGoal, setDevGoal] = useState<string>(task.goal ?? '');
   const [syncGoalToDev, setSyncGoalToDev] = useState<boolean>(true);
+  const [notifyOnBind, setNotifyOnBind] = useState<boolean>(!existing);
   const [auditPrompt, setAuditPrompt] = useState<string>(existing?.auditPrompt ?? DEFAULT_AUDIT_PROMPT);
   const [fixPrompt, setFixPrompt] = useState<string>(existing?.fixPrompt ?? DEFAULT_FIX_PROMPT);
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const goalChanged = devGoal.trim() !== (task.goal ?? '').trim();
-  const [startPhase, setStartPhase] = useState<'waiting_dev' | 'relay_dev_now' | 'waiting_audit' | 'relay_audit_now' | 'paused'>(
-    existing ? (existing.state === 'waiting_audit' ? 'waiting_audit' : 'waiting_dev') : 'waiting_dev',
-  );
   const [pool, setPool] = useState<ExistingEngineSessionPool>({ agy: [], codex: [] });
   const [loadingPool, setLoadingPool] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -501,7 +499,6 @@ export function CollabLoopModal({
       let updated = sameBinding
         ? await controlServerCollabLoop(task.id, {
             action: 'update',
-            maxRounds,
             auditPrompt,
             fixPrompt,
             ...(goalChanged ? { goal: devGoal, syncToDev: syncGoalToDev && Boolean(devGoal.trim()) } : {}),
@@ -511,10 +508,9 @@ export function CollabLoopModal({
             devSessionId,
             auditEngine,
             auditSessionId,
-            maxRounds,
             auditPrompt,
             fixPrompt,
-            startPhase,
+            notifyPeers: notifyOnBind,
             attachExisting: true,
           });
       if (!sameBinding && goalChanged) {
@@ -583,23 +579,53 @@ export function CollabLoopModal({
           </div>
         )}
 
-        <div className="hub-form-grid">
-          <div className="hub-field">
-            <span>{t('hub.loop.maxRounds')}</span>
-            <MaxRoundsInput value={maxRounds} onChange={setMaxRounds} />
+        {!existing ? (
+          <label className="hub-loop-sync-check">
+            <input
+              type="checkbox"
+              checked={notifyOnBind}
+              onChange={(e) => setNotifyOnBind(e.target.checked)}
+            />
+            <span>
+              <strong>{t('hub.loop.notifyBindLabel')}</strong>
+              <small>{t('hub.loop.notifyBindHint')}</small>
+            </span>
+          </label>
+        ) : null}
+
+        <div className="hub-cli-cheat">
+          <div className="hub-cli-cheat-head">
+            <strong>{t('hub.loop.cliCheatTitle')}</strong>
+            <span className="muted">{t('hub.loop.cliCheatSub')}</span>
           </div>
-          {!existing ? (
-            <label className="hub-field">
-              <span>{t('hub.loop.startPhase')}</span>
-              <select value={startPhase} onChange={(e) => setStartPhase(e.target.value as typeof startPhase)}>
-                <option value="waiting_dev">{t('hub.loop.phaseWaitDev')}</option>
-                <option value="relay_dev_now">{t('hub.loop.phaseRelayDevNow')}</option>
-                <option value="waiting_audit">{t('hub.loop.phaseWaitAudit')}</option>
-                <option value="relay_audit_now">{t('hub.loop.phaseRelayAuditNow')}</option>
-                <option value="paused">{t('hub.loop.phasePaused')}</option>
-              </select>
-            </label>
-          ) : null}
+          {[
+            {
+              key: 'audit',
+              label: t('hub.loop.cliDevToAuditLabel'),
+              cmd: `collab-task send ${task.id} --to audit --message "<阶段交付摘要与证据路径>"`,
+            },
+            {
+              key: 'dev',
+              label: t('hub.loop.cliAuditToDevLabel'),
+              cmd: `collab-task send ${task.id} --to dev --steer --verdict fix --message "<审计问题与修改要求>"`,
+            },
+          ].map((row) => (
+            <div key={row.key} className="hub-cli-cheat-row">
+              <span className="hub-cli-cheat-label">{row.label}</span>
+              <code>{row.cmd}</code>
+              <button
+                type="button"
+                className="btn ghost small"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(row.cmd);
+                  setCopiedCmd(row.key);
+                  setTimeout(() => setCopiedCmd((cur) => (cur === row.key ? null : cur)), 1500);
+                }}
+              >
+                {copiedCmd === row.key ? t('common.copied') : t('common.copy')}
+              </button>
+            </div>
+          ))}
         </div>
 
         <label className="hub-field">

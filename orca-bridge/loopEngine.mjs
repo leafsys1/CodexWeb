@@ -11,14 +11,27 @@ import {
 } from './collabStore.mjs';
 
 const AGY_API_BASE = process.env.AGY_LOCAL_API || 'http://127.0.0.1:3999/api';
-const AGY_PUBLIC_ORIGIN = (process.env.AGYWEB_ORIGIN || (process.env.CC_PUBLIC_ORIGIN || 'http://127.0.0.1:8787')).replace(/\/+$/, '');
-const AGY_KEY_FILE = process.env.AGY_GATEWAY_KEY_FILE || '/state/codexweb/agy/gateway.key';
-const ORCA_GATEWAY_KEY_FILE = process.env.ORCA_GATEWAY_KEY_FILE || process.env.CC_ORCA_GATEWAY_FILE || '/state/codexweb/orca/gateway.key';
+const AGY_PUBLIC_ORIGIN = (process.env.AGYWEB_ORIGIN || (process.env.CC_PUBLIC_ORIGIN || 'https://127.0.0.1:8787')).replace(/\/+$/, '');
+const AGY_KEY_FILE = process.env.AGY_GATEWAY_KEY_FILE || (
+  fs.existsSync('/state/codexweb/agy/gateway.key')
+    ? '/state/codexweb/agy/gateway.key'
+    : '/home/hzzg/.hermes/workspace/codexweb-install/data/agy/gateway.key'
+);
+const ORCA_GATEWAY_KEY_FILE = process.env.ORCA_GATEWAY_KEY_FILE || process.env.CC_ORCA_GATEWAY_FILE || (
+  fs.existsSync('/state/codexweb/orca/gateway.key')
+    ? '/state/codexweb/orca/gateway.key'
+    : '/home/hzzg/.hermes/workspace/codexweb-install/data/orca/gateway.key'
+);
 const ORCA_GATEWAY_HEADER = 'x-codexweb-orca-gateway';
 const CODEX_LOCAL_ORIGIN = (process.env.CODEX_LOCAL_ORIGIN || `http://127.0.0.1:${process.env.CC_PORT || 8787}`).replace(/\/+$/, '');
-const CODEX_SESSION_CONFIG = process.env.CODEX_SESSION_CONFIG || '/state/codexweb/session-input/config.json';
+const CODEX_SESSION_CONFIG = process.env.CODEX_SESSION_CONFIG || (
+  fs.existsSync('/state/codexweb/session-input/config.json')
+    ? '/state/codexweb/session-input/config.json'
+    : '/home/hzzg/.hermes/workspace/codexweb-install/control/session-input/config.json'
+);
 const MAX_RELAY_CHARS = 60_000;
 const MAX_GOAL_RELAY_CHARS = 12_000;
+const MAX_AGY_GOAL_CHARS = 9_600;
 
 export function textHash(text) {
   const clean = String(text || '').trim();
@@ -73,8 +86,6 @@ function escapeRegExp(str) {
 function hasMarkerSignal(text, marker) {
   const cleanMarker = String(marker || '').trim();
   if (!cleanMarker || !text) return false;
-  // Require the marker to stand alone on its own line (allowing optional markdown wrappers like **, `, >, -, *, #)
-  // so explanatory sentences like "暂不能输出 [AUDIT_PASS]" never false-positive.
   const lineRe = new RegExp(`^\\s*(?:[-*>#]+\\s*)*(?:[*_\`]{1,3})?${escapeRegExp(cleanMarker)}(?:[*_\`]{1,3})?\\s*$`, 'im');
   return lineRe.test(text);
 }
@@ -88,57 +99,117 @@ export function detectAuditVerdict(text, passMarker = '[AUDIT_PASS]', blockedMar
 function clipForRelay(text) {
   const clean = String(text || '').trim();
   if (clean.length <= MAX_RELAY_CHARS) return clean;
-  return `${clean.slice(0, MAX_RELAY_CHARS)}\n\n…（输出过长，已保留前 ${MAX_RELAY_CHARS} 字符，完整记录请查看工作区文件或开发方原会话）`;
+  return `${clean.slice(0, MAX_RELAY_CHARS)}\n\n…（输出过长，已保留前 ${MAX_RELAY_CHARS} 字符，完整记录请查看工作区文件或原会话）`;
 }
 
-export function buildAuditHandoffMessage(loop, devOutput, taskGoal = '') {
-  const devLabel = loop.devEngine === 'agy' ? 'Antigravity (Gemini)' : 'Codex (GPT)';
-  const cleanGoal = String(taskGoal || '').trim().slice(0, MAX_GOAL_RELAY_CHARS);
+function engineLabel(engine) {
+  return engine === 'agy' ? 'Antigravity (Gemini)' : 'Codex (GPT)';
+}
+
+export function buildDevPeerProtocolBlock(taskId, loop) {
+  const auditLabel = engineLabel(loop.auditEngine);
+  return [
+    `【双核实时协作协议 · CLI 互发（审计时不耽误开发）】`,
+    `- 协作任务 ID：\`${taskId}\``,
+    `- 独立审计方：${auditLabel}（\`${loop.auditSessionId}\`）`,
+    `- **阶段送审命令（非阻塞）**：每完成一个可验证的阶段里程碑，立即通过命令行将本阶段交付摘要、关键指标与证据路径发给审计方：`,
+    `  \`collab-task send ${taskId} --to audit --message "<阶段交付摘要、关键结论与证据文件路径>"\``,
+    `  （若交付内容较长，可先写入 Markdown 文件再执行 \`collab-task send ${taskId} --to audit --file <路径>\`）`,
+    `- **并行推进原则**：送审后**无需停止或退出目标模式干等审计**，可直接继续推进下一项低冲突开发/验证工作；当审计方通过实时插话（steer）发回修改意见时，优先按审计意见核实修复并再次送审，直至审计方签收 \`PASS\`。`,
+  ].join('\n');
+}
+
+export function buildDevObjectiveWithProtocol(taskId, loop, taskGoal, { maxChars = MAX_AGY_GOAL_CHARS } = {}) {
+  const protocol = buildDevPeerProtocolBlock(taskId, loop);
+  const cleanGoal = String(taskGoal || '').trim();
+  if (!cleanGoal) return protocol.slice(0, maxChars);
+  const sep = '\n\n---\n';
+  const budget = Math.max(400, maxChars - protocol.length - sep.length);
+  const clippedGoal = cleanGoal.length <= budget ? cleanGoal : `${cleanGoal.slice(0, budget - 1)}…`;
+  return `${clippedGoal}${sep}${protocol}`;
+}
+
+export function buildBindBriefingMessage(taskId, loop, taskGoal = '') {
   const lines = [
-    `【双核自动对抗审计 · 第 ${loop.round}/${loop.maxRounds} 轮 · 来自开发方 ${devLabel}】`,
+    `【双核实时协作已绑定 · CLI 互发模式】`,
+    '',
+    buildDevPeerProtocolBlock(taskId, loop),
+  ];
+  const cleanGoal = String(taskGoal || '').trim().slice(0, MAX_GOAL_RELAY_CHARS);
+  if (cleanGoal) {
+    lines.push('', '---', '### 当前权威开发目标', '', cleanGoal);
+  }
+  lines.push('', '（说明：本消息仅同步双核 CLI 互发指令，无需回复空回执，请继续推进当前工作并在阶段完成时用上述命令送审。）');
+  return lines.join('\n');
+}
+
+export function buildAuditHandoffMessage(loop, devOutput, taskGoal = '', taskId = '') {
+  const devLabel = engineLabel(loop.devEngine);
+  const cleanGoal = String(taskGoal || '').trim().slice(0, MAX_GOAL_RELAY_CHARS);
+  const tid = taskId || '<taskId>';
+  const lines = [
+    `【双核实时协作送审 · 第 ${loop.round} 轮 · 来自开发方 ${devLabel}】`,
     '',
     loop.auditPrompt || DEFAULT_AUDIT_PROMPT,
     '',
-    `（自动闭环判定协议：若全部验收通过请单独一行输出 ${loop.passMarker}；若遇硬阻塞需人工决策请单独一行输出 ${loop.blockedMarker}；否则直接列出须整改的问题清单，系统将自动发回开发方修改。）`,
+    '### 审计结论回传命令（CLI 实时插话，不耽误开发方并行推进）',
+    `- 发现问题需要整改：\`collab-task send ${tid} --to dev --steer --verdict fix --message "<逐条问题、证据与明确修改要求>"\``,
+    `- 全部验证通过放行：\`collab-task send ${tid} --to dev --steer --verdict pass --message "<验收通过结论与核对摘要>"\``,
+    `- 遇硬阻塞需人工拍板：\`collab-task send ${tid} --to dev --verdict blocked --message "<阻塞原因与待人工决策事项>"\``,
+    `- （长报告可改用 \`--file <评审报告.md>\` 替代 \`--message\`；请勿只把结论留在当前对话里，务必执行上述命令回传。）`,
   ];
   if (cleanGoal) {
     lines.push('', '---', '### 当前开发任务目标（请以此最新目标为验收基准）', '', cleanGoal);
   }
-  lines.push('', '---', '### 开发方本轮交付输出', '', clipForRelay(devOutput));
+  lines.push('', '---', '### 开发方本轮送审交付', '', clipForRelay(devOutput));
   return lines.join('\n');
 }
 
-export function buildFixHandoffMessage(loop, nextRound, auditOutput, taskGoal = '') {
-  const auditLabel = loop.auditEngine === 'codex' ? 'Codex (GPT)' : 'Antigravity (Gemini)';
+export function buildFixHandoffMessage(loop, nextRound, auditOutput, taskGoal = '', taskId = '', verdict = 'fix') {
+  const auditLabel = engineLabel(loop.auditEngine);
   const cleanGoal = String(taskGoal || '').trim().slice(0, MAX_GOAL_RELAY_CHARS);
-  const lines = [
-    `【双核自动对抗整改 · 第 ${nextRound}/${loop.maxRounds} 轮 · 来自审计方 ${auditLabel}】`,
-    '',
-    loop.fixPrompt || DEFAULT_FIX_PROMPT,
-  ];
+  const tid = taskId || '<taskId>';
+  const header = verdict === 'pass'
+    ? `【双核实时协作 · 第 ${loop.round} 轮审计通过 (PASS) · 来自审计方 ${auditLabel}】`
+    : verdict === 'blocked'
+      ? `【双核实时协作 · 第 ${loop.round} 轮审计标记阻塞 (BLOCKED) · 来自审计方 ${auditLabel}】`
+      : `【双核实时协作 · 第 ${loop.round} 轮审计意见（进入第 ${nextRound} 轮整改）· 来自审计方 ${auditLabel}】`;
+  const lines = [header, ''];
+  if (verdict === 'pass') {
+    lines.push('审计方已正式签收本阶段交付通过，请据此推进下一阶段里程碑或完成最终收口。');
+  } else if (verdict === 'blocked') {
+    lines.push('审计方标记存在需人工拍板的硬阻塞项，请核对下方阻塞说明并等待人工决策。');
+  } else {
+    lines.push(loop.fixPrompt || DEFAULT_FIX_PROMPT);
+    lines.push('', `（完成修复与验证后，请执行 \`collab-task send ${tid} --to audit --message "<逐条整改对照与最新证据>"\` 再次送审，无需回复空回执。）`);
+  }
   if (cleanGoal) {
     lines.push('', '---', '### 当前开发任务目标（最新权威目标）', '', cleanGoal);
   }
-  lines.push('', '---', '### 审计方本轮对抗测试与审计意见', '', clipForRelay(auditOutput));
+  lines.push('', '---', '### 审计方本轮独立核查与裁定', '', clipForRelay(auditOutput));
   return lines.join('\n');
 }
 
-export function buildGoalUpdateMessage(newGoal, round = null, maxRounds = null) {
-  const header = round && maxRounds
-    ? `【双核协作 · 第 ${round}/${maxRounds} 轮 · 开发任务目标已更新】`
-    : '【双核协作 · 开发任务目标已更新】';
-  return [
+export function buildGoalUpdateMessage(newGoal, round = null, taskId = '') {
+  const header = round
+    ? `【双核实时协作 · 第 ${round} 轮 · 开发任务目标已更新】`
+    : '【双核实时协作 · 开发任务目标已更新】';
+  const lines = [
     header,
     '',
     '用户已中途更新本任务的开发目标，请立即以以下最新目标为准推进后续开发、验证与交付（如与此前目标有冲突，以本次更新为准）：',
     '',
     '---',
     String(newGoal || '').trim().slice(0, MAX_GOAL_RELAY_CHARS),
-  ].join('\n');
+  ];
+  if (taskId) {
+    lines.push('', `（阶段完成后请继续使用 \`collab-task send ${taskId} --to audit --message "..."\` 主动送审。）`);
+  }
+  return lines.join('\n');
 }
 
 function makeSnippet(text) {
-  return String(text || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+  return String(text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
 }
 
 // ---- Local Gateway Clients (AGY & CodexWeb) ----
@@ -187,8 +258,6 @@ function createDefaultClients() {
 
   function loadCodexConfig() {
     if (codexConfigCache) return codexConfigCache;
-    // If legacy session-input config exists on disk (e.g. standalone host with TLS), honor it;
-    // otherwise authenticate directly to local CodexWeb loopback using the shared Orca gateway key.
     if (fs.existsSync(CODEX_SESSION_CONFIG)) {
       const raw = JSON.parse(fs.readFileSync(CODEX_SESSION_CONFIG, 'utf8'));
       const origin = new URL(raw.origin);
@@ -227,7 +296,7 @@ function createDefaultClients() {
             Host: origin.host,
             Origin: origin.origin,
             'X-Codex-Console': '1',
-            'User-Agent': 'collab-loop-engine',
+            'User-Agent': 'collab-peer-engine',
             ...extraAuth,
             ...(payload
               ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }
@@ -279,6 +348,67 @@ function createDefaultClients() {
     return res.data;
   }
 
+  async function sendSteerOrPrompt(engine, sessionId, text, { steer = false } = {}) {
+    if (engine === 'agy') {
+      const snap = await agyPost(`/sessions/${encodeURIComponent(sessionId)}/open`, { slim: true });
+      if (snap.busy && steer) {
+        try {
+          await agyPost(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+            prompt: text,
+            steer: true,
+          });
+          return { delivery: 'steered' };
+        } catch {
+          await agyPost(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+            prompt: text,
+            enqueue: true,
+          });
+          return { delivery: 'queued' };
+        }
+      }
+      try {
+        await agyPost(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+          prompt: text,
+          enqueue: false,
+        });
+        return { delivery: 'started' };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('409') || msg.toLowerCase().includes('busy') || msg.toLowerCase().includes('progress')) {
+          await agyPost(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+            prompt: text,
+            enqueue: true,
+          });
+          return { delivery: 'queued' };
+        }
+        throw err;
+      }
+    }
+    if (engine === 'codex') {
+      const sessionRes = await codexRequest('GET', `/api/sessions/${encodeURIComponent(sessionId)}`).catch(() => ({ session: {} }));
+      if (sessionRes?.session?.running && steer) {
+        try {
+          await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/steer`, { text });
+          return { delivery: 'steered' };
+        } catch {
+          await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/queue`, { text });
+          return { delivery: 'queued' };
+        }
+      }
+      try {
+        await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/turns`, { text });
+        return { delivery: 'started' };
+      } catch (err) {
+        if (err?.status === 409 || err?.code === 'turn_in_progress') {
+          await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/queue`, { text });
+          return { delivery: 'queued' };
+        }
+        throw err;
+      }
+    }
+    throw new Error(`Unsupported engine: ${engine}`);
+  }
+
   return {
     async readSession(engine, sessionId) {
       if (engine === 'agy') {
@@ -287,6 +417,8 @@ function createDefaultClients() {
           loaded: Boolean(snap.loaded),
           running: Boolean(snap.busy || snap.loading),
           needsApproval: Array.isArray(snap.permissions) && snap.permissions.length > 0,
+          goalActive: snap.goal?.status === 'active',
+          goalStatus: snap.goal?.status || null,
           error: typeof snap.error === 'string' && snap.error.trim() ? snap.error.trim() : null,
           latestText: extractLatestAgyText(snap.messages || []),
           title: snap.web?.title || snap.title || sessionId,
@@ -314,101 +446,84 @@ function createDefaultClients() {
           title: s.title || sessionId,
         };
       }
-      throw new Error(`Unsupported loop engine: ${engine}`);
+      throw new Error(`Unsupported engine: ${engine}`);
     },
 
-    async sendMessage(engine, sessionId, text) {
+    async sendMessage(engine, sessionId, text, opts = {}) {
+      return await sendSteerOrPrompt(engine, sessionId, text, opts);
+    },
+
+    async startGoalOrPrompt(engine, sessionId, objectiveText, { enableGoal = true } = {}) {
+      if (!enableGoal) {
+        return { ...(await sendSteerOrPrompt(engine, sessionId, objectiveText, { steer: false })), goalStarted: false };
+      }
       if (engine === 'agy') {
-        await agyPost(`/sessions/${encodeURIComponent(sessionId)}/open`, { slim: true });
-        try {
-          await agyPost(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
-            prompt: text,
-            enqueue: false,
+        const snap = await agyPost(`/sessions/${encodeURIComponent(sessionId)}/open`, { slim: true });
+        const clipped = String(objectiveText || '').trim().slice(0, MAX_AGY_GOAL_CHARS);
+        if (!snap.busy) {
+          await agyPost(`/sessions/${encodeURIComponent(sessionId)}/goal`, {
+            action: 'set',
+            objective: clipped,
+            startNow: true,
           });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.includes('409') || msg.toLowerCase().includes('busy') || msg.toLowerCase().includes('progress')) {
-            await agyPost(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
-              prompt: text,
-              enqueue: true,
-            });
-            return;
-          }
-          throw err;
+          return { delivery: 'started', goalStarted: true };
         }
-        return;
+        return { ...(await sendSteerOrPrompt(engine, sessionId, clipped, { steer: true })), goalStarted: false };
       }
       if (engine === 'codex') {
+        let goalStarted = false;
         try {
-          await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/turns`, { text });
-        } catch (err) {
-          if (err?.status === 409 || err?.code === 'turn_in_progress') {
-            await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/queue`, { text });
-            return;
-          }
-          throw err;
+          await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/goal`, {
+            objective: String(objectiveText || '').trim().slice(0, MAX_GOAL_RELAY_CHARS),
+          });
+          goalStarted = true;
+        } catch {
+          // Fall back to regular turn if native goal mode unavailable
         }
-        return;
+        const res = await sendSteerOrPrompt(engine, sessionId, objectiveText, { steer: false });
+        return { ...res, goalStarted };
       }
-      throw new Error(`Unsupported loop engine: ${engine}`);
+      throw new Error(`Unsupported engine: ${engine}`);
     },
 
-    async sendGoalUpdate(engine, sessionId, text, newGoal) {
+    async sendGoalUpdate(engine, sessionId, text, newGoal, fullObjective) {
+      if (engine === 'agy') {
+        const snap = await agyPost(`/sessions/${encodeURIComponent(sessionId)}/open`, { slim: true });
+        const clippedObj = String(fullObjective || newGoal || '').trim().slice(0, MAX_AGY_GOAL_CHARS);
+        if (snap.busy && snap.goal?.status === 'active') {
+          await agyPost(`/sessions/${encodeURIComponent(sessionId)}/goal`, {
+            action: 'update',
+            objective: clippedObj,
+          });
+          return { delivery: 'steered', goalSynced: true };
+        }
+        if (!snap.busy && snap.goal) {
+          await agyPost(`/sessions/${encodeURIComponent(sessionId)}/goal`, {
+            action: 'resume',
+            objective: clippedObj,
+          });
+          return { delivery: 'started', goalSynced: true };
+        }
+        const res = await sendSteerOrPrompt('agy', sessionId, text, { steer: true });
+        return { ...res, goalSynced: false };
+      }
       if (engine === 'codex') {
         let goalSynced = false;
         try {
           const gRes = await codexRequest('GET', `/api/sessions/${encodeURIComponent(sessionId)}/goal`);
           if (gRes?.goal && gRes.goal.status && gRes.goal.status !== 'completed') {
             await codexRequest('PATCH', `/api/sessions/${encodeURIComponent(sessionId)}/goal`, {
-              objective: String(newGoal || '').trim().slice(0, MAX_GOAL_RELAY_CHARS),
+              objective: String(fullObjective || newGoal || '').trim().slice(0, MAX_GOAL_RELAY_CHARS),
             });
             goalSynced = true;
           }
         } catch {
-          // Best-effort sync with native Codex Goal Mode; continue delivering prompt/steer.
+          // Best-effort sync with native Codex Goal Mode
         }
-        const sessionRes = await codexRequest('GET', `/api/sessions/${encodeURIComponent(sessionId)}`).catch(() => ({ session: {} }));
-        if (sessionRes?.session?.running) {
-          try {
-            await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/steer`, { text });
-            return { delivery: 'steered', goalSynced };
-          } catch {
-            await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/queue`, { text });
-            return { delivery: 'queued', goalSynced };
-          }
-        }
-        try {
-          await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/turns`, { text });
-          return { delivery: 'started', goalSynced };
-        } catch (err) {
-          if (err?.status === 409 || err?.code === 'turn_in_progress') {
-            await codexRequest('POST', `/api/sessions/${encodeURIComponent(sessionId)}/queue`, { text });
-            return { delivery: 'queued', goalSynced };
-          }
-          throw err;
-        }
+        const res = await sendSteerOrPrompt('codex', sessionId, text, { steer: true });
+        return { ...res, goalSynced };
       }
-      if (engine === 'agy') {
-        await agyPost(`/sessions/${encodeURIComponent(sessionId)}/open`, { slim: true });
-        try {
-          await agyPost(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
-            prompt: text,
-            enqueue: false,
-          });
-          return { delivery: 'started', goalSynced: false };
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.includes('409') || msg.toLowerCase().includes('busy') || msg.toLowerCase().includes('progress')) {
-            await agyPost(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
-              prompt: text,
-              enqueue: true,
-            });
-            return { delivery: 'queued', goalSynced: false };
-          }
-          throw err;
-        }
-      }
-      throw new Error(`Unsupported loop engine: ${engine}`);
+      throw new Error(`Unsupported engine: ${engine}`);
     },
   };
 }
@@ -422,263 +537,225 @@ function updateWorkerInList(workers, engine, id, patch) {
   ));
 }
 
-export function createLoopEngine({ workspaceRoot, clients = createDefaultClients(), pollIntervalMs = 4000 } = {}) {
-  const inFlight = new Set();
-  let timer = null;
-
-  async function relayDevToAudit(taskId, task, devState) {
-    const loop = task.loop;
-    const hash = textHash(devState.latestText);
-    const msg = buildAuditHandoffMessage(loop, devState.latestText, task.goal);
-    await clients.sendMessage(loop.auditEngine, loop.auditSessionId, msg);
-    const now = Date.now();
-    return mutateCollabTask(taskId, (cur) => {
-      if (!cur.loop) return null;
-      const history = [
-        ...(cur.loop.history || []),
-        {
-          round: cur.loop.round,
-          from: 'dev',
-          to: 'audit',
-          at: now,
-          snippet: makeSnippet(devState.latestText),
-        },
-      ].slice(-30);
-      let workers = updateWorkerInList(cur.workers, cur.loop.devEngine, cur.loop.devSessionId, {
-        status: 'done',
-        summary: `第 ${cur.loop.round} 轮开发完成，已交审计`,
-      });
-      workers = updateWorkerInList(workers, cur.loop.auditEngine, cur.loop.auditSessionId, {
-        status: 'running',
-        summary: `第 ${cur.loop.round} 轮对抗审计中`,
-      });
-      return {
-        ...cur,
-        status: 'active',
-        workers,
-        loop: {
-          ...cur.loop,
-          enabled: true,
-          state: 'waiting_audit',
-          lastDevHash: hash,
-          lastRelayAt: now,
-          lastError: null,
-          lastSummary: `第 ${cur.loop.round}/${cur.loop.maxRounds} 轮 · 已自动转交审计方，等待审计结论`,
-          history,
-        },
-      };
-    }, workspaceRoot);
+function resolvePair(task) {
+  if (task.loop?.devSessionId && task.loop?.auditSessionId) {
+    return {
+      devEngine: task.loop.devEngine,
+      devSessionId: task.loop.devSessionId,
+      auditEngine: task.loop.auditEngine,
+      auditSessionId: task.loop.auditSessionId,
+      round: task.loop.round || 1,
+      maxRounds: task.loop.maxRounds || 20,
+      auditPrompt: task.loop.auditPrompt || DEFAULT_AUDIT_PROMPT,
+      fixPrompt: task.loop.fixPrompt || DEFAULT_FIX_PROMPT,
+      passMarker: task.loop.passMarker || '[AUDIT_PASS]',
+      blockedMarker: task.loop.blockedMarker || '[AUDIT_BLOCKED]',
+    };
   }
+  const devEngine = task.leadEngine || 'agy';
+  const devSessionId = task.leadSessionId || '';
+  const auditor = (task.workers || []).find(
+    (w) => (w.engine === 'codex' || w.engine === 'agy') && !(w.engine === devEngine && w.id === devSessionId),
+  );
+  if (!devSessionId || !auditor) {
+    throw Object.assign(new Error('Task does not have both developer and auditor sessions bound'), {
+      status: 400,
+      code: 'peer_not_configured',
+    });
+  }
+  return {
+    devEngine,
+    devSessionId,
+    auditEngine: auditor.engine,
+    auditSessionId: auditor.id,
+    round: 1,
+    maxRounds: 20,
+    auditPrompt: DEFAULT_AUDIT_PROMPT,
+    fixPrompt: DEFAULT_FIX_PROMPT,
+    passMarker: '[AUDIT_PASS]',
+    blockedMarker: '[AUDIT_BLOCKED]',
+  };
+}
 
-  async function relayAuditDecision(taskId, task, auditState, { forceSend = false } = {}) {
-    const loop = task.loop;
-    const hash = textHash(auditState.latestText);
-    const verdict = detectAuditVerdict(auditState.latestText, loop.passMarker, loop.blockedMarker);
+export function createLoopEngine({ workspaceRoot, clients = createDefaultClients() } = {}) {
+  async function sendPeerMessage(taskId, body = {}) {
+    const task = getCollabTask(taskId, workspaceRoot);
+    if (!task) {
+      throw Object.assign(new Error('Collab task not found'), { status: 404, code: 'not_found' });
+    }
+    const to = body.to === 'dev' ? 'dev' : (body.to === 'audit' ? 'audit' : '');
+    if (!to) {
+      throw Object.assign(new Error('to must be "audit" or "dev"'), { status: 400, code: 'invalid_param' });
+    }
+    const rawMsg = String(body.message || '').trim();
+    if (!rawMsg) {
+      throw Object.assign(new Error('message is required'), { status: 400, code: 'empty_message' });
+    }
+    const pair = resolvePair(task);
     const now = Date.now();
 
-    if (verdict === 'passed' && !forceSend) {
-      return mutateCollabTask(taskId, (cur) => {
-        if (!cur.loop) return null;
+    if (to === 'audit') {
+      const steer = body.steer === true;
+      const msg = body.raw === true
+        ? clipForRelay(rawMsg)
+        : buildAuditHandoffMessage(pair, rawMsg, task.goal, taskId);
+      const sendRes = await clients.sendMessage(pair.auditEngine, pair.auditSessionId, msg, { steer });
+      const delivery = sendRes?.delivery || 'sent';
+      const hash = textHash(rawMsg);
+      const updated = mutateCollabTask(taskId, (cur) => {
+        const baseLoop = cur.loop || {
+          mode: 'cli_peer',
+          enabled: false,
+          devGoalMode: false,
+          state: 'cli_active',
+          ...pair,
+          lastDevHash: '',
+          lastAuditHash: '',
+          lastRelayAt: null,
+          lastSummary: '',
+          lastError: null,
+          history: [],
+        };
         const history = [
-          ...(cur.loop.history || []),
-          { round: cur.loop.round, from: 'audit', to: 'done', at: now, snippet: makeSnippet(auditState.latestText) },
-        ].slice(-30);
-        let workers = updateWorkerInList(cur.workers, cur.loop.auditEngine, cur.loop.auditSessionId, {
-          status: 'done',
-          summary: `第 ${cur.loop.round} 轮验收通过 (${cur.loop.passMarker})`,
+          ...(baseLoop.history || []),
+          {
+            round: baseLoop.round,
+            from: 'dev',
+            to: 'audit',
+            at: now,
+            snippet: makeSnippet(rawMsg),
+          },
+        ].slice(-50);
+        const workers = updateWorkerInList(cur.workers, pair.auditEngine, pair.auditSessionId, {
+          status: 'running',
+          summary: `第 ${baseLoop.round} 轮独立审计中（CLI 实时送审）`,
         });
-        workers = updateWorkerInList(workers, cur.loop.devEngine, cur.loop.devSessionId, { status: 'done' });
         return {
           ...cur,
-          status: 'done',
+          status: 'active',
           workers,
           loop: {
-            ...cur.loop,
+            ...baseLoop,
+            mode: 'cli_peer',
             enabled: false,
-            state: 'passed',
-            lastAuditHash: hash,
+            state: 'cli_active',
+            lastDevHash: hash,
             lastRelayAt: now,
             lastError: null,
-            lastSummary: `第 ${cur.loop.round}/${cur.loop.maxRounds} 轮 · 审计通过（${cur.loop.passMarker}），自动闭环完成`,
+            lastSummary: `第 ${baseLoop.round} 轮 · 开发方已通过 CLI 送审，审计与开发并行推进中`,
             history,
           },
         };
       }, workspaceRoot);
+      return { task: updated, to: 'audit', delivery, round: updated.loop?.round ?? pair.round };
     }
 
-    if (verdict === 'blocked' && !forceSend) {
-      return mutateCollabTask(taskId, (cur) => {
-        if (!cur.loop) return null;
-        const history = [
-          ...(cur.loop.history || []),
-          { round: cur.loop.round, from: 'audit', to: 'blocked', at: now, snippet: makeSnippet(auditState.latestText) },
-        ].slice(-30);
-        const workers = updateWorkerInList(cur.workers, cur.loop.auditEngine, cur.loop.auditSessionId, {
-          status: 'blocked',
-          summary: `第 ${cur.loop.round} 轮遇阻塞 (${cur.loop.blockedMarker})`,
-        });
-        return {
-          ...cur,
-          status: 'review',
-          workers,
-          loop: {
-            ...cur.loop,
-            enabled: false,
-            state: 'blocked',
-            lastAuditHash: hash,
-            lastRelayAt: now,
-            lastError: null,
-            lastSummary: `第 ${cur.loop.round}/${cur.loop.maxRounds} 轮 · 审计标记阻塞（${cur.loop.blockedMarker}），请人工拍板`,
-            history,
-          },
-        };
-      }, workspaceRoot);
+    // to === 'dev'
+    const rawVerdict = String(body.verdict || '').trim().toLowerCase();
+    let verdict = 'fix';
+    if (rawVerdict === 'pass' || rawVerdict === 'passed') verdict = 'pass';
+    else if (rawVerdict === 'blocked') verdict = 'blocked';
+    else if (rawVerdict === 'fix' || rawVerdict === 'needs_fix') verdict = 'fix';
+    else {
+      const detected = detectAuditVerdict(rawMsg, pair.passMarker, pair.blockedMarker);
+      verdict = detected === 'passed' ? 'pass' : (detected === 'blocked' ? 'blocked' : 'fix');
     }
 
-    if (loop.round >= loop.maxRounds && !forceSend) {
-      return mutateCollabTask(taskId, (cur) => {
-        if (!cur.loop) return null;
-        const workers = updateWorkerInList(cur.workers, cur.loop.auditEngine, cur.loop.auditSessionId, {
-          status: 'review',
-          summary: `第 ${cur.loop.round} 轮审计完成（达轮次上限）`,
-        });
-        return {
-          ...cur,
-          status: 'review',
-          workers,
-          loop: {
-            ...cur.loop,
-            enabled: false,
-            state: 'max_rounds',
-            lastAuditHash: hash,
-            lastRelayAt: now,
-            lastError: null,
-            lastSummary: `已达最大轮次（${cur.loop.round}/${cur.loop.maxRounds}），可增加轮次后继续`,
-          },
-        };
-      }, workspaceRoot);
-    }
+    const steer = body.steer !== false; // default true so audit feedback never interrupts running dev
+    const nextRound = verdict === 'fix' ? pair.round + 1 : pair.round;
+    const msg = body.raw === true
+      ? clipForRelay(rawMsg)
+      : buildFixHandoffMessage(pair, nextRound, rawMsg, task.goal, taskId, verdict);
 
-    const nextRound = loop.round + 1;
-    const msg = buildFixHandoffMessage(loop, nextRound, auditState.latestText, task.goal);
-    await clients.sendMessage(loop.devEngine, loop.devSessionId, msg);
-    return mutateCollabTask(taskId, (cur) => {
-      if (!cur.loop) return null;
+    const sendRes = await clients.sendMessage(pair.devEngine, pair.devSessionId, msg, { steer });
+    const delivery = sendRes?.delivery || (steer ? 'steered' : 'sent');
+    const hash = textHash(rawMsg);
+
+    const updated = mutateCollabTask(taskId, (cur) => {
+      const baseLoop = cur.loop || {
+        mode: 'cli_peer',
+        enabled: false,
+        devGoalMode: false,
+        state: 'cli_active',
+        ...pair,
+        lastDevHash: '',
+        lastAuditHash: '',
+        lastRelayAt: null,
+        lastSummary: '',
+        lastError: null,
+        history: [],
+      };
+      const histTo = verdict === 'pass' ? 'done' : (verdict === 'blocked' ? 'blocked' : 'dev');
       const history = [
-        ...(cur.loop.history || []),
-        { round: cur.loop.round, from: 'audit', to: 'dev', at: now, snippet: makeSnippet(auditState.latestText) },
-      ].slice(-30);
-      let workers = updateWorkerInList(cur.workers, cur.loop.auditEngine, cur.loop.auditSessionId, {
-        status: 'review',
-        summary: `第 ${cur.loop.round} 轮发现问题，已打回修改`,
-      });
-      workers = updateWorkerInList(workers, cur.loop.devEngine, cur.loop.devSessionId, {
-        status: 'running',
-        summary: `第 ${nextRound} 轮按审计意见整改中`,
-      });
+        ...(baseLoop.history || []),
+        {
+          round: baseLoop.round,
+          from: 'audit',
+          to: histTo,
+          at: now,
+          snippet: makeSnippet(rawMsg),
+        },
+      ].slice(-50);
+
+      let workers = cur.workers;
+      if (verdict === 'pass') {
+        workers = updateWorkerInList(workers, pair.auditEngine, pair.auditSessionId, {
+          status: 'done',
+          summary: `第 ${baseLoop.round} 轮验收通过 (PASS)`,
+        });
+        workers = updateWorkerInList(workers, pair.devEngine, pair.devSessionId, {
+          status: 'done',
+          summary: `第 ${baseLoop.round} 轮已通过审计签收`,
+        });
+      } else if (verdict === 'blocked') {
+        workers = updateWorkerInList(workers, pair.auditEngine, pair.auditSessionId, {
+          status: 'blocked',
+          summary: `第 ${baseLoop.round} 轮标记硬阻塞待人工拍板`,
+        });
+      } else {
+        workers = updateWorkerInList(workers, pair.auditEngine, pair.auditSessionId, {
+          status: 'review',
+          summary: `第 ${baseLoop.round} 轮审计意见已实时回传开发方`,
+        });
+        workers = updateWorkerInList(workers, pair.devEngine, pair.devSessionId, {
+          status: 'running',
+          summary: `第 ${nextRound} 轮按审计意见并行整改中`,
+        });
+      }
+
+      const nextState = verdict === 'pass' ? 'passed' : (verdict === 'blocked' ? 'blocked' : 'cli_active');
+      const nextStatus = verdict === 'pass' ? 'done' : (verdict === 'blocked' ? 'review' : 'active');
+      const deliveryTag = delivery === 'steered' ? '实时插话' : (delivery === 'queued' ? '排队送达' : '已送达');
+      const summary = verdict === 'pass'
+        ? `第 ${baseLoop.round} 轮 · 审计签收通过 (PASS)，已通知开发方`
+        : verdict === 'blocked'
+          ? `第 ${baseLoop.round} 轮 · 审计标记阻塞，等待人工拍板`
+          : `第 ${nextRound} 轮 · 审计意见已${deliveryTag}开发方并行整改`;
+
       return {
         ...cur,
-        status: 'active',
+        status: nextStatus,
         workers,
         loop: {
-          ...cur.loop,
-          enabled: true,
+          ...baseLoop,
+          mode: 'cli_peer',
+          enabled: false,
           round: nextRound,
-          maxRounds: Math.max(cur.loop.maxRounds, nextRound),
-          state: 'waiting_dev',
+          maxRounds: Math.max(baseLoop.maxRounds || 20, nextRound),
+          state: nextState,
           lastAuditHash: hash,
           lastRelayAt: now,
           lastError: null,
-          lastSummary: `第 ${nextRound}/${Math.max(cur.loop.maxRounds, nextRound)} 轮 · 已将审计问题发回开发方整改`,
+          lastSummary: summary,
           history,
         },
       };
     }, workspaceRoot);
+
+    return { task: updated, to: 'dev', verdict, delivery, round: updated.loop?.round ?? nextRound };
   }
 
-  async function tickTask(taskId) {
-    if (inFlight.has(taskId)) return null;
-    const task = getCollabTask(taskId, workspaceRoot);
-    if (!task?.loop || !task.loop.enabled) return task;
-    if (task.loop.state !== 'waiting_dev' && task.loop.state !== 'waiting_audit') return task;
-
-    inFlight.add(taskId);
-    try {
-      const loop = task.loop;
-      if (loop.state === 'waiting_dev') {
-        const dev = await clients.readSession(loop.devEngine, loop.devSessionId);
-        if (dev.needsApproval) {
-          return mutateCollabTask(taskId, (cur) => cur.loop ? ({
-            ...cur,
-            loop: { ...cur.loop, enabled: false, state: 'paused', lastSummary: '开发方等待审批，自动闭环已暂停' },
-          }) : null, workspaceRoot);
-        }
-        if (dev.error) {
-          return mutateCollabTask(taskId, (cur) => cur.loop ? ({
-            ...cur,
-            loop: { ...cur.loop, enabled: false, state: 'error', lastError: dev.error, lastSummary: '开发方运行出错，自动闭环已暂停' },
-          }) : null, workspaceRoot);
-        }
-        if (!dev.loaded || dev.running) {
-          const desiredSummary = dev.running && dev.goalActive
-            ? `第 ${loop.round}/${loop.maxRounds} 轮 · 开发方目标模式运行中，待目标暂停或完成后自动转交审计`
-            : (loop.lastError ? `第 ${loop.round}/${loop.maxRounds} 轮 · 等待开发方完成后自动转交审计` : loop.lastSummary);
-          if (loop.lastError || desiredSummary !== loop.lastSummary) {
-            return mutateCollabTask(taskId, (cur) => cur.loop ? ({
-              ...cur,
-              loop: { ...cur.loop, lastError: null, lastSummary: desiredSummary },
-            }) : null, workspaceRoot);
-          }
-          return task;
-        }
-        const hash = textHash(dev.latestText);
-        if (!hash || hash === loop.lastDevHash) return task;
-        return await relayDevToAudit(taskId, task, dev);
-      }
-
-      if (loop.state === 'waiting_audit') {
-        const audit = await clients.readSession(loop.auditEngine, loop.auditSessionId);
-        if (audit.needsApproval) {
-          return mutateCollabTask(taskId, (cur) => cur.loop ? ({
-            ...cur,
-            loop: { ...cur.loop, enabled: false, state: 'paused', lastSummary: '审计方等待审批，自动闭环已暂停' },
-          }) : null, workspaceRoot);
-        }
-        if (audit.error) {
-          return mutateCollabTask(taskId, (cur) => cur.loop ? ({
-            ...cur,
-            loop: { ...cur.loop, enabled: false, state: 'error', lastError: audit.error, lastSummary: '审计方运行出错，自动闭环已暂停' },
-          }) : null, workspaceRoot);
-        }
-        if (!audit.loaded || audit.running) {
-          if (loop.lastError) {
-            return mutateCollabTask(taskId, (cur) => cur.loop ? ({
-              ...cur,
-              loop: { ...cur.loop, lastError: null },
-            }) : null, workspaceRoot);
-          }
-          return task;
-        }
-        const hash = textHash(audit.latestText);
-        if (!hash || hash === loop.lastAuditHash) return task;
-        return await relayAuditDecision(taskId, task, audit);
-      }
-      return task;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      try {
-        mutateCollabTask(taskId, (cur) => cur.loop ? ({
-          ...cur,
-          loop: { ...cur.loop, lastError: msg },
-        }) : null, workspaceRoot);
-      } catch { /* ignore */ }
-      return null;
-    } finally {
-      inFlight.delete(taskId);
-    }
-  }
-
-  async function configureLoop(taskId, opts) {
+  async function configureLoop(taskId, opts = {}) {
     const task = getCollabTask(taskId, workspaceRoot);
     if (!task) {
       throw Object.assign(new Error('Collab task not found'), { status: 404, code: 'not_found' });
@@ -694,33 +771,36 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
       throw Object.assign(new Error('Developer and auditor sessions must be different'), { status: 400, code: 'invalid_param' });
     }
 
-    const startPhase = ['waiting_dev', 'waiting_audit', 'relay_dev_now', 'relay_audit_now', 'paused'].includes(opts.startPhase)
-      ? opts.startPhase
-      : 'waiting_dev';
-    const maxRounds = Math.min(200, Math.max(1, Math.trunc(Number(opts.maxRounds) || 5)));
-
-    // Snapshot existing hashes safely so we don't accidentally re-forward stale turns when attaching mid-run
+    const enableDevGoal = opts.enableDevGoal !== false;
     const [devState, auditState] = await Promise.all([
       clients.readSession(devEngine, devSessionId).catch(() => null),
       clients.readSession(auditEngine, auditSessionId).catch(() => null),
     ]);
 
-    const initialState = startPhase === 'paused'
-      ? 'paused'
-      : (startPhase === 'waiting_audit' || startPhase === 'relay_audit_now')
-        ? 'waiting_audit'
-        : 'waiting_dev';
-
-    // When waiting_dev on a brand-new or running session, record any pre-existing stale dev text hash
-    // so only the newly completed turn triggers relay. If dev is idle and user chose waiting_dev, keep
-    // lastDevHash = '' only if it's a fresh launch; if attaching an already-idle session with text, snapshot
-    // unless startPhase === 'relay_dev_now'.
-    const lastDevHash = startPhase === 'relay_dev_now'
-      ? ''
-      : (devState?.latestText && (devState.running || opts.attachExisting) ? textHash(devState.latestText) : '');
-    const lastAuditHash = startPhase === 'relay_audit_now'
-      ? ''
-      : (auditState?.latestText ? textHash(auditState.latestText) : '');
+    const loopDraft = {
+      mode: 'cli_peer',
+      enabled: false,
+      devGoalMode: enableDevGoal,
+      state: 'cli_active',
+      devEngine,
+      devSessionId,
+      auditEngine,
+      auditSessionId,
+      round: 1,
+      maxRounds: Math.min(200, Math.max(1, Math.trunc(Number(opts.maxRounds) || 20))),
+      auditPrompt: typeof opts.auditPrompt === 'string' && opts.auditPrompt.trim() ? opts.auditPrompt.trim() : DEFAULT_AUDIT_PROMPT,
+      fixPrompt: typeof opts.fixPrompt === 'string' && opts.fixPrompt.trim() ? opts.fixPrompt.trim() : DEFAULT_FIX_PROMPT,
+      passMarker: typeof opts.passMarker === 'string' && opts.passMarker.trim() ? opts.passMarker.trim() : '[AUDIT_PASS]',
+      blockedMarker: typeof opts.blockedMarker === 'string' && opts.blockedMarker.trim() ? opts.blockedMarker.trim() : '[AUDIT_BLOCKED]',
+      lastDevHash: devState?.latestText ? textHash(devState.latestText) : '',
+      lastAuditHash: auditState?.latestText ? textHash(auditState.latestText) : '',
+      lastRelayAt: null,
+      lastSummary: enableDevGoal
+        ? '双边 CLI 实时协作中 · 开发方目标模式推进，阶段成果主动送审不中断开发'
+        : '双边 CLI 实时协作中 · 开发与审计通过 collab-task send 互发消息',
+      lastError: null,
+      history: [],
+    };
 
     let updated = mutateCollabTask(taskId, (cur) => {
       const workers = [...(cur.workers || [])];
@@ -741,52 +821,28 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
         });
       };
       ensureParticipant(devEngine, devSessionId, 'dev', devState?.title || '开发');
-      ensureParticipant(auditEngine, auditSessionId, 'auditor', auditState?.title || '对抗审计');
-
-      const summary = initialState === 'paused'
-        ? '已绑定双核闭环（当前暂停）'
-        : initialState === 'waiting_audit'
-          ? `第 1/${maxRounds} 轮 · 等待审计方完成对抗测试`
-          : `第 1/${maxRounds} 轮 · 等待开发方完成后自动转交审计`;
+      ensureParticipant(auditEngine, auditSessionId, 'auditor', auditState?.title || '独立审计');
 
       return {
         ...cur,
-        status: initialState === 'paused' ? cur.status : 'active',
+        status: 'active',
         workers,
-        loop: {
-          enabled: initialState !== 'paused',
-          state: initialState,
-          devEngine,
-          devSessionId,
-          auditEngine,
-          auditSessionId,
-          round: 1,
-          maxRounds,
-          auditPrompt: typeof opts.auditPrompt === 'string' && opts.auditPrompt.trim() ? opts.auditPrompt.trim() : DEFAULT_AUDIT_PROMPT,
-          fixPrompt: typeof opts.fixPrompt === 'string' && opts.fixPrompt.trim() ? opts.fixPrompt.trim() : DEFAULT_FIX_PROMPT,
-          passMarker: typeof opts.passMarker === 'string' && opts.passMarker.trim() ? opts.passMarker.trim() : '[AUDIT_PASS]',
-          blockedMarker: typeof opts.blockedMarker === 'string' && opts.blockedMarker.trim() ? opts.blockedMarker.trim() : '[AUDIT_BLOCKED]',
-          lastDevHash,
-          lastAuditHash,
-          lastRelayAt: null,
-          lastSummary: summary,
-          lastError: null,
-          history: cur.loop?.history || [],
-        },
+        loop: loopDraft,
       };
     }, workspaceRoot);
 
-    if (startPhase === 'relay_dev_now') {
-      if (!devState?.latestText) {
-        throw Object.assign(new Error('开发方会话目前还没有可转发的回复内容'), { status: 400, code: 'empty_output' });
+    if (opts.launchDev && updated.goal) {
+      const devObj = buildDevObjectiveWithProtocol(taskId, loopDraft, updated.goal);
+      if (typeof clients.startGoalOrPrompt === 'function') {
+        await clients.startGoalOrPrompt(devEngine, devSessionId, devObj, { enableGoal: enableDevGoal });
+      } else {
+        await clients.sendMessage(devEngine, devSessionId, devObj, { steer: false });
       }
-      updated = await relayDevToAudit(taskId, updated, devState);
-    } else if (startPhase === 'relay_audit_now') {
-      if (!auditState?.latestText) {
-        throw Object.assign(new Error('审计方会话目前还没有可回传的审计内容'), { status: 400, code: 'empty_output' });
-      }
-      updated = await relayAuditDecision(taskId, updated, auditState, { forceSend: true });
+    } else if (opts.notifyPeers) {
+      const briefing = buildBindBriefingMessage(taskId, loopDraft, updated.goal);
+      await clients.sendMessage(devEngine, devSessionId, briefing, { steer: true });
     }
+
     return updated;
   }
 
@@ -804,20 +860,16 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
     const targetSessionId = task.loop?.devSessionId || task.leadSessionId || '';
     let delivery = 'saved_only';
     let goalSynced = false;
-    let devHashAfterSync = null;
 
     if (syncToDev && nextGoal && targetSessionId && (targetEngine === 'codex' || targetEngine === 'agy')) {
-      const devBefore = await clients.readSession(targetEngine, targetSessionId).catch(() => null);
-      if (devBefore?.latestText) {
-        devHashAfterSync = textHash(devBefore.latestText);
-      }
-      const msg = buildGoalUpdateMessage(nextGoal, task.loop?.round ?? null, task.loop?.maxRounds ?? null);
+      const msg = buildGoalUpdateMessage(nextGoal, task.loop?.round ?? null, task.loop ? taskId : '');
+      const fullObjective = task.loop ? buildDevObjectiveWithProtocol(taskId, task.loop, nextGoal) : nextGoal;
       if (typeof clients.sendGoalUpdate === 'function') {
-        const res = await clients.sendGoalUpdate(targetEngine, targetSessionId, msg, nextGoal);
+        const res = await clients.sendGoalUpdate(targetEngine, targetSessionId, msg, nextGoal, fullObjective);
         delivery = res?.delivery || 'sent';
         goalSynced = Boolean(res?.goalSynced);
       } else {
-        await clients.sendMessage(targetEngine, targetSessionId, msg);
+        await clients.sendMessage(targetEngine, targetSessionId, msg, { steer: true });
         delivery = 'sent';
       }
     }
@@ -833,10 +885,7 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
 
     const updated = mutateCollabTask(taskId, (cur) => {
       if (!cur.loop) {
-        return {
-          ...cur,
-          goal: nextGoal,
-        };
+        return { ...cur, goal: nextGoal };
       }
       const history = [
         ...(cur.loop.history || []),
@@ -847,23 +896,23 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
           at: now,
           snippet: `${deliveryNote}：${makeSnippet(nextGoal || '（已清空目标）')}`,
         },
-      ].slice(-30);
+      ].slice(-50);
       const workers = syncToDev && nextGoal
         ? updateWorkerInList(cur.workers, cur.loop.devEngine, cur.loop.devSessionId, {
             status: 'running',
             summary: `第 ${cur.loop.round} 轮按新目标推进中`,
           })
         : cur.workers;
-      const shouldSnapshotHash = syncToDev && nextGoal && cur.loop.state === 'waiting_dev' && devHashAfterSync;
       return {
         ...cur,
         goal: nextGoal,
         workers,
         loop: {
           ...cur.loop,
-          lastDevHash: shouldSnapshotHash ? devHashAfterSync : cur.loop.lastDevHash,
+          mode: 'cli_peer',
+          enabled: false,
           lastError: null,
-          lastSummary: `第 ${cur.loop.round}/${cur.loop.maxRounds} 轮 · ${deliveryNote}`,
+          lastSummary: `第 ${cur.loop.round} 轮 · ${deliveryNote}`,
           history,
         },
       };
@@ -872,19 +921,34 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
     return { task: updated, delivery, goalSynced };
   }
 
-  async function controlLoop(taskId, body) {
+  async function controlLoop(taskId, body = {}) {
     const task = getCollabTask(taskId, workspaceRoot);
     if (!task) {
       throw Object.assign(new Error('Collab task not found'), { status: 404, code: 'not_found' });
     }
     if (!task.loop) {
-      throw Object.assign(new Error('This task has no adversarial loop configured'), { status: 400, code: 'loop_not_configured' });
+      throw Object.assign(new Error('This task has no dual-core collaboration configured'), { status: 400, code: 'loop_not_configured' });
     }
     const action = String(body?.action || 'update');
     if (action === 'pause') {
       return mutateCollabTask(taskId, (cur) => cur.loop ? ({
         ...cur,
-        loop: { ...cur.loop, enabled: false, state: 'paused', lastError: null, lastSummary: `第 ${cur.loop.round}/${cur.loop.maxRounds} 轮 · 已手动暂停` },
+        status: 'paused',
+        loop: { ...cur.loop, enabled: false, state: 'paused', lastError: null, lastSummary: `第 ${cur.loop.round} 轮 · 协作已暂停` },
+      }) : null, workspaceRoot);
+    }
+    if (action === 'resume') {
+      return mutateCollabTask(taskId, (cur) => cur.loop ? ({
+        ...cur,
+        status: 'active',
+        loop: { ...cur.loop, mode: 'cli_peer', enabled: false, state: 'cli_active', lastError: null, lastSummary: `第 ${cur.loop.round} 轮 · 双边 CLI 实时协作中` },
+      }) : null, workspaceRoot);
+    }
+    if (action === 'mark_passed') {
+      return mutateCollabTask(taskId, (cur) => cur.loop ? ({
+        ...cur,
+        status: 'done',
+        loop: { ...cur.loop, enabled: false, state: 'passed', lastError: null, lastSummary: `第 ${cur.loop.round} 轮 · 已标记验收通过` },
       }) : null, workspaceRoot);
     }
     if (action === 'stop') {
@@ -897,15 +961,14 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
     if (action === 'update') {
       let updated = mutateCollabTask(taskId, (cur) => {
         if (!cur.loop) return null;
-        const maxRounds = body.maxRounds !== undefined
-          ? Math.min(200, Math.max(cur.loop.round, Math.trunc(Number(body.maxRounds) || cur.loop.maxRounds)))
-          : cur.loop.maxRounds;
         return {
           ...cur,
           ...(typeof body.goal === 'string' && !body.syncToDev ? { goal: body.goal.trim().slice(0, MAX_GOAL_RELAY_CHARS) } : {}),
           loop: {
             ...cur.loop,
-            maxRounds,
+            mode: 'cli_peer',
+            enabled: false,
+            ...(body.devGoalMode !== undefined ? { devGoalMode: Boolean(body.devGoalMode) } : {}),
             auditPrompt: typeof body.auditPrompt === 'string' && body.auditPrompt.trim() ? body.auditPrompt.trim() : cur.loop.auditPrompt,
             fixPrompt: typeof body.fixPrompt === 'string' && body.fixPrompt.trim() ? body.fixPrompt.trim() : cur.loop.fixPrompt,
             passMarker: typeof body.passMarker === 'string' && body.passMarker.trim() ? body.passMarker.trim() : cur.loop.passMarker,
@@ -919,76 +982,40 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
       }
       return updated;
     }
-    if (action === 'resume') {
-      const targetPhase = body.phase === 'waiting_audit' || body.phase === 'waiting_dev'
-        ? body.phase
-        : (task.loop.history?.at(-1)?.to === 'audit' ? 'waiting_audit' : 'waiting_dev');
-      const nextMax = body.maxRounds !== undefined
-        ? Math.min(200, Math.max(task.loop.round, Math.trunc(Number(body.maxRounds) || task.loop.maxRounds)))
-        : (task.loop.state === 'max_rounds' ? Math.min(200, task.loop.maxRounds + 3) : task.loop.maxRounds);
-      const updated = mutateCollabTask(taskId, (cur) => cur.loop ? ({
-        ...cur,
-        status: 'active',
-        loop: {
-          ...cur.loop,
-          enabled: true,
-          state: targetPhase,
-          maxRounds: nextMax,
-          lastError: null,
-          lastSummary: targetPhase === 'waiting_audit'
-            ? `第 ${cur.loop.round}/${nextMax} 轮 · 已恢复，等待审计方完成`
-            : `第 ${cur.loop.round}/${nextMax} 轮 · 已恢复，等待开发方完成`,
-        },
-      }) : null, workspaceRoot);
-      void tickTask(taskId);
-      return updated;
-    }
     if (action === 'relay_now') {
-      const direction = body.direction === 'audit_to_dev' || body.direction === 'dev_to_audit'
-        ? body.direction
-        : (task.loop.state === 'waiting_audit' ? 'audit_to_dev' : 'dev_to_audit');
+      const direction = body.direction === 'audit_to_dev' ? 'audit_to_dev' : 'dev_to_audit';
       if (direction === 'dev_to_audit') {
         const dev = await clients.readSession(task.loop.devEngine, task.loop.devSessionId);
-        if (dev.running) {
-          throw Object.assign(new Error('开发方仍在运行中，请等待本轮完成后交接'), { status: 409, code: 'session_running' });
-        }
         if (!dev.latestText) {
-          throw Object.assign(new Error('开发方暂无可转发的回复内容'), { status: 400, code: 'empty_output' });
+          throw Object.assign(new Error('开发方暂无可送审的回复内容'), { status: 400, code: 'empty_output' });
         }
-        return await relayDevToAudit(taskId, task, dev);
+        const res = await sendPeerMessage(taskId, { to: 'audit', message: dev.latestText });
+        return res.task;
       }
       const audit = await clients.readSession(task.loop.auditEngine, task.loop.auditSessionId);
-      if (audit.running) {
-        throw Object.assign(new Error('审计方仍在运行中，请等待本轮完成后交接'), { status: 409, code: 'session_running' });
-      }
       if (!audit.latestText) {
         throw Object.assign(new Error('审计方暂无可回传的审计意见'), { status: 400, code: 'empty_output' });
       }
-      return await relayAuditDecision(taskId, task, audit, { forceSend: Boolean(body.forceSend) });
+      const res = await sendPeerMessage(taskId, {
+        to: 'dev',
+        message: audit.latestText,
+        steer: true,
+        ...(body.forceSend ? { verdict: 'fix' } : {}),
+      });
+      return res.task;
     }
     throw Object.assign(new Error(`Unknown loop action: ${action}`), { status: 400, code: 'invalid_param' });
   }
 
+  // Platform polling auto-loop has been intentionally retired in favor of bilateral CLI peer messaging.
+  async function tickTask(taskId) {
+    return getCollabTask(taskId, workspaceRoot);
+  }
   async function tickAll() {
-    const tasks = listCollabTasks(workspaceRoot);
-    const active = tasks.filter((t) => t.loop?.enabled && (t.loop.state === 'waiting_dev' || t.loop.state === 'waiting_audit'));
-    if (active.length === 0) return;
-    await Promise.allSettled(active.map((t) => tickTask(t.id)));
+    return listCollabTasks(workspaceRoot);
   }
-
-  function start() {
-    if (timer) return;
-    timer = setInterval(() => {
-      void tickAll();
-    }, pollIntervalMs);
-    if (typeof timer.unref === 'function') timer.unref();
-  }
-
-  function stop() {
-    if (!timer) return;
-    clearInterval(timer);
-    timer = null;
-  }
+  function start() { /* no-op: bilateral CLI peer collaboration does not poll */ }
+  function stop() { /* no-op */ }
 
   return {
     start,
@@ -998,5 +1025,6 @@ export function createLoopEngine({ workspaceRoot, clients = createDefaultClients
     configureLoop,
     controlLoop,
     updateTaskGoal,
+    sendPeerMessage,
   };
 }
