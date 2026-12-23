@@ -32,6 +32,10 @@ export interface AppConfig {
     url: string;
     gatewayFile: string;
   };
+  orca: {
+    url: string;
+    gatewayFile: string;
+  };
   codex: {
     bin: string;
     /** Set when Codex runs as its own user behind the relay (codex-console-codex.service). */
@@ -231,6 +235,11 @@ export function loadConfig(env: Env = process.env): AppConfig {
       agyUrl.username || agyUrl.password || agyUrl.pathname !== '/' || agyUrl.search || agyUrl.hash) {
     throw new ConfigError('CC_AGY_URL must be a loopback HTTP origin without credentials or a path');
   }
+  const orcaUrl = new URL(str(env, 'CC_ORCA_URL') ?? 'http://127.0.0.1:4099');
+  if (orcaUrl.protocol !== 'http:' || !isLoopbackHost(orcaUrl.hostname) ||
+      orcaUrl.username || orcaUrl.password || orcaUrl.pathname !== '/' || orcaUrl.search || orcaUrl.hash) {
+    throw new ConfigError('CC_ORCA_URL must be a loopback HTTP origin without credentials or a path');
+  }
   const workspaceRoot = path.resolve(expandHome(str(env, 'CC_WORKSPACE_ROOT') ?? '~/codex-workspace'));
   if (workspaceRoot === dataDir || workspaceRoot.startsWith(dataDir + path.sep) || dataDir.startsWith(workspaceRoot + path.sep)) {
     throw new ConfigError('CC_WORKSPACE_ROOT and CC_DATA_DIR must not contain each other');
@@ -293,6 +302,10 @@ export function loadConfig(env: Env = process.env): AppConfig {
     agy: {
       url: agyUrl.origin,
       gatewayFile: path.resolve(expandHome(str(env, 'CC_AGY_GATEWAY_FILE') ?? path.join(dataDir, 'agy', 'gateway.key'))),
+    },
+    orca: {
+      url: orcaUrl.origin,
+      gatewayFile: path.resolve(expandHome(str(env, 'CC_ORCA_GATEWAY_FILE') ?? path.join(dataDir, 'orca', 'gateway.key'))),
     },
     codex: {
       bin: expandHome(codexBin),

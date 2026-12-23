@@ -1,7 +1,7 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { extractMath, renderLatexToMathML, type MathSegment } from './mathMarkdown.js';
-import { workspaceCitation, workspaceFileLink, type MarkdownWorkspace } from './workspaceFileLink.js';
+import { messageFileLink, UNAVAILABLE_FILE, workspaceCitation, workspaceFileLink, type MarkdownWorkspace } from './workspaceFileLink.js';
 
 marked.setOptions({ gfm: true, breaks: false });
 
@@ -12,13 +12,15 @@ let currentWorkspace: MarkdownWorkspace | null = null;
 DOMPurify.addHook('uponSanitizeAttribute', (node, attr) => {
   const image = node.tagName === 'IMG' && attr.attrName === 'src';
   if (!currentWorkspace || !(image || (node.tagName === 'A' && attr.attrName === 'href'))) return;
-  const url = workspaceFileLink(attr.attrValue, currentWorkspace, image);
+  const url = image ? workspaceFileLink(attr.attrValue, currentWorkspace, true)
+    : messageFileLink(attr.attrValue, currentWorkspace);
   if (url !== null) attr.attrValue = url;
 });
 
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   if (node.tagName === 'A') {
-    node.setAttribute('target', '_blank');
+    if (node.getAttribute('href')?.startsWith(UNAVAILABLE_FILE)) node.removeAttribute('target');
+    else node.setAttribute('target', '_blank');
     node.setAttribute('rel', 'noopener noreferrer');
   }
   if (node.tagName === 'IMG') {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { workspaceCitation, workspaceFileLink } from '../web/src/workspaceFileLink.js';
+import { messageFileLink, UNAVAILABLE_FILE, workspaceCitation, workspaceFileLink } from '../web/src/workspaceFileLink.js';
+import { filePreviewSource } from '../web/src/filePreview.js';
 
 const workspace = { root: '/workspaces/团队', base: 'GLM 调优', sessionId: 'ses_child' };
 const report = 'GLM 调优/报告包/双机基线（0.32.0rc1）.docx';
@@ -9,6 +10,52 @@ function resolved(ref: string, image = false) {
 }
 
 describe('workspace links in conversation Markdown', () => {
+  it('supports non-Codex chats without sending foreign session IDs to the console', () => {
+    const ctx = { root:workspace.root, base:workspace.base, conversation:true };
+    const href = messageFileLink('../../codex-home/skills/demo/SKILL.md#介绍', ctx)!;
+    const src = filePreviewSource(href, 'https://console.example')!;
+    expect(src.path).toBe('GLM 调优/output/skills/demo/SKILL.md');
+    expect(src.sessionId).toBeUndefined();
+    expect(decodeURIComponent(src.fragment!)).toBe('#介绍');
+  });
+
+  it('keeps unresolved local paths out of browser routing and the file API', () => {
+    for (const ref of ['../../outside.md', '/home/me/report.zip', 'sandbox:/mnt/data/test.zip',
+      'file:///tmp/run.sh', '%2e%2e/%2e%2e/config.json', '../../codex-home/auth.json', '/workspaces/团队-other/notes.md']) {
+      const href = messageFileLink(ref, workspace)!;
+      expect(href.startsWith(UNAVAILABLE_FILE), ref).toBe(true);
+      expect(filePreviewSource(href,'https://console.example')).toMatchObject({unavailable:true,path:ref});
+    }
+    expect(messageFileLink('doc.md',{root:null,base:null})).toMatch(/^#cw-unavailable-file=/);
+    for (const ref of ['#heading','/s/ses_x','/api/files/download?path=report.zip','https://example.org/a.pdf',
+      '//example.org/a.md','mailto:test@example.org','javascript:alert(1)']) expect(messageFileLink(ref, workspace),ref).toBeNull();
+  });
+
+  it('resolves Skill docs only to session-local exports and preserves headings', () => {
+    const suffix = 'example/references/framework-and-kernel.md';
+    for (const prefix of ['../../codex-home/skills/', '/workspaces/codex-home/skills/']) {
+      const link = resolved(prefix + suffix + '#哪些工作可以改变');
+      expect(link.pathname).toBe('/api/files/view');
+      expect(link.searchParams.get('session')).toBe(workspace.sessionId);
+      expect(link.searchParams.get('path')).toBe('GLM 调优/output/skills/' + suffix);
+      expect(decodeURIComponent(link.hash)).toBe('#哪些工作可以改变');
+    }
+    expect(resolved('../../codex-home/skills/example/SKILL.md:12').hash).toBe('#L12');
+    expect(resolved('../codex-home/skills/example/SKILL.md').searchParams.get('path')).toBe('codex-home/skills/example/SKILL.md');
+    expect(resolved('output/算子与框架Skill变更.zip').pathname).toBe('/api/files/download');
+  });
+
+  it('keeps non-document files and traversal outside the Skill export mapping', () => {
+    const ref = '../../codex-home/skills/example/SKILL.md';
+    for (const invalid of ['../' + ref, '../../codex-home/auth.json', '../../codex-home/skills/example/secret.json',
+      '../../codex-home/skills/example/%2e%2e/other.md', '../../codex-home/skills/.hidden/key.md']) {
+      expect(workspaceFileLink(invalid, workspace)).toBeNull();
+    }
+    expect(workspaceFileLink(ref, workspace, true)).toBeNull();
+    expect(workspaceFileLink(ref, { ...workspace, sessionId: undefined })).toBeNull();
+    expect(workspaceFileLink(ref, { ...workspace, base: null })).toBeNull();
+  });
+
   it('downloads absolute and relative deliverables with their full names and the originating session', () => {
     for (const ref of [encodeURI(workspace.root + '/' + report), './报告包/双机基线（0.32.0rc1）.docx']) {
       const link = resolved(ref);

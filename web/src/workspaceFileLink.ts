@@ -5,6 +5,8 @@ export interface MarkdownWorkspace {
   base: string | null;
   sessionId?: string;
   codexCitations?: boolean;
+  // AGY and DSH have their own session IDs, not valid Codex audit IDs.
+  conversation?: boolean;
 }
 
 const PREVIEWABLE = /\.(?:pdf|txt|md|log|csv|tsv|json|toml|ya?ml|xml|ini|html?|css|[cm]?js|jsx?|tsx?|py|rs|go|java|c|h|cpp|sh|rb|php|sql|png|jpe?g|gif|webp|avif|bmp|ico|svg|mp[34]|m4[av]|mov|webm|og[agv]|mkv|wav|opus|aac|flac)$/i;
@@ -25,6 +27,35 @@ export function workspaceCitation(ref: string, workspace: MarkdownWorkspace): st
   const match = LINE_SUFFIX.exec(ref);
   if (!match || !LINE_FILE.test(ref.slice(0, match.index))) return null;
   return workspaceFileLink(ref, workspace);
+}
+
+// Historical replies sometimes link directly to the installation's sibling
+// codex-home. Only use exported Markdown under this conversation's output.
+// Never pass the original external path to the file API.
+function skillExport(path: string, root: string, base: string): string | null {
+  const relative = '../'.repeat(base.split('/').filter(Boolean).length + 1) + 'codex-home/skills/';
+  const absolute = root.replace(/\/+$/, '').replace(/\/[^/]+$/, '') + '/codex-home/skills/';
+  const prefix = path.startsWith(relative) ? relative : absolute;
+  if (!path.startsWith(prefix)) return null;
+  const suffix = path.slice(prefix.length);
+  const parts = suffix.split('/');
+  if (parts.length < 2 || parts.some(part => !part || part.startsWith('.') || part.includes('\\')) ||
+      !/\.md$/i.test(suffix)) return null;
+  return 'output/skills/' + suffix;
+}
+
+// Do not let unresolved local references become requests to the site's router.
+// A fragment keeps even modified clicks on the current page. The preview treats
+// the original string strictly as display text, never as an API path.
+export const UNAVAILABLE_FILE = '#cw-unavailable-file=';
+export function messageFileLink(ref: string, workspace: MarkdownWorkspace): string | null {
+  const href = workspaceFileLink(ref, workspace);
+  if (href || !ref || /^(?:[?#]|\/\/|\/api\/|[a-z][a-z\d+.-]*:\/\/[^/])/i.test(ref)) return href;
+  const path = ref.split(/[?#]/, 1)[0]!;
+  if (/^[a-z][a-z\d+.-]*:/i.test(path) && !/^(?:file:|sandbox:|[a-z]:[\\/])/i.test(path)) return null;
+  if (path.startsWith('/') && !/^\/(?:home|tmp|root|workspace|mnt|var|opt|Users|etc|codex-home)\//.test(path)
+      && !LINE_FILE.test(path.replace(LINE_SUFFIX, '')) && !path.includes('/../')) return null;
+  return UNAVAILABLE_FILE + encodeURIComponent(ref);
 }
 
 /** Resolve a Markdown file reference in the signed-in workspace's path namespace. */
@@ -49,13 +80,17 @@ export function workspaceFileLink(ref: string, workspace: MarkdownWorkspace, ima
   const root = workspace.root?.replace(/\\/g, '/');
   const windows = !!root && DRIVE.test(root);
   if (windows) path = path.replace(/\\/g, '/').replace(/^\/(?=[a-z]:\/)/i, '');
-  const line = workspace.codexCitations && !image && !fragment ? LINE_SUFFIX.exec(path) : null;
+  const skillLink = (workspace.sessionId || workspace.conversation) && path.includes('/codex-home/skills/');
+  const line = (workspace.codexCitations || skillLink) && !image && !fragment ? LINE_SUFFIX.exec(path) : null;
   if (line && LINE_FILE.test(path.slice(0, line.index))) {
     path = path.slice(0, line.index);
     fragment = '#L' + line[1] + (line[2] ? '-L' + line[2] : '');
   }
   if (/^[a-z][a-z0-9.+-]*:/i.test(path) && !(windows && DRIVE.test(path))) return null;
 
+  if (!image && root && workspace.base !== null && skillLink) {
+    path = skillExport(path, root, workspace.base) ?? path;
+  }
   let segments: string[];
   if (path.startsWith('/') || DRIVE.test(path)) {
     if (!root || path.startsWith('//')) return null;

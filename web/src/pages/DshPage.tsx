@@ -6,7 +6,7 @@ import type { ConsoleProject, DshIntegrationStatus } from '../../../shared/api.j
 import { get } from '../api';
 import { useSignedInKey } from '../auth';
 import { ContextMenu } from '../components/ContextMenu';
-import { Menu } from '../components/Menu';
+import { SidebarFilters, SidebarNewMenu } from '../components/SidebarActions';
 import { PanelResizer } from '../components/PanelResizer';
 import { usePanelWidth } from '../components/panelSizing';
 import { ConfirmDialog, ErrorAlert, Modal, Spinner } from '../components/ui';
@@ -16,13 +16,17 @@ import { Icon } from '../icons';
 import { useLocation, useNavigate } from '../router';
 import { AGY_GROUP_COLORS, AgyAttentionDialog, AgyGroupDialog } from './agy/AgyOrgDialogs';
 import { relativeWorkspacePath } from './agy/api';
-import { AddProjectDialog, ProjectSettingsDialog } from './console/ProjectDialogs';
+import { AddProjectDialog, ProjectSettingsDialog, RenameProjectDialog } from './console/ProjectDialogs';
+import { applyProjectNameOverrides, subscribeProjectRename } from './console/projectRename';
 import { useLocalAttentionLabels } from './console/localAttentionLabels';
 import {
   applyProjectOrder, moveSidebarItem, projectActivity, readConversationOrder, readExpansion,
   readProjectIds, readSidebarValue, runningFirst, saveSidebarValue,
 } from './console/sidebarState';
+import { DshFileLinks } from './DshFileLinks';
 import { openDshControl, type DshControl } from './dshControls';
+import { syncDshIframeTheme } from './dshTheme';
+import { dshFolder } from './dshFolders';
 import './agy/agy.css';
 
 function dshSessionId(path: string) {
@@ -66,7 +70,7 @@ type DshDropTarget = {
 
 type DshDialog =
   | { kind: 'project'; parent?: ConsoleProject }
-  | { kind: 'project-settings'; project: ConsoleProject }
+  | { kind: 'project-settings' | 'rename-project'; project: ConsoleProject }
   | { kind: 'rename-session'; session: DshCatalogSession }
   | { kind: 'attention'; session: DshCatalogSession }
   | { kind: 'create-group'; project: ConsoleProject; parentGroup?: DshProjectGroup }
@@ -258,10 +262,14 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
   const readProjects = useCallback(async () => {
     try {
       const data = await get<{ projects: ConsoleProject[]; workspaceRoot: string }>('/api/projects');
-      setProjects(data.projects);
+      setProjects(applyProjectNameOverrides(data.projects));
       setRoot(data.workspaceRoot);
     } catch { /* ignore */ }
   }, []);
+
+  useEffect(() => subscribeProjectRename(updated => {
+    setProjects(current => current.map(item => item.id === updated.id ? { ...item, name: updated.name } : item));
+  }), []);
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => { void readProjects(); }, [readProjects]);
@@ -276,6 +284,14 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
     if (!bridge) return;
     send('set-hide-sidebar', catalogReady && !showNativeSidebar);
   }, [bridge, catalogReady, showNativeSidebar, send]);
+
+  // Keep embedded DSH iframe synced with CodexWeb's warm paper theme
+  useEffect(() => {
+    syncDshIframeTheme(frame.current);
+    const observer = new MutationObserver(() => syncDshIframeTheme(frame.current));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, [active, bridge, status?.state]);
 
   const setNodeExpanded = useCallback((id: string, expanded: boolean) => {
     setExpansion(prev => {
@@ -308,7 +324,12 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
         }
       } else if (kind === 'catalog' && value && Array.isArray(value.sessions)) {
         setCatalogReady(true);
-        setRows(value.sessions as DshCatalogSession[]);
+        const list = value.sessions as DshCatalogSession[];
+        setRows(list);
+        try {
+          sessionStorage.setItem('cc.dsh.catalog.v1.' + owner, JSON.stringify({ updatedAt: Date.now(), sessions: list.slice(0, 200) }));
+          window.dispatchEvent(new CustomEvent('cc:dsh-catalog', { detail: list }));
+        } catch { /* ignore storage limits */ }
         if (typeof value.currentSessionId === 'string' || value.currentSessionId === null) {
           setActiveId(value.currentSessionId);
         }
@@ -324,6 +345,8 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
             return next;
           });
           setNodeExpanded(target.projectId, true);
+        } else if (reqId && target) {
+          setNodeExpanded(dshFolder('other', null).id, true);
         }
         if (target?.groupId) {
           updateProjectGroups(prev => prev.map(g => g.id === target.groupId
@@ -683,15 +706,19 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
     });
   }, [owner]);
 
+  const standalone = useMemo(() => [...groups].filter(([group]) => !effectiveProjectsById.has(group))
+    .map(([group, list]) => ({ group, list, ...dshFolder(group, root) })), [groups, effectiveProjectsById, root]);
+
   const collapseAllGroups = useCallback(() => {
     setExpansion(prev => {
       const next: Record<string, boolean> = { ...prev };
       for (const project of projects) next[project.id] = false;
+      for (const folder of standalone) next[folder.id] = false;
       for (const grp of effectiveProjectGroups) next[projectGroupNodeId(grp.id)] = false;
       saveSidebarValue(owner, 'project-expansion', next);
       return next;
     });
-  }, [owner, projects, effectiveProjectGroups]);
+  }, [owner, projects, effectiveProjectGroups, standalone]);
 
   const projectVisible = useCallback((project: ConsoleProject): boolean => {
     if ((activity.get(project.id)?.total ?? 0) > 0) return true;
@@ -703,7 +730,6 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
 
   const rootProjects = (childrenByParent.get(undefined) ?? []).filter(projectVisible);
   const registeredProjects = useMemo(() => new Set(projects.map(p => p.id)), [projects]);
-  const standalone = [...groups].filter(([group]) => !registeredProjects.has(group));
 
   const projectBannerTarget = projectIdParam ? effectiveProjectsById.get(projectIdParam) : undefined;
 
@@ -1048,14 +1074,7 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
             <button type="button" aria-pressed={!archived} onClick={() => setArchived(false)}>{t('sessions.active')}</button>
             <button type="button" aria-pressed={archived} onClick={() => setArchived(true)}>{t('sessions.archived')}</button>
           </div>
-          <div className="agy-new-menu">
-            <Menu label={t('agy.newItem')} items={[
-              { label: t('agy.createProject'), icon: 'folder' as const, onSelect: () => setDialog({ kind: 'project' }) },
-              { label: t('agy.createSession'), icon: 'message' as const, onSelect: () => startNewDshSession() },
-            ]}>
-              <Icon name="plus" size={14} /><span>{t('agy.newItem')}</span>
-            </Menu>
-          </div>
+          <SidebarNewMenu onProject={() => setDialog({ kind: 'project' })} onSession={() => startNewDshSession()} />
           <button type="button" className="btn ghost icon small" title={t('projects.collapseAll')} aria-label={t('projects.collapseAll')}
             onClick={collapseAllGroups}><Icon name="compress" size={14} /></button>
           <button type="button" className="btn ghost icon small" title={t('common.refresh')} aria-label={t('common.refresh')}
@@ -1066,22 +1085,8 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
         <div className="search"><Icon name="search" size={15} />
           <input type="search" value={query} aria-label={t('sessions.search')} placeholder={t('sessions.search')}
             onChange={event => setQuery(event.target.value)} /></div>
-        <div className="agy-status-filters" role="group" aria-label={t('sessions.title')}>
-          {([
-            { id: 'all', label: t('agy.filter.all'), count: statusCounts.all },
-            { id: 'running', label: t('agy.filter.running'), count: statusCounts.running, live: true },
-            { id: 'pinned', label: t('agy.filter.pinned'), count: statusCounts.pinned },
-            { id: 'attention', label: t('agy.filter.attention'), count: statusCounts.attention },
-          ] as const).map(item => (
-            <button key={item.id} type="button" className={`agy-filter-pill${statusFilter === item.id ? ' active' : ''}`}
-              aria-pressed={statusFilter === item.id}
-              onClick={() => setStatusFilter(item.id)}>
-              {'live' in item && item.live && item.count > 0 ? <span className="agy-live-dot" /> : null}
-              <span>{item.label}</span>
-              {item.id !== 'all' && item.count > 0 ? <small>{item.count}</small> : null}
-            </button>
-          ))}
-        </div>
+        <SidebarFilters filters={['all', 'running', 'pinned', 'attention']} counts={statusCounts}
+          value={statusFilter} onChange={setStatusFilter} />
         {actionError ? <div className="alert error" role="alert"><span>{actionError}</span>
           <button type="button" className="btn ghost icon small" onClick={() => setActionError(null)} aria-label={t('common.close')}><Icon name="x" size={13} /></button>
         </div> : null}
@@ -1090,11 +1095,12 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
         {!rows && !catalogReady ? <Spinner label={t('common.loading')} /> : null}
         {rows && !matches.length && !rootProjects.length ? <p className="empty">{t(term ? 'sessions.emptySearch' : 'sessions.empty')}</p> : null}
         {rootProjects.map(project => renderProjectTree(project, rootProjects, 0))}
-        {standalone.map(([group, list]) => {
+        {standalone.map(({ group, list, id, label }) => {
+          const expanded = expansion[id] !== false;
           const ordered = sortGroupSessions(group, list);
           const siblingIds = ordered.map(s => s.id);
           return <section className="agy-session-group" key={group}>
-            <h3 title={list[0]?.cwd || group}
+            <h3
               data-drop={dropTarget?.kind === 'standalone' && dropTarget.id === group ? 'inside' : undefined}
               onDragOver={event => {
                 if (dragItem.current?.kind !== 'session') return;
@@ -1112,8 +1118,15 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
                 event.preventDefault();
                 assignSessionToProject(cur.id, null);
                 clearDrag();
-              }}><Icon name="folder" size={15} />{group === root || group === 'other' ? t('projects.otherSessions') : group}</h3>
-            {ordered.map(item => renderSession(item, group, siblingIds))}
+              }}>
+              <button type="button" className="dsh-folder-toggle" aria-expanded={expanded}
+                title={list[0]?.cwd || group} onClick={() => setNodeExpanded(id, !expanded)}>
+                <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={12} />
+                <Icon name="folder" size={15} />
+                <span>{label ? t(label) : group}</span>
+              </button>
+            </h3>
+            {expanded && ordered.map(item => renderSession(item, group, siblingIds))}
           </section>;
         })}
       </div>
@@ -1156,7 +1169,8 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
         }}><Icon name="x" size={15} /></button>
       </div> : null}
       <iframe className="dsh-frame" data-codexweb-dsh-frame ref={frame} src={frameUrl} title={t('nav.dsh')}
-        allow="clipboard-read; clipboard-write; fullscreen" referrerPolicy="no-referrer" onLoad={() => { setCatalogReady(false); setRows(null); send('hello'); }} />
+        allow="clipboard-read; clipboard-write; fullscreen" referrerPolicy="no-referrer" onLoad={() => { setCatalogReady(false); setRows(null); syncDshIframeTheme(frame.current); send('hello'); }} />
+      {frameUrl ? <DshFileLinks frame={frame} root={root} activeId={activeId} cwd={rows?.find(row => row.id === activeId)?.cwd} /> : null}
     </div>
     {dialog?.kind === 'project' ? <AddProjectDialog parentProject={dialog.parent} onClose={() => setDialog(null)} onAdded={project => {
       setProjects(current => [...current.filter(item => item.id !== project.id), project]);
@@ -1165,8 +1179,16 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
       setQuery('');
       setDialog(null);
     }} /> : null}
+    {dialog?.kind === 'rename-project' ? <RenameProjectDialog project={dialog.project} onClose={() => setDialog(null)}
+      onRenamed={updated => {
+        setProjects(current => current.map(item => item.id === updated.id ? { ...item, name: updated.name } : item));
+        setDialog(null);
+      }} /> : null}
     {dialog?.kind === 'project-settings' ? <ProjectSettingsDialog project={dialog.project} onClose={() => setDialog(null)}
       onAddSubproject={() => setDialog({ kind: 'project', parent: dialog.project })}
+      onRenamed={updated => {
+        setProjects(current => current.map(item => item.id === updated.id ? { ...item, name: updated.name } : item));
+      }}
       onRemoved={() => { setProjects(current => current.filter(item => item.id !== dialog.project.id)); setDialog(null); }} /> : null}
     {dialog?.kind === 'attention' ? <AgyAttentionDialog current={localAttention.labels[dialog.session.id]}
       onClose={() => setDialog(null)}
@@ -1269,6 +1291,11 @@ export function DshPage({ active, ref }: { active: boolean; ref?: Ref<DshPageHan
         setProjectMenu(null);
         setProjectParent(project.id, undefined, true);
       }}><Icon name="undo" size={14} />{t('agy.projectResetParent')}</button> : null}
+      <button type="button" role="menuitem" onClick={() => {
+        const project = projectMenu.project;
+        setProjectMenu(null);
+        setDialog({ kind: 'rename-project', project });
+      }}><Icon name="edit" size={14} />{t('projects.rename')}</button>
       <button type="button" role="menuitem" onClick={() => {
         const project = projectMenu.project;
         setProjectMenu(null);

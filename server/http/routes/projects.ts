@@ -213,6 +213,21 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
     });
   });
 
+  app.patch('/api/projects/:id', async req => {
+    const { id } = projectParam.parse(req.params);
+    const body = z.object({
+      name: z.string().trim().min(1).max(120),
+    }).strict().parse(req.body);
+    const scope = scopeOf(req);
+    const space = namespace(scope, await scope.workspace());
+    const project = deps.db.tx(() => {
+      findProject(deps, space, id);
+      deps.db.run('UPDATE console_projects SET name = ? WHERE scope = ? AND id = ?', body.name, space, id);
+      return projectsInScope(deps, space).find(item => item.id === id)!;
+    });
+    return { project };
+  });
+
   app.delete('/api/projects/:id', async req => {
     const { id } = projectParam.parse(req.params);
     const scope = scopeOf(req);

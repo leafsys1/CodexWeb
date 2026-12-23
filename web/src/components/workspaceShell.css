@@ -113,10 +113,22 @@
   width: 22px;
   height: 22px;
   background-color: var(--ink);
+  -webkit-mask: var(--app-mark) center / contain no-repeat;
   mask: var(--app-mark) center / contain no-repeat;
+}
+.workspace-rail-divider {
+  display: block;
+  width: 22px;
+  height: 1px;
+  margin: 4px 0;
+  border-radius: 1px;
+  background: var(--border-strong, var(--border));
+  opacity: 0.9;
 }
 .workspace-app-mark-dsh { --app-mark: url('../assets/deepseek.svg'); }
 .workspace-app-mark-agy { --app-mark: url('../assets/antigravity.svg'); }
+.workspace-app-mark-collab { --app-mark: url('../assets/collab.svg'); }
+.workspace-app-mark-overview { --app-mark: url('../assets/overview.svg'); }
 @media (forced-colors: active) {
   .workspace-app-mark { forced-color-adjust: none; background-color: CanvasText; }
 }
@@ -211,6 +223,11 @@
   .workspace-app-mark {
     width: 18px;
     height: 18px;
+  }
+  .workspace-rail-divider {
+    width: 1px;
+    height: 18px;
+    margin: 0 3px;
   }
   .workspace-rail-action[aria-current='page'] {
     background: color-mix(in srgb, var(--surface-3) 80%, transparent);

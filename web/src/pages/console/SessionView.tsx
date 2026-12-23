@@ -28,6 +28,8 @@ import { saveSidePanel, sidePanelState, useConversationPosition } from './conver
 import { SubagentsButton } from './SubagentsPanel';
 import { LatestMessagesButton } from './LatestMessagesButton';
 import { MobileComposerPill, useMobileComposer } from '../../components/MobileComposerDock';
+import { useCollaborationAccess } from '../collab/access';
+import { LaunchCollabDialog } from '../../components/LaunchCollabDialog';
 import {
   KnowledgeLibraryDialog,
   ReadingNavigatorButton,
@@ -83,6 +85,7 @@ export function SessionView({
   const mentions=useMainDraftField(session.id,'mentions');
   const setAttachments = (next: Attachment[] | ((prev: Attachment[])=>Attachment[])) => setMainDraftField(session.id,'attachments',next);
   const setMentions = (next: Array<{path:string;name:string}> | ((prev:Array<{path:string;name:string}>)=>Array<{path:string;name:string}>)) => setMainDraftField(session.id,'mentions',next);
+  const [launchCollabOpen, setLaunchCollabOpen] = useState(false);
   const [sideRequest, setSideRequest] = useState<SideChatRequest | null>(() =>
     !session.sideChatParentId && sidePanelState(session.id).open ? { id: 0, restore: true } : null);
   const sideRequestId = useRef(0);
@@ -489,6 +492,8 @@ export function SessionView({
   const composerTextarea = useRef<HTMLTextAreaElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const collaborationAllowed = useCollaborationAccess();
+  const [navigatorOpen, setNavigatorOpen] = useState(false);
   const [outlineItems, setOutlineItems] = useState<OutlineRailItem[]>([]);
   const [composerReveal, setComposerReveal] = useState(0);
   const draftText = useMainDraftField(session.id, 'text');
@@ -545,7 +550,9 @@ export function SessionView({
             </div>
           </div>
           <div className="session-header-actions">
-          <ReadingNavigatorButton scroller={scroller} sessionKey={codexSessionKey} turns={navigatorTurns} onOpenLibrary={() => setLibraryOpen(true)} />
+          <ReadingNavigatorButton scroller={scroller} sessionKey={codexSessionKey} turns={navigatorTurns}
+            open={navigatorOpen} onOpenChange={setNavigatorOpen}
+            onOpenLibrary={() => setLibraryOpen(true)} />
           <ReadingStudioButton onOpenLibrary={() => setLibraryOpen(true)} />
           {goal && !showGoalBar ? (
             <button type="button" className="btn ghost small goal-pill hide-mobile" aria-label={t('session.goal')} onClick={() => setDialog('goal')} title={goal.objective}>
@@ -558,6 +565,13 @@ export function SessionView({
           </button>
           <Menu label={t('session.actions')} items={menu} />
           <SubagentsButton session={session} workspaceRoot={workspaceRoot} running={running} />
+          {collaborationAllowed && !session.sideChatParentId ? (
+            <button type="button" className="btn small" title={t('hub.launch.button')} aria-label={t('hub.launch.button')}
+              onClick={() => setLaunchCollabOpen(true)}>
+              <Icon name="layers" size={16} />
+              <span className="hide-mobile">{t('hub.launch.button')}</span>
+            </button>
+          ) : null}
           {canOpenSideChat || sideRequest ? (
             <button id={`side-chat-toggle-${session.id}`} type="button" className="btn small"
               aria-label={t('sideChat.title')} title={t('sideChat.title')}
@@ -645,6 +659,7 @@ export function SessionView({
           <ConversationOutline sessionId={session.id} scroller={scroller} live={stream.live}
             onTurns={setTurnOutline}
             onItems={setOutlineItems}
+            onOpenFullNavigator={() => setNavigatorOpen(true)}
             revision={stream.entries.filter(e => e.kind === 'turnEnd').at(-1)?.id ?? 0}
             onJump={(entryId) => { setLiveJumpTarget(null); onOutlineJump(entryId); }}
             onLive={() => { resetToLatest(); pauseFollowing(); locatedLiveNode.current = null; setLiveJumpTarget(stream.live?.requestId ?? null); navigate(`/s/${session.id}`); }} />
@@ -719,6 +734,17 @@ export function SessionView({
           setFilesVisible(false);
           requestAnimationFrame(() => document.getElementById(`session-files-toggle-${session.id}`)?.focus({ preventScroll: true }));
         }} />
+      ) : null}
+      {collaborationAllowed && launchCollabOpen ? (
+        <LaunchCollabDialog
+          source="codex"
+          sessionId={session.id}
+          defaultTitle={session.title || session.id}
+          cwd={session.cwd}
+          projectName={project?.name || ''}
+          workspaceRoot={workspaceRoot ?? ''}
+          onClose={() => setLaunchCollabOpen(false)}
+        />
       ) : null}
       {dialog === 'rename' ? (
         <RenameDialog

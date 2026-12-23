@@ -228,7 +228,7 @@ export interface SessionInfo {
 }
 
 export function supportsExtendedContext(model: string | null | undefined): boolean {
-  return model === 'gpt-6.2-astra' || model === 'gpt-6.2-sol';
+  return model === 'gpt-6.3-astra' || model === 'gpt-6.2-astra' || model === 'gpt-6.2-sol';
 }
 
 export interface SessionSettings {
@@ -843,4 +843,11 @@ export interface DshIntegrationStatus {
 export interface AgyIntegrationStatus {
   state: 'ready' | 'not_configured' | 'not_running';
   frameUrl: string | null;
+}
+/** State of the optional same-machine Orca orchestration bridge; never includes credentials. */
+export interface OrcaIntegrationStatus {
+  state: 'ready' | 'not_configured' | 'not_running';
+  baseUrl: string | null;
+  appVersion?: string | null;
+  runtimeState?: string | null;
 }

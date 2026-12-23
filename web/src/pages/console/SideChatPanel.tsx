@@ -83,6 +83,7 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
   const [visited, setVisited] = useState(() => new Set<string>());
   const [history, setHistory] = useState<SessionInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [waitingParent, setWaitingParent] = useState(false);
   const [openError, setOpenError] = useState<unknown>(null);
   const [initialSendError, setInitialSendError] = useState<unknown>(null);
   const [historyError, setHistoryError] = useState<unknown>(null);
@@ -132,6 +133,7 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
     setOpenError(null);
     setDeleteError(null);
     setInitialSendError(null);
+    setWaitingParent(false);
     setLoading(true);
     try {
       const pending = pendingDeletes.get(parent.id);
@@ -144,7 +146,22 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
         if (!child && action.sessionId) throw new ApiFailure(404, 'session_not_found');
       }
       if (!child) {
-        const res = await post<{ session: SessionInfo }>(`${base}/side-chat`, action.newChatId ? { newChatId: action.newChatId } : {});
+        const payload = action.newChatId ? { newChatId: action.newChatId } : {};
+        let res: { session: SessionInfo } | undefined;
+        for (let attempt = 0; attempt < 15; attempt++) {
+          try {
+            res = await post<{ session: SessionInfo }>(`${base}/side-chat`, payload);
+            break;
+          } catch (cause) {
+            const starting = cause instanceof ApiFailure && cause.status === 409 && cause.code === 'turn_in_progress';
+            if (!starting || attempt === 14 || !mounted.current || version !== sequence.current) throw cause;
+            setWaitingParent(true);
+            await new Promise(resolve => window.setTimeout(resolve, 2000));
+            if (!mounted.current || version !== sequence.current) return;
+          }
+        }
+        if (!res) throw new ApiFailure(409, 'turn_in_progress');
+        setWaitingParent(false);
         child = res.session;
         setHistory(prev => mergeSessions(prev, [res.session]));
         await loadHistory().catch(setHistoryError);
@@ -166,7 +183,10 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
     } catch (error) {
       if (version === sequence.current) setOpenError(error);
     } finally {
-      if (version === sequence.current) setLoading(false);
+      if (version === sequence.current) {
+        setLoading(false);
+        setWaitingParent(false);
+      }
     }
   }, [base, parent.id, disabledReason, loadHistory, rememberSelection]);
 
@@ -314,7 +334,7 @@ export function SideChatPanel({ parent, models, workspaceRoot, onClose, request,
     {openError ? <div className="side-chat-status">
       <ErrorAlert error={openError} />
       <button className="btn small" type="button" onClick={() => void open(lastAction.current)}>{t('common.retry')}</button>
-    </div> : loading ? <div className="side-chat-status"><Spinner label={t('common.loading')} /></div> : null}
+    </div> : loading ? <div className="side-chat-status"><Spinner label={t(waitingParent ? 'sideChat.waitingParent' : 'common.loading')} /></div> : null}
     {history.filter(child => visited.has(child.id)).map(child => {
       const current = !loading && !openError && child.id === selectedId;
       return <RetainedConversation key={child.id} current={current} className="retained-side-conversation">
@@ -348,6 +368,7 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
   const canSteer = stream.live?.kind === 'prompt' || stream.live?.kind === 'auto';
   const { draft, upload, sending, error: draftError } = useSideComposer(session.id);
   const [stopping, setStopping] = useState(false);
+  const [queueExpandedPref, setQueueExpandedPref] = useState<boolean | null>(null);
   const [editingMessage, setEditingMessage] = useState<{ turnId: string; draft: MainDraft; rewound?: boolean } | null>(null);
   const [rewinding, setRewinding] = useState<string | null>(null);
   const busy = sending || stopping;
@@ -493,6 +514,10 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
 
   const sendsSteer = running && canSteer && !draft.attachments.length;
   const sendLabel = t(running && !sendsSteer ? 'composer.queue' : 'composer.send');
+  const queueExpanded = queueExpandedPref ?? (stream.queue.queue.length <= 3);
+  useEffect(() => {
+    if (stream.queue.queue.length === 0) setQueueExpandedPref(null);
+  }, [stream.queue.queue.length]);
   const sideEmpty = stream.loaded && !stream.entries.length && !running;
   const mobileComposer = useMobileComposer({
     sessionKey: `side:${session.id}`,
@@ -536,14 +561,31 @@ function SideConversation({ session, models, workspaceRoot, disabledReason, init
       ) : null}
     </div>
     <form className={`side-chat-composer composer${mobileComposer.collapsed ? ' mobile-composer-collapsed' : ''}`} onSubmit={event => { event.preventDefault(); void submit(); }}>
-      {stream.queue.queue.length ? <div className="queue-list" aria-label={t('queue.title')}>
-        <div className="queue-head"><Icon name="layers" size={14} />{t(stream.queue.paused ? 'queue.paused' : 'queue.title')}
+      {stream.queue.queue.length ? <div className={`queue-list${queueExpanded ? '' : ' is-collapsed'}`} aria-label={t('queue.title')}>
+        <div className="queue-head">
+          <button
+            type="button"
+            className="queue-toggle"
+            aria-expanded={queueExpanded}
+            aria-label={t(queueExpanded ? 'queue.collapse' : 'queue.expand')}
+            title={t(queueExpanded ? 'queue.collapse' : 'queue.expand')}
+            onClick={() => setQueueExpandedPref(!queueExpanded)}
+          >
+            <Icon name="layers" size={14} />
+            <span>{t(stream.queue.paused ? 'queue.paused' : 'queue.title')}</span>
+            <span className="queue-count">{stream.queue.queue.length}</span>
+            {!queueExpanded ? <span className="queue-preview clip-text">{stream.queue.queue[0]?.text || t('queue.attachmentsOnly')}</span> : null}
+            <Icon name={queueExpanded ? 'chevronDown' : 'chevronUp'} size={14} />
+          </button>
           {stream.queue.paused && !running ? <button type="button" className="btn small" onClick={() => void post(`${base}/queue/resume`).catch(setError)}>{t('queue.resume')}</button> : null}
         </div>
-        {stream.queue.queue.map(item => <div className="queue-item" key={item.id}>
-          <span className="clip-text">{item.text || t('queue.attachmentsOnly')}</span>
-          <button type="button" className="btn ghost icon small" aria-label={t('queue.remove')} onClick={() => void del(`${base}/queue/${item.id}`).catch(setError)}><Icon name="x" size={14} /></button>
-        </div>)}
+        {queueExpanded ? <div className="queue-items">
+          {stream.queue.queue.map((item, index) => <div className="queue-item" key={item.id}>
+            <span className="queue-index">{index + 1}</span>
+            <span className="clip-text" title={item.text || t('queue.attachmentsOnly')}>{item.text || t('queue.attachmentsOnly')}</span>
+            <button type="button" className="btn ghost icon small" aria-label={t('queue.remove')} onClick={() => void del(`${base}/queue/${item.id}`).catch(setError)}><Icon name="x" size={14} /></button>
+          </div>)}
+        </div> : null}
       </div> : null}
       <ErrorAlert error={error ?? draftError} />
       {disabledReason ? <div className="alert warn">{disabledReason}</div> : null}

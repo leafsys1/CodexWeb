@@ -82,6 +82,32 @@ it('keeps the previous native thread and preference during an active turn or Goa
   expect((await patch({ extendedContext: false })).statusCode).toBe(200);
 });
 
+it('permits a next-turn switch to GPT-6.3 Astra on an active extended-context thread', async () => {
+  const { h, c, row, url, patch } = await setup();
+  expect((await patch({ model: 'gpt-6.2-sol' })).statusCode).toBe(200);
+  const approval = waitForEvent(h, row.id, 'approval_requested');
+  expect((await c.post(url + '/turns', { text: 'please approve this' })).statusCode).toBe(200);
+  await approval;
+  const originalTurn = h.runtime.turns.snapshot(row.id)!;
+  const calls = vi.spyOn(h.runtime.bridge, 'request');
+  try {
+    const result = await patch({ model: 'gpt-6.3-astra' });
+    expect(result.statusCode, result.body).toBe(200);
+    expect(result.json()).toMatchObject({
+      effective: { model: 'gpt-6.3-astra', extendedContext: true },
+      session: { settings: { model: 'gpt-6.3-astra', extendedContext: null } },
+    });
+    expect(h.runtime.turns.snapshot(row.id)?.requestId).toBe(originalTurn.requestId);
+    expect(h.runtime.db.get('SELECT model, status FROM requests WHERE id = ?', originalTurn.requestId))
+      .toMatchObject({ model: 'gpt-6.2-sol', status: 'running' });
+    expect(calls.mock.calls.some(([method]) => method === 'thread/unsubscribe' || method === 'thread/resume')).toBe(false);
+  } finally {
+    const completed = waitForEvent(h, row.id, 'turn_completed');
+    await c.post(url + '/interrupt');
+    await completed;
+  }
+});
+
 it('keeps a queued prompt until a concurrent native window change finishes', async () => {
   const { h, c, row, url, patch, turn } = await setup();
   await patch({ model: 'gpt-6.2-astra' });

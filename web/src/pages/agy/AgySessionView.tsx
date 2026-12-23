@@ -1,3 +1,9 @@
+import { AgyQuestionCard } from './AgyQuestionCard';
+import { findPendingAgyQuestion } from './agyQuestions';
+import { LaunchCollabDialog } from '../../components/LaunchCollabDialog';
+import { useCollaborationAccess } from '../collab/access';
+import { groupAgyMessages, latestAgyLiveStatus, summarizeAgyProcessGroup } from './agyProcess';
+import { isProcessOpen, saveProcessOpen } from '../console/conversationViewState';
 import { CodexHandoffHistory } from './CodexHandoff';
 import { LocalAgySideChat } from './LocalAgySideChat';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
@@ -49,6 +55,31 @@ function LazyToolDetails({ tool, sessionId, messageId }: { tool: AgyTool; sessio
       {tool.hasDetails && !detail && !error ? <Spinner label={t('agy.toolLoading')} /> : null}
       <ToolDetails tool={detail ?? tool} />
     </> : null}
+  </details>;
+}
+
+export function AgyProcessGroup({ sessionId, items, live }: {
+  sessionId: string; items: AgyMessage[]; live: boolean;
+}) {
+  const { t } = useI18n();
+  const blockId = 'agy-' + items[0]!.id;
+  const [open, setOpen] = useState(() => isProcessOpen(sessionId, blockId));
+  const summary = summarizeAgyProcessGroup(items, live);
+  return <details className="turn-process agy-turn-process" open={open}
+    onToggle={event => {
+      setOpen(event.currentTarget.open);
+      saveProcessOpen(sessionId, blockId, event.currentTarget.open);
+    }}>
+    <summary>
+      <Icon name="chevronRight" size={14} className="chev" />
+      <span>{t('turn.process', { count: summary.count })}</span>
+      {summary.active ? <Spinner label={t('turn.processActive', { count: summary.active })} /> : null}
+      {summary.failures ? <span className="badge bad">{t('turn.processFailures', { count: summary.failures })}</span> : null}
+    </summary>
+    {open ? <div className="turn-process-items">
+      {items.map(item => <ConversationMessage key={item.id} item={item} sessionId={sessionId}
+        root={null} folder={null} onReuse={() => {}} />)}
+    </div> : null}
   </details>;
 }
 
@@ -118,6 +149,9 @@ export function AgySessionView({ id, root, imagesAllowed, featuresReady, onChang
 }) {
   const { t } = useI18n();
   const key = useSignedInKey();
+  const canCollaborate = useCollaborationAccess();
+  const [launch, setLaunch] = useState(false);
+  const [queueExpanded, setQueueExpanded] = useState<boolean | null>(null);
   const draftKey = 'cc.agy.draft.' + key?.id + '.' + id;
   const [draft, setDraft] = useState(() => readDraft(draftKey));
   const [images, setImages] = useState<ImageInput[]>([]);
@@ -146,6 +180,10 @@ export function AgySessionView({ id, root, imagesAllowed, featuresReady, onChang
   const [actions, setActions] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const { snapshot, error, connected, action, retry } = useAgySession(id, onChange, onGatewayError);
+  const blocks = useMemo(() => groupAgyMessages(snapshot?.messages ?? []), [snapshot?.messages]);
+  const count = snapshot?.queue.length ?? 0;
+  const expanded = queueExpanded ?? count <= 3;
+  useEffect(() => { if (!count) setQueueExpanded(null); }, [count]);
   const transcript = useRef<HTMLDivElement>(null);
   const messageNodes = useRef(new Map<string, HTMLElement>());
   const follow = useRef(true);
@@ -268,6 +306,8 @@ export function AgySessionView({ id, root, imagesAllowed, featuresReady, onChang
     downloadText(title.replace(/[^\p{L}\p{N}._ -]/gu, '-').slice(0, 100) + '.md', ['# ' + title, ...body].join('\n\n'));
   }
 
+  const pendingQuestion = useMemo(() => findPendingAgyQuestion(snapshot?.messages ?? [], Boolean(snapshot?.busy)),
+    [snapshot?.messages, snapshot?.busy]);
   const queueing = Boolean(snapshot?.busy || snapshot?.queue.length);
   const composerOptions = snapshot?.configOptions.filter(option => option.type === 'select' && Array.isArray(option.options)) ?? [];
   const mode = composerOptions.find(option => option.category === 'mode' || option.id === 'mode') ?? composerOptions.at(-1);
@@ -316,7 +356,11 @@ export function AgySessionView({ id, root, imagesAllowed, featuresReady, onChang
           {!snapshot && !error ? <Spinner label={t('common.loading')} /> : null}
           {snapshot && !snapshot.messages.length && !error ? <p className="empty">{t('agy.emptyTranscript')}</p> : null}
           {snapshot?.handoff ? <CodexHandoffHistory id={id} info={snapshot.handoff} /> : null}
-          {snapshot?.messages.map((item, index) => <article className="transcript-entry" key={item.id}
+          {blocks.map((block, i) => {
+            if (block.kind === 'process') return <AgyProcessGroup key={block.items[0]!.id} sessionId={id}
+              items={block.items} live={Boolean(snapshot?.busy && i === blocks.length - 1)} />;
+            const { item, index } = block;
+            return <article className="transcript-entry" key={item.id}
             data-outline-entry={item.role === 'user' ? index + 1 : undefined}
             data-outline-key={item.role === 'user' ? item.id : undefined} ref={element => {
             if (element) messageNodes.current.set(item.id, element);
@@ -324,9 +368,10 @@ export function AgySessionView({ id, root, imagesAllowed, featuresReady, onChang
           }}>
             <ConversationMessage item={item} sessionId={id} root={root} folder={relative}
               onReuse={text => { setDraft(old => ({ ...old, text: [old.text, text].filter(Boolean).join('\n\n') })); textarea.current?.focus(); }} />
-          </article>)}
+          </article>;
+          })}
           {snapshot?.error ? <p className="alert error" role="alert">{snapshot.error}</p> : null}
-          {snapshot?.busy ? <Spinner label={t('sessions.running')} /> : null}
+          {snapshot?.busy ? <Spinner label={latestAgyLiveStatus(snapshot.messages) || t('sessions.running')} /> : null}
         </div>
       </div>
       <ConversationOutlineRail blocks={outlineItems} revision={snapshot?.revision ?? 0} scroller={transcript}
@@ -379,15 +424,28 @@ export function AgySessionView({ id, root, imagesAllowed, featuresReady, onChang
               onClick={() => void perform('permission', { requestId: permission.id, optionId: option.optionId })}>
               {option.name}</button>)}</div>
           </div>)}
-          {snapshot.queue.length ? <section className="agy-queue" aria-label={t('queue.title')}>
-            <strong>{t(snapshot.queuePaused ? 'queue.paused' : 'queue.title')}</strong>
-            {snapshot.queue.map(item => <div className="agy-queue-item" key={item.id}>
-              <span title={item.text}>{item.text || t('queue.attachmentsOnly')}{item.text && item.imageCount ? ` · ${item.imageCount}` : ''}</span>
+          {pendingQuestion ? <AgyQuestionCard key={pendingQuestion.toolId}
+            sessionId={id} pending={pendingQuestion} disabled={!connected || working || snapshot.busy}
+            onSubmit={prompt => perform('prompt', { prompt, images: [], enqueue: false, answerToolId: pendingQuestion.toolId })} /> : null}
+          {count ? <section className={expanded ? 'agy-queue' : 'agy-queue is-collapsed'} aria-label={t('queue.title')}>
+            <button type="button" className="queue-toggle" aria-expanded={expanded}
+              title={t(expanded ? 'queue.collapse' : 'queue.expand')} onClick={() => setQueueExpanded(!expanded)}>
+              <Icon name="layers" size={14} />
+              <span>{t(snapshot.queuePaused ? 'queue.paused' : 'queue.title')}</span>
+              <span className="queue-count">{count}</span>
+              {!expanded ? <span className="queue-preview clip-text">{snapshot.queue[0]?.text || t('queue.attachmentsOnly')}</span> : null}
+              <Icon name={expanded ? 'chevronDown' : 'chevronUp'} size={14} />
+            </button>
+            {expanded ? <div className="queue-items">
+            {snapshot.queue.map((item, i) => <div className="agy-queue-item" key={item.id}>
+              <span className="queue-index">{i + 1}</span>
+              <span className="agy-queue-text" title={item.text}>{item.text || t('queue.attachmentsOnly')}{item.text && item.imageCount ? ` · ${item.imageCount}` : ''}</span>
               <button type="button" className="btn ghost small icon" disabled={!connected || working} aria-label={t('agy.editQueued')}
                 onClick={() => setEditing(item)}><Icon name="edit" size={14} /></button>
               <button type="button" className="btn ghost small icon" disabled={!connected || working} aria-label={t('queue.remove')}
                 onClick={() => void perform('queue', { action: 'remove', id: item.id })}><Icon name="x" size={14} /></button>
             </div>)}
+            </div> : null}
             {snapshot.queuePaused ? <button type="button" className="btn small" disabled={!connected || working || snapshot.busy}
               onClick={() => void perform('queue', { action: 'resume' })}>{t('queue.resume')}</button> : null}
           </section> : null}
@@ -458,8 +516,13 @@ export function AgySessionView({ id, root, imagesAllowed, featuresReady, onChang
       onClose={() => setSide(false)} onGatewayError={onGatewayError} /> : null}
     {files && relative !== null ? <FilesPanel panelId="agy-workspace-files-panel" startPath={relative} workspaceRoot={root}
       onReference={(entry: FileEntry) => attachPath(entry.path)} onClose={() => setFiles(false)} /> : null}
+    {canCollaborate && launch && snapshot ? <LaunchCollabDialog source="agy" sessionId={id} cwd={snapshot.cwd}
+      projectName="" workspaceRoot={root ?? ''} defaultTitle={title} onClose={() => setLaunch(false)} /> : null}
     {actions && snapshot ? <Modal title={t('session.actions')} onClose={() => setActions(false)}>
       <div className="agy-session-actions">
+        {canCollaborate ? <button className="btn" type="button" onClick={() => { setActions(false); setLaunch(true); }}>
+          {t('hub.launch.button')}
+        </button> : null}
         <button className="btn" type="button" onClick={() => { setActions(false); setRename(title); }}>{t('session.rename')}</button>
         <button className="btn" type="button" disabled={working} onClick={() => {
           setActions(false);

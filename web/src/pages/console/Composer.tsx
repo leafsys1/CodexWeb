@@ -105,11 +105,20 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
   const [menuIndex, setMenuIndex] = useState(0);
   const [menuDismissed, setMenuDismissed] = useState(false);
+  const [queueExpandedPref, setQueueExpandedPref] = useState<boolean | null>(null);
   const internalTextarea = useRef<HTMLTextAreaElement>(null);
   const textarea = textareaRef ?? internalTextarea;
   const lastEditEscape=useRef(0);
   const menuList = useRef<HTMLUListElement>(null);
   useAutoGrowTextarea(textarea, text);
+
+  useEffect(() => {
+    setQueueExpandedPref(null);
+  }, [session.id]);
+  useEffect(() => {
+    if (queue.queue.length === 0) setQueueExpandedPref(null);
+  }, [queue.queue.length]);
+  const queueExpanded = queueExpandedPref ?? (queue.queue.length <= 3);
 
   const canAttach = session.workspacePath !== null;
   const trimmed = text.trim();
@@ -283,10 +292,26 @@ export function Composer({
     <div className={`composer${mobileCollapsed ? ' mobile-composer-collapsed' : ''}`}>
       <div className="composer-inner">
         {queue.queue.length > 0 ? (
-          <div className="queue-list" aria-label={t('queue.title')}>
+          <div className={`queue-list${queueExpanded ? '' : ' is-collapsed'}`} aria-label={t('queue.title')}>
             <div className="queue-head">
-              <Icon name="layers" size={14} />
-              <span>{queue.paused ? t('queue.paused') : t('queue.title')}</span>
+              <button
+                type="button"
+                className="queue-toggle"
+                aria-expanded={queueExpanded}
+                aria-label={t(queueExpanded ? 'queue.collapse' : 'queue.expand')}
+                title={t(queueExpanded ? 'queue.collapse' : 'queue.expand')}
+                onClick={() => setQueueExpandedPref(!queueExpanded)}
+              >
+                <Icon name="layers" size={14} />
+                <span>{queue.paused ? t('queue.paused') : t('queue.title')}</span>
+                <span className="queue-count">{queue.queue.length}</span>
+                {!queueExpanded ? (
+                  <span className="queue-preview clip-text">
+                    {queue.queue[0]?.text || t('queue.attachmentsOnly')}
+                  </span>
+                ) : null}
+                <Icon name={queueExpanded ? 'chevronDown' : 'chevronUp'} size={14} />
+              </button>
               {queue.paused && !running ? (
                 <button type="button" className="btn small" onClick={() => void onResumeQueue().catch(setError)}>
                   <Icon name="play" size={13} />
@@ -294,14 +319,19 @@ export function Composer({
                 </button>
               ) : null}
             </div>
-            {queue.queue.map((q) => (
-              <div className="queue-item" key={q.id}>
-                <span className="clip-text">{q.text || t('queue.attachmentsOnly')}</span>
-                <button type="button" className="btn ghost icon small" onClick={() => void onRemoveQueued(q.id).catch(setError)} aria-label={t('queue.remove')} title={t('queue.remove')}>
-                  <Icon name="x" size={14} />
-                </button>
+            {queueExpanded ? (
+              <div className="queue-items">
+                {queue.queue.map((q, index) => (
+                  <div className="queue-item" key={q.id}>
+                    <span className="queue-index">{index + 1}</span>
+                    <span className="clip-text" title={q.text || t('queue.attachmentsOnly')}>{q.text || t('queue.attachmentsOnly')}</span>
+                    <button type="button" className="btn ghost icon small" onClick={() => void onRemoveQueued(q.id).catch(setError)} aria-label={t('queue.remove')} title={t('queue.remove')}>
+                      <Icon name="x" size={14} />
+                    </button>
+                  </div>
+                ))}
               </div>
-            ))}
+            ) : null}
           </div>
         ) : null}
         {disabledReason ? (

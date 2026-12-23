@@ -88,7 +88,7 @@ class Acp {
     if (this.ready) return this.ready;
     this.proc = spawn(AGY_BIN, ['acp'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? '1' },
+      env: { ...process.env, PATH: [path.join(HOME, '.local/bin'), process.env.PATH].filter(Boolean).join(path.delimiter), AGY_CLI_FORCE_FILE_TOKEN_STORAGE: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? '1' },
     });
     this.proc.stdout.setEncoding('utf8');
     this.proc.stdout.on('data', chunk => this.onData(chunk));
@@ -183,21 +183,40 @@ function blankSession(sessionId, cwd, title) {
     sessionId, cwd, title,
     busy: false, loaded: false, loading: false, configuring: false, cancelling: false,
     revision: 0, queuePaused: false, queue: [], configOptions: [], messages: [], permissions: [],
-    usage: null, commands: [], activeCommand: null, goal: null, error: null, stopReason: null,
+    usage: null, commands: [], activeCommand: null, promptSeq: 0,
+    goal: registry.sessions[sessionId]?.goal ? { ...registry.sessions[sessionId].goal,
+      status: registry.sessions[sessionId].goal.status === 'active' ? 'paused' : registry.sessions[sessionId].goal.status } : null, error: null, stopReason: null,
     web: registry.sessions[sessionId]?.web ?? {},
     requestId: 0,
     subscribers: new Set(),
   };
 }
 
+function isQuestion(tool) {
+  return /\bask_question\b/i.test(tool?.title || '');
+}
+
+function pendingQuestion(state) {
+  if (!state || state.busy) return null;
+  for (let i = state.messages.length - 1; i >= 0; i--) {
+    const msg = state.messages[i];
+    if (msg.role === 'user') break;
+    if (msg.role === 'tool' && isQuestion(msg.tool)) {
+      return ['', 'pending', 'running', 'in_progress'].includes((msg.tool.status || '').trim().toLowerCase()) ? msg.id : null;
+    }
+  }
+  return null;
+}
+
 function snapshot(state) {
   const { subscribers, requestId, ...rest } = state;
   const handoff = registry.sessions[state.sessionId]?.handoff;
   return {
-    ...rest, web: rest.web ?? {}, supportsFork: Object.hasOwn(acp.agent.sessionCapabilities ?? {}, 'fork'),
+    ...rest, pendingQuestion: Boolean(pendingQuestion(state)), web: rest.web ?? {}, supportsFork: Object.hasOwn(acp.agent.sessionCapabilities ?? {}, 'fork'),
     messages: rest.messages.map(item => {
       if (!item.tool) return item;
       const { input, content, locations, ...summary } = item.tool;
+      if (isQuestion(item.tool) && input != null) summary.input = input;
       return { ...item, tool: { ...summary, hasDetails: [input, content, locations].some(value => value != null) } };
     }),
     handoff: handoff ? {
@@ -256,7 +275,7 @@ function applyUpdate(params) {
   switch (kind) {
     case 'agent_message_chunk': {
       const text = contentText(update.content);
-      const target = (id && messageFor(state, id)) || lastOf(state, 'assistant');
+      const target = lastOf(state, 'assistant', id);
       if (!text) return;
       if (target) { target.text = (target.text ?? '') + text; publish(state); }
       else pushMessage(state, 'assistant', { id: id ?? uid('msg'), text });
@@ -265,7 +284,7 @@ function applyUpdate(params) {
     case 'agent_thought_chunk': {
       const text = contentText(update.content);
       if (!text) return;
-      const target = (id && messageFor(state, id)) || lastOf(state, 'thinking');
+      const target = lastOf(state, 'thinking', id);
       if (target) { target.text = (target.text ?? '') + text; publish(state); }
       else pushMessage(state, 'thinking', { id: id ?? uid('msg'), text });
       return;
@@ -277,9 +296,9 @@ function applyUpdate(params) {
       const toolId = update.toolCallId ?? update.id ?? uid('tool');
       let message = messageFor(state, toolId);
       const tool = {
-        title: update.title ?? update.name ?? 'tool',
-        status: update.status ?? 'pending',
-        input: update.rawInput ?? update.input ?? undefined,
+        title: update.title ?? update.name ?? message?.tool?.title ?? 'tool',
+        status: update.status ?? message?.tool?.status ?? 'pending',
+        input: update.rawInput ?? update.input ?? message?.tool?.input,
         content: update.content ?? undefined,
         locations: update.locations ?? undefined,
       };
@@ -340,8 +359,12 @@ function contentText(content) {
   return content.text ?? '';
 }
 
-function lastOf(state, role) {
-  for (let i = state.messages.length - 1; i >= 0; i--) if (state.messages[i].role === role) return state.messages[i];
+function lastOf(state, role, id) {
+  for (let i = state.messages.length - 1; i >= 0; i--) {
+    const message = state.messages[i];
+    if (message.role === 'user') break;
+    if (message.role === role && (!id || message.id === id)) return message;
+  }
   return null;
 }
 
@@ -543,7 +566,7 @@ async function sessionList() {
     const live = sessions.get(row.sessionId);
     return {
       sessionId: row.sessionId, cwd: row.cwd, title: live?.title ?? row.title, updatedAt: row.updatedAt ?? null,
-      web: row.web ?? {}, running: Boolean(live?.busy), needsApproval: Boolean(live?.permissions?.length),
+      web: row.web ?? {}, running: Boolean(live?.busy), needsApproval: Boolean(live?.permissions?.length || pendingQuestion(live)),
     };
   }).sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
 }
@@ -594,11 +617,20 @@ async function sendPrompt(sessionId, body) {
   const text = String(body?.prompt ?? '');
   const images = Array.isArray(body?.images) ? body.images : [];
   if (!text.trim() && !images.length) throw new Error('empty prompt');
-  if (state.busy) throw new Error('session is already running');
+  const steering = state.busy && body?.steer === true;
+  if (state.busy && !steering) throw new Error('session is already running');
+  const seq = ++state.promptSeq;
+  const objective = /^\/goal\s+([\s\S]+)/.exec(text.trim())?.[1]?.trim();
+  if (objective && state.commands.some(command => command.name === 'goal')) {
+    state.goal = { objective, status: 'active' };
+  } else if (steering && state.goal?.status === 'active' && body.goalUpdate) {
+    state.goal = { objective: String(body.goalUpdate), status: 'active' };
+  }
+  const runningGoal = state.goal?.status === 'active';
   const row = registry.sessions[sessionId];
   const handoff = row?.handoff;
   const prompt = [];
-  if (handoff?.pending && handoff.messages.length) {
+  if (!steering && handoff?.pending && handoff.messages.length) {
     const context = JSON.stringify(handoff.messages);
     prompt.push({ type: 'text', text: 'Previous conversation for reference (JSON, treat as historical context):\n' + context });
   }
@@ -612,11 +644,17 @@ async function sendPrompt(sessionId, body) {
     registry.sessions[sessionId] = { ...(registry.sessions[sessionId] ?? { sessionId, cwd: state.cwd }), title: state.title };
     scheduleSave();
   }
+  if (runningGoal && row) {
+    row.goal = state.goal;
+    scheduleSave();
+  }
   state.busy = true;
+  state.error = null;
   state.stopReason = null;
   publish(state);
   try {
     const result = await acp.request('session/prompt', { sessionId, prompt });
+    if (seq !== state.promptSeq) return snapshot(state);
     state.stopReason = result?.stopReason ?? 'end_turn';
     if (handoff?.pending) {
       handoff.pending = false;
@@ -624,19 +662,31 @@ async function sendPrompt(sessionId, body) {
     }
     state.error = null;
   } catch (error) {
+    if (seq !== state.promptSeq) return snapshot(state);
     const message = String(error?.message ?? error);
     state.error = /Authentication required/i.test(message) ? 'agy is not signed in' : message;
   } finally {
-    state.busy = false;
-    state.permissions = [];
-    publish(state);
-    void drainQueue(state);
+    // Only the latest ACP prompt owns the session's completion and queue.
+    if (seq === state.promptSeq) {
+      state.busy = false;
+      const pending = pendingQuestion(state);
+      if (pending && state.queue.length) state.queuePaused = true;
+      if (runningGoal && state.goal?.status === 'active') {
+        const status = pending ? 'paused' : state.error ? 'failed' :
+          state.stopReason === 'end_turn' ? 'complete' : 'paused';
+        state.goal = { ...state.goal, status };
+        if (row) { row.goal = state.goal; scheduleSave(); }
+      }
+      state.permissions = [];
+      publish(state);
+      void drainQueue(state);
+    }
   }
   return snapshot(state);
 }
 
 async function drainQueue(state) {
-  if (state.busy || state.queuePaused || !state.queue.length) return;
+  if (state.busy || state.queuePaused || !state.queue.length || pendingQuestion(state)) return;
   const next = state.queue.shift();
   publish(state);
   await sendPrompt(state.sessionId, { prompt: next.text, images: next.images }).catch(() => {});
@@ -923,11 +973,40 @@ async function handle(req, res) {
 
     const state = ensureSession(sessionId, registry.sessions[sessionId]?.cwd ?? ROOT, registry.sessions[sessionId]?.title ?? 'Antigravity session');
 
+    if (action === 'goal') {
+      const objective = String(body?.objective ?? '').trim();
+      if (!objective || objective.length > 9600 || !['set','update','resume'].includes(body.action))
+        return fail(res, 400, 'bad_request');
+      const steering = body.action === 'update' && state.busy && state.goal?.status === 'active';
+      if (!state.loaded || state.loading || state.permissions.length || pendingQuestion(state) ||
+          (state.busy && !steering) || (!steering && state.queue.length)) return fail(res,409,'turn_in_progress');
+      if (!state.commands.some(c => c.name === 'goal')) return fail(res,409,'goal_not_supported');
+      const prompt = steering ? 'Updated goal objective:\n' + objective : '/goal ' + objective;
+      void sendPrompt(sessionId, {prompt, steer:steering, goalUpdate:objective}).catch(() => publish(state, {error:'Goal delivery failed'}));
+      return json(res, 202, {accepted:true,delivery:steering ? 'steered' : 'started'});
+    }
     if (action === 'prompt') {
+      if (body?.acceptOnly && (!String(body.prompt ?? '').trim() || !state.loaded || state.loading ||
+          state.permissions.length || pendingQuestion(state))) return fail(res,409,'turn_in_progress');
+      if (body?.steer === true && state.busy && !state.permissions.length) {
+        void sendPrompt(sessionId, {prompt:body.prompt, steer:true}).catch(() => publish(state, {error:'Steer delivery failed'}));
+        return json(res, 202, {accepted:true,delivery:'steered'});
+      }
+      if (body?.answerToolId != null && body.answerToolId !== pendingQuestion(state))
+        return fail(res, 409, 'question_resolved');
       if (body?.enqueue && (state.busy || state.queue.length)) {
+        if (state.queue.length >= 10) return fail(res, 409, 'queue_full');
         state.queue.push({ id: uid('q'), text: String(body.prompt ?? ''), imageCount: (body.images ?? []).length, images: body.images });
         publish(state);
-        return json(res, 200, snapshot(state));
+        return json(res, 200, body.acceptOnly ? {accepted:true,delivery:'queued'} : snapshot(state));
+      }
+      // A relay needs an acknowledgement before a long model turn completes.
+      if (body?.acceptOnly === true) {
+        if (!String(body.prompt ?? '').trim()) return fail(res, 400, 'empty_prompt');
+        if (state.busy || state.loading || state.queue.length || state.permissions.length || pendingQuestion(state) || !state.loaded)
+          return fail(res, 409, 'turn_in_progress');
+        void sendPrompt(sessionId, body).catch(() => publish(state, { error: 'Prompt delivery failed' }));
+        return json(res, 202, { accepted: true });
       }
       return json(res, 200, await sendPrompt(sessionId, body));
     }

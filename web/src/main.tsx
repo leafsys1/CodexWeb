@@ -6,10 +6,12 @@ import './styles.css';
 import { applyTheme } from './theme';
 import { applyFontSize } from './fontSize';
 import { getReadingPreferences, setReadingPreferences } from './readingPreferences';
+import { installVersionGuard } from './versionGuard';
 
 applyTheme();
 applyFontSize();
 setReadingPreferences(getReadingPreferences());
+installVersionGuard();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -1,0 +1,92 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 __CODEX_HOME__/hooks/hindsight_console.py",
+            "timeout": 60,
+            "statusMessage": "召回长期记忆",
+            "additionalContextLimit": 1800
+          },
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 __CODEX_HOME__/hooks/hindsight_console.py --reflect-only",
+            "timeout": 100,
+            "async": true,
+            "statusMessage": "Hindsight 后台反思",
+            "additionalContextLimit": 1000
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 __CODEX_HOME__/hooks/hindsight_console.py",
+            "timeout": 60,
+            "statusMessage": "召回长期记忆",
+            "additionalContextLimit": 1800
+          },
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 __CODEX_HOME__/hooks/hindsight_console.py --reflect-only",
+            "timeout": 100,
+            "async": true,
+            "statusMessage": "Hindsight 后台反思",
+            "additionalContextLimit": 1000
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 __CODEX_HOME__/hooks/hindsight_console.py",
+            "timeout": 60,
+            "statusMessage": "保存已完成轮次记忆"
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -B __CODEX_HOME__/hooks/work_checkpoint.py",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -B __CODEX_HOME__/hooks/work_checkpoint.py",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -B __CODEX_HOME__/hooks/work_checkpoint.py",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

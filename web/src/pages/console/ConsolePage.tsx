@@ -1,3 +1,5 @@
+import { SidebarFilters, SidebarNewMenu } from '../../components/SidebarActions';
+import { useCollabSidebarFilter } from '../collab/useCollabSidebarFilter';
 import { readExpansion, readProjectIds, applyProjectOrder, readSidebarValue, rememberSessionOrder, revealProjectPath, saveSidebarValue, runningFirst, projectActivity, splitArchiveVersions } from './sidebarState';
 import { discardMainDraft } from './mainChatDraft';
 import { forgetConversationView } from './conversationViewState';
@@ -18,7 +20,8 @@ import { RetainedConversation } from './RetainedConversation';
 import { PanelResizer } from '../../components/PanelResizer';
 import { useSessionSidebarWidth } from '../../components/panelSizing';
 import { flashReadingTarget } from '../../readingKnowledge';
-import { AddProjectDialog, ProjectSettingsDialog } from './ProjectDialogs';
+import { AddProjectDialog, ProjectSettingsDialog, RenameProjectDialog } from './ProjectDialogs';
+import { applyProjectNameOverrides, subscribeProjectRename } from './projectRename';
 import { AttentionLabelDialog } from './AttentionLabelDialog';
 import { useLocalAttentionLabels } from './localAttentionLabels';
 import { PROJECT_GROUP_COLORS, ProjectGroupDialog } from './ProjectGroupDialog';
@@ -205,7 +208,7 @@ export function ConsolePage() {
 
   const [dialog, setDialog] = useState<
     { kind: 'new' | 'import' | 'add-project'; project?: ConsoleProject; groupId?: string }
-    | { kind: 'project-settings'; project: ConsoleProject }
+    | { kind: 'project-settings' | 'rename-project'; project: ConsoleProject }
     | { kind: 'delete-session' | 'rename-session' | 'attention'; session: SessionInfo }
     | { kind: 'create-group'; projectId: string; projectName: string; parentGroup?: ConsoleProjectGroup }
     | { kind: 'rename-group'; group: ConsoleProjectGroup; projectName: string }
@@ -343,10 +346,22 @@ export function ConsolePage() {
   }, [effectiveProjectGroups]);
 
   const waitingSessionIds = useMemo(() => new Set(waiting.map(w => w.sessionId)), [waiting]);
+  const collabFilter = useCollabSidebarFilter('codex', active);
 
-  const activeBaseSessions = useMemo(
+  const rawActiveSessions = useMemo(
     () => (archived ? [] : (sessions ?? []).filter(session => session.archivedAt === null)),
     [sessions, archived],
+  );
+  const collabWorkerCount = useMemo(
+    () => rawActiveSessions.filter(s => {
+      const meta = collabFilter.linkedMap[s.id];
+      return Boolean(meta && !meta.isLead);
+    }).length,
+    [rawActiveSessions, collabFilter.linkedMap],
+  );
+  const activeBaseSessions = useMemo(
+    () => rawActiveSessions.filter(s => !collabFilter.shouldHide(s.id, waitingSessionIds.has(s.id), s.id === selectedSessionId)),
+    [rawActiveSessions, collabFilter.shouldHide, waitingSessionIds, selectedSessionId],
   );
   const statusCounts = useMemo(() => {
     let running = 0;
@@ -518,10 +533,14 @@ export function ConsolePage() {
   useEffect(() => {
     let active = true;setProjectsLoaded(false);
     get<{ projects: ConsoleProject[] }>('/api/projects')
-      .then(result => { if (active) { setProjects(result.projects); setProjectError(null);setProjectsLoaded(true); } })
+      .then(result => { if (active) { setProjects(applyProjectNameOverrides(result.projects)); setProjectError(null);setProjectsLoaded(true); } })
       .catch(err => { if (active) {setProjectError(err);setProjectsLoaded(true);} });
     return () => { active = false; };
   }, [key?.id]);
+
+  useEffect(() => subscribeProjectRename(updated => {
+    setProjects(current => current.map(item => item.id === updated.id ? { ...item, name: updated.name } : item));
+  }), []);
 
   const load = useCallback(async (opts?: { background?: boolean; includeArchived?: boolean }) => {
     const now = performance.now();
@@ -1149,7 +1168,8 @@ export function ConsolePage() {
               <button type="button" aria-pressed={!archived} onClick={()=>setArchived(false)}>{t('sessions.active')}</button>
               <button type="button" aria-pressed={archived} onClick={()=>setArchived(true)}>{t('sessions.archived')}</button>
             </div>
-            <button type="button" className="btn ghost small project-new-project" onClick={()=>setDialog({kind:'add-project'})}><Icon name="plus" size={14}/><span>{t('projects.newProject')}</span></button>
+            <SidebarNewMenu onProject={() => setDialog({ kind: 'add-project' })}
+              onSession={() => { setProjectOpen(DEFAULT_PROJECT_ID, true); setDialog({ kind: 'new' }); }} />
             <button type="button" className="btn ghost icon small" aria-label={t('projects.collapseAll')} title={t('projects.collapseAll')}
               onClick={collapseProjects}><Icon name="compress" size={15} /></button>
             <button type="button" className="btn ghost icon only-mobile" onClick={closeSidebar} aria-label={t('sessions.hideSidebar')} title={t('sessions.hideSidebar')} aria-controls="session-sidebar">
@@ -1161,29 +1181,9 @@ export function ConsolePage() {
             <Icon name="search" size={16} />
             <input type="search" maxLength={200} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('sessions.search')} aria-label={t('sessions.search')} />
           </div>
-          {!archived ? <div className="agy-status-filters" role="group" aria-label={t('sessions.title')}>
-            {([
-              { id: 'all', label: t('agy.filter.all'), count: statusCounts.all },
-              { id: 'running', label: t('agy.filter.running'), count: statusCounts.running, live: true },
-              { id: 'attention', label: t('agy.filter.attention'), count: statusCounts.attention },
-            ] as const).map(item => (
-              <button key={item.id} type="button" className={`agy-filter-pill${statusFilter === item.id ? ' active' : ''}`}
-                aria-pressed={statusFilter === item.id}
-                onClick={() => setStatusFilter(item.id)}>
-                {'live' in item && item.live && item.count > 0 ? <span className="agy-live-dot" /> : null}
-                <span>{item.label}</span>
-                {item.id !== 'all' && item.count > 0 ? <small>{item.count}</small> : null}
-              </button>
-            ))}
-            {selectedSessionId ? (
-              <button type="button" className="agy-filter-pill sidebar-locate-pill"
-                title={t('sidebar.locateCurrent')} aria-label={t('sidebar.locateCurrent')}
-                onClick={locateCurrentSession}>
-                <Icon name="target" size={11} />
-                <span>{t('sidebar.locateCurrent')}</span>
-              </button>
-            ) : null}
-          </div> : null}
+          {!archived ? <SidebarFilters filters={['all', 'running', 'attention']} counts={statusCounts}
+            value={statusFilter} onChange={setStatusFilter} onLocate={selectedSessionId ? locateCurrentSession : undefined}
+            collabDenoise={{ active: collabFilter.hideWorkers, count: collabWorkerCount, onToggle: collabFilter.toggleHideWorkers }} /> : null}
         </div>
         {waitingElsewhere.length > 0 ? (
           <div className="alert warn waiting" role="status">
@@ -1342,7 +1342,7 @@ export function ConsolePage() {
         }} /> : null}
       {dialog?.kind === 'add-project' ? <AddProjectDialog parentProject={dialog.project} onClose={() => setDialog(null)} onAdded={item => {
         setProjects(current => [...current.filter(value => value.id !== item.id), item]);
-        void get<{ projects: ConsoleProject[] }>('/api/projects').then(result => setProjects(result.projects)).catch(setProjectError);
+        void get<{ projects: ConsoleProject[] }>('/api/projects').then(result => setProjects(applyProjectNameOverrides(result.projects))).catch(setProjectError);
         if (item.parentId) setProjectOpen(item.parentId, true);
         setProjectError(null);
         setProjectOpen(item.id, true);
@@ -1350,12 +1350,20 @@ export function ConsolePage() {
         setQuery('');
         setDialog({ kind: 'project-settings', project: item });
       }} /> : null}
+      {dialog?.kind === 'rename-project' ? <RenameProjectDialog project={dialog.project} onClose={() => setDialog(null)} onRenamed={updated => {
+        setProjects(current => current.map(item => item.id === updated.id ? { ...item, name: updated.name } : item));
+        setSidebarNotice(t('projects.renamed', { name: updated.name }));
+        setDialog(null);
+      }} /> : null}
       {dialog?.kind === 'project-settings' ? <ProjectSettingsDialog key={dialog.project.id} project={dialog.project}
         onAddSubproject={dialog.project.parentId ? undefined : () => setDialog({ kind: 'add-project', project: dialog.project })}
+        onRenamed={updated => {
+          setProjects(current => current.map(item => item.id === updated.id ? { ...item, name: updated.name } : item));
+        }}
         onClose={() => setDialog(null)} onRemoved={() => {
           const removed = dialog.project;
           setProjects(current => current.filter(item => item.id !== removed.id).map(item => item.parentId === removed.id ? { ...item, parentId: removed.parentId } : item));
-          void get<{ projects: ConsoleProject[] }>('/api/projects').then(result => setProjects(result.projects)).catch(setProjectError);
+          void get<{ projects: ConsoleProject[] }>('/api/projects').then(result => setProjects(applyProjectNameOverrides(result.projects))).catch(setProjectError);
           setSidebarNotice(t('projects.removed', { name: removed.name }));
           setDialog(null);
         }} /> : null}
@@ -1363,6 +1371,7 @@ export function ConsolePage() {
         <button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setProjectOpen(menuProject.id,true);setDialog({kind:'new',project:menuProject});}}><Icon name="plus" size={15}/>{t('sessions.new')}</button>
         {!archived ? <button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setProjectOpen(menuProject.id,true);setDialog({kind:'create-group',projectId:menuProject.id,projectName:menuProject.name});}}><Icon name="layers" size={15}/>{t('agy.group.create')}</button> : null}
         {!menuProject.parentId?<button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setDialog({kind:'add-project',project:menuProject});}}><Icon name="folderPlus" size={15}/>{t('projects.addSubproject')}</button>:null}
+        <button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setDialog({kind:'rename-project',project:menuProject});}}><Icon name="edit" size={15}/>{t('projects.rename')}</button>
         <button type="button" role="menuitem" onClick={()=>{setProjectMenu(null);setDialog({kind:'project-settings',project:menuProject});}}><Icon name="sliders" size={15}/>{t('projects.manage')}</button>
         {menuIndex >= 0 && menuSiblings.length > 1 ? <>
           <button type="button" role="menuitem" disabled={menuIndex === 0} onClick={() => moveProject(-1)}>{t('projects.moveUp')}</button>

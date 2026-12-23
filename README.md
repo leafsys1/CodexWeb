@@ -187,6 +187,10 @@ CodexWeb 的 `CC_AGY_GATEWAY_FILE` 与网桥的 `AGY_WEB_KEY_FILE` 应指向同�
 
 管理员浏览器可在空闲时预热 AGY。切回已有会话会保留草稿和连接。Codex 历史接续由用户确认，历史在向新会话主动发送第一条消息时作为上下文传入。AGY 的模型与权限由该 CLI 自己管理。
 
+## 双核协作与工作恢复
+
+[Orca 网桥](deploy/orca-bridge/README.md)支持开发方和审计方通过 `collab-task send` 主动送审、回传和引导。关闭浏览器后仍可通信。[可选 Codex 钩子](deploy/codex-hooks/README.md)提供本地检查点和 Hindsight 集成。活动目标直接启用检查点，普通任务在单轮运行达到 30 分钟或上下文达到 30 万 Token 时启用，压缩前另行保存。
+
 ## 原生 Goals：能力与边界
 
 ```text

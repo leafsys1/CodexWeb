@@ -1,5 +1,7 @@
+import { UNAVAILABLE_FILE } from './workspaceFileLink';
 import { ApiFailure, fileUrl } from './api';
 export interface FilePreviewSource {
+  unavailable?: boolean;
   path: string;
   name: string;
   sessionId?: string;
@@ -46,6 +48,11 @@ export function previewKind(name: string, mime?: string | null): PreviewKind {
   return 'unknown';
 }
 export function filePreviewSource(href: string, origin: string, root?: string | null): FilePreviewSource | null {
+  if (href.startsWith(UNAVAILABLE_FILE)) {
+    let path = href.slice(UNAVAILABLE_FILE.length);
+    try { path = decodeURIComponent(path); } catch { /* Display malformed paths as written. */ }
+    return { unavailable: true, path, name: path.split('/').pop() || path };
+  }
   try {
     const url = new URL(href, origin);
     if (

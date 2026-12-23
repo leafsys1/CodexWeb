@@ -164,6 +164,10 @@ Point CodexWeb’s `CC_AGY_GATEWAY_FILE` and the bridge’s `AGY_WEB_KEY_FILE` a
 
 An authorized browser can warm up AGY while idle and preserve drafts and the live connection between tabs. You confirm Codex conversation handoff before creating the AGY session. The first message you send carries the selected history as context.
 
+## Collaboration and recovery
+
+The optional [Orca bridge](deploy/orca-bridge/README.md) lets developers and reviewers exchange messages directly through `collab-task send`. The [Codex hooks](deploy/codex-hooks/README.md) provide local checkpoints for Goals and long tasks, plus optional Hindsight integration. Ordinary turns qualify after 30 minutes or at 300,000 context tokens. Pre-compaction snapshots also cover short turns.
+
 ## Native Goals: behavior and limits
 
 ```text

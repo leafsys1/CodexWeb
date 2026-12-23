@@ -1,3 +1,8 @@
+import { AgyQuestionCard } from './AgyQuestionCard';
+import { findPendingAgyQuestion } from './agyQuestions';
+import { useSignedInKey } from '../../auth';
+import { AgyProcessGroup } from './AgySessionView';
+import { groupAgyMessages, latestAgyLiveStatus } from './agyProcess';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ConversationMarkdown } from '../../components/ConversationMarkdown';
 import { ErrorAlert, Spinner } from '../../components/ui';
@@ -86,7 +91,16 @@ function SideChatThread({ id, root, folder, onGatewayError }: {
   onGatewayError: (cause: unknown) => void;
 }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState('');
+  const key = 'cc.agy.sideDraft.' + useSignedInKey()?.id + '.' + id;
+  const [draft, setDraft] = useState(() => {
+    try { return sessionStorage.getItem(key) ?? ''; } catch { return ''; }
+  });
+  useEffect(() => {
+    try {
+      if (draft) sessionStorage.setItem(key, draft);
+      else sessionStorage.removeItem(key);
+    } catch { /* The draft is still editable without storage. */ }
+  }, [key, draft]);
   const [failure, setFailure] = useState<unknown>(null);
   const [pending, setPending] = useState(false);
   const change = useCallback(() => {}, []);
@@ -115,6 +129,7 @@ function SideChatThread({ id, root, folder, onGatewayError }: {
     }
   }
 
+  const question = findPendingAgyQuestion(snapshot?.messages ?? [], Boolean(snapshot?.busy));
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const prompt = draft.trim();
@@ -125,13 +140,21 @@ function SideChatThread({ id, root, folder, onGatewayError }: {
   return <>
     <div ref={feed} className="side-chat-transcript-area">
       {snapshot?.handoff ? <CodexHandoffHistory id={id} info={snapshot.handoff} /> : null}
-      {snapshot?.messages.map(message => message.text
+      {groupAgyMessages(snapshot?.messages ?? []).map((block, i, blocks) => {
+        if (block.kind === 'process') return <AgyProcessGroup key={block.items[0]!.id} sessionId={id}
+          items={block.items} live={Boolean(snapshot?.busy && i === blocks.length - 1)} />;
+        const message = block.item;
+        return message.text
         ? <article key={message.id} className={message.role === 'user' ? 'agy-user' : 'agy-plain'}>
           <ConversationMarkdown text={message.text} workspace={{ root, base: folder }} />
-        </article> : null)}
-      {snapshot?.busy ? <Spinner label={t('sessions.running')} /> : null}
+        </article> : null;
+      })}
+      {snapshot?.busy ? <Spinner label={latestAgyLiveStatus(snapshot.messages) || t('sessions.running')} /> : null}
       <ErrorAlert error={failure ?? error} />
     </div>
+    {question ? <AgyQuestionCard key={question.toolId} sessionId={id} pending={question}
+      disabled={!connected || pending || Boolean(snapshot?.busy)}
+      onSubmit={prompt => perform('prompt', {prompt, images: [], enqueue: false, answerToolId: question.toolId})} /> : null}
     <form className="composer side-chat-composer" onSubmit={event => void send(event)}>
       <textarea value={draft} onChange={event => setDraft(event.target.value)}
         placeholder={t('agy.sideChat.placeholder')} aria-label={t('agy.sideChat.placeholder')} />

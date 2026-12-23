@@ -284,7 +284,9 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
     const scope = scopeOf(req);
     const s = scope.session(idParam.parse(req.params).id);
     const contextUsage = await turns.contextUsage(s);
-    return { session: scope.info(s), effective: ops.effective(s, scope.caps), turn: scope.paths(turns.snapshot(s.id)), contextUsage };
+    // The loop only needs the lifecycle state, never the native goal text.
+    const goalStatus = req.auth.key?.folder === 'internal/orca-bridge' ? (await ops.goal(s))?.status ?? null : undefined;
+    return { session: scope.info(s), effective: ops.effective(s, scope.caps), turn: scope.paths(turns.snapshot(s.id)), contextUsage, goalStatus };
   });
 
   app.patch('/api/sessions/:id', async (req) => {

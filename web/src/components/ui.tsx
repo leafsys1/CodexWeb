@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Lang } from '../../../shared/i18n/index.js';
+import { copyPreviewSource, copyToClipboard } from '../clipboard';
 import { errorDetail, errorText } from '../format';
 import { useI18n } from '../i18n';
 import { Icon } from '../icons';
@@ -174,25 +175,35 @@ export function LangSwitch() {
   );
 }
 
-export function CopyButton({ text }: { text: string }) {
+export function CopyButton({ text, preview = false }: { text: string | null; preview?: boolean }) {
   const { t } = useI18n();
-  const [done, setDone] = useState(false);
+  const [status, setStatus] = useState<'copied' | 'failed' | null>(null);
+  useEffect(() => {
+    if (!status) return;
+    const timer = window.setTimeout(() => setStatus(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+  const action = t(preview ? 'preview.copySource' : 'common.copy');
   return (
     <button
       type="button"
       className="btn small"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(text);
-          setDone(true);
-          setTimeout(() => setDone(false), 1500);
-        } catch {
-          // clipboard blocked (insecure context): nothing to do
-        }
+      disabled={!text}
+      title={action}
+      onClick={async (event) => {
+        if (preview) event.stopPropagation();
+        if (!text) return;
+        const copy = preview ? copyPreviewSource : copyToClipboard;
+        setStatus((await copy(text)) ? 'copied' : 'failed');
       }}
     >
-      <Icon name={done ? 'check' : 'copy'} size={15} />
-      {done ? t('common.copied') : t('common.copy')}
+      <Icon name={status === 'copied' ? 'check' : status === 'failed' ? 'alert' : 'copy'} size={15} />
+      <span className={preview ? 'preview-copy-label' : undefined} data-action={preview ? action : undefined}
+        data-failure={preview ? t('common.copyFailed') : undefined}>
+        <span aria-live="polite">
+          {status === 'copied' ? t('common.copied') : status === 'failed' ? t('common.copyFailed') : action}
+        </span>
+      </span>
     </button>
   );
 }

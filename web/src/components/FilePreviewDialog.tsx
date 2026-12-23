@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { fileUrl, get, qs } from '../api';
+import { ApiFailure, fileUrl, get, qs } from '../api';
 import {
   boundedFileBytes,
   filePreviewSource,
@@ -7,11 +7,12 @@ import {
   previewKind,
   type FilePreviewSource,
 } from '../filePreview';
+import { fileLineRange } from '../workspaceFileLink';
 import { renderMarkdown } from '../markdown';
 import { attachMermaidDiagrams } from '../mermaidDiagram';
 import { useI18n } from '../i18n';
 import { Icon } from '../icons';
-import { ErrorAlert, Modal, Spinner } from './ui';
+import { CopyButton, ErrorAlert, Modal, Spinner } from './ui';
 import { ReadableImage, ImageViewer, type ImageSource } from './ImageViewer';
 import { HtmlPreviewDialog } from './HtmlPreviewDialog';
 
@@ -162,46 +163,52 @@ function DataTable({ text, delimiter }: { text: string; delimiter: string }) {
     </>
   );
 }
-function RawText({ text, fragment }: { text: string; fragment?: string }) {
+function RawText({text,fragment}:{text:string;fragment?:string}) {
   const ref = useRef<HTMLDivElement>(null);
   const lines = useMemo(() => text.split(/\r?\n/), [text]);
-  const target = Number(/#L(\d+)/i.exec(fragment ?? '')?.[1]) || 0;
+  const range = fileLineRange(fragment);
+  const start = range?.start;
+  const first = start && start > 50_000 && start <= lines.length ? start - 201 : 0;
   useEffect(() => {
-    if (target) ref.current?.querySelector(`[data-line="${target}"]`)?.scrollIntoView({ block: 'center' });
-  }, [target, text]);
-  return (
-    <div ref={ref} className="preview-code">
-      {lines.slice(0, 50000).map((line, i) => (
-        <div data-line={i + 1} className={'preview-code-line' + (target === i + 1 ? ' selected' : '')} key={i}>
-          <span aria-hidden="true" className="preview-code-number">
-            {i + 1}
-          </span>
-          <span className="preview-code-text">{line || ' '}</span>
-        </div>
-      ))}
-    </div>
-  );
+    if (start) ref.current?.querySelector(`[data-line="${start}"]`)?.scrollIntoView({ block: 'center' });
+  }, [start, text]);
+  return <div ref={ref} className="preview-code">{lines.slice(first, first + 50_000).map((line, index) => {
+    const number = first + index + 1;
+    const selected = range && number >= range.start && number <= range.end;
+    return <div data-line={number} className={'preview-code-line' + (selected ? ' selected' : '')} key={number}>
+      <span aria-hidden="true" className="preview-code-number">{number}</span>
+      <span className="preview-code-text">{line || ' '}</span>
+    </div>;
+  })}</div>;
 }
 
 /** One consistent modal for any local link or workspace file; raw HTML remains in its sandbox. */
+function UnavailableFile({source,onClose}:Props) {
+  const {t}=useI18n();
+  return <Modal title={t('files.linkUnavailable')} onClose={onClose}>
+    <p role="alert">{t('files.exportHelp')}</p>
+    <p className="mono" style={{overflowWrap:'anywhere'}}>{source.path}</p>
+  </Modal>;
+}
 export function FilePreviewDialog(props: Props) {
   const { source } = props;
-  return previewKind(source.name, source.mime) === 'html' ? (
+  if (source.unavailable) return <UnavailableFile {...props} />;
+  return previewKind(source.name, source.mime) === 'html' && !fileLineRange(source.fragment) ? (
     <HtmlPreviewDialog {...props} />
   ) : (
-    <DocumentPreview key={source.path} {...props} />
+    <DocumentPreview key={source.path + (source.fragment ?? '')} {...props} />
   );
 }
 function DocumentPreview({ source, onClose, onEdit, onReference, onAttach }: Props) {
   const { t } = useI18n();
   const kind = previewKind(source.name, source.mime);
-  const textKind = ['markdown', 'csv', 'json', 'text'].includes(kind);
+  const textKind = ['markdown', 'csv', 'json', 'text', 'html'].includes(kind);
   const binary = kind === 'pdf' || kind === 'office' || kind === 'presentation';
   const [text, setText] = useState<string | null>(null);
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [revision, setRevision] = useState(0);
-  const [raw, setRaw] = useState(false);
+  const [raw, setRaw] = useState(() => Boolean(fileLineRange(source.fragment)));
   const [nested, setNested] = useState<FilePreviewSource | null>(null);
   const url = fileUrl(source.path, 'view', source.sessionId);
   const download = fileUrl(source.path, 'download', source.sessionId);
@@ -213,7 +220,7 @@ function DocumentPreview({ source, onClose, onEdit, onReference, onAttach }: Pro
     setBytes(null);
     setError(null);
     if (textKind)
-      get<{ text: string }>('/api/files/text' + qs({ path: source.path }))
+      get<{ text: string }>('/api/files/text' + qs({ path: source.path }), controller.signal)
         .then((r) => {
           if (active) setText(r.text);
         })
@@ -233,6 +240,29 @@ function DocumentPreview({ source, onClose, onEdit, onReference, onAttach }: Pro
       controller.abort();
     };
   }, [source.path, source.sessionId, kind, textKind, binary, revision]);
+  const skillCopy = kind === 'markdown' && /(?:^|\/)output\/skills\//.test(source.path);
+  const missingCopy = skillCopy && error instanceof ApiFailure && error.code === 'file_not_found';
+  // Archive and media previews don't load text or bytes on open. Check the
+  // scoped URL on demand before offering a download for a possibly stale link.
+  const check = !textKind && !binary;
+  const [checked,setChecked] = useState(false);
+  useEffect(() => {
+    if (!check) return;
+    const controller = new AbortController();
+    setChecked(false);
+    setError(null);
+    fetch(url, { method:'HEAD', cache:'no-store', signal:controller.signal })
+      .then(res => {
+        if (controller.signal.aborted) return;
+        if (res.ok) setChecked(true);
+        else setError(new ApiFailure(res.status, res.status === 404 ? 'file_not_found' :
+          res.status === 401 ? 'login_required' : res.status === 403 ? 'path_outside_workspace' : 'internal'));
+      })
+      .catch(e => { if (!controller.signal.aborted) setError(e); });
+    return () => controller.abort();
+  }, [check,url,revision]);
+  const missing = error instanceof ApiFailure && (error.status === 404 || error.code === 'path_outside_workspace');
+  const ready = check ? checked : textKind ? text !== null : bytes !== null;
   const formatted = useMemo(() => {
     if (kind !== 'json' || text === null || raw) return text;
     try {
@@ -246,6 +276,7 @@ function DocumentPreview({ source, onClose, onEdit, onReference, onAttach }: Pro
     <>
       <Modal title={source.name} className="file-preview-dialog" onClose={onClose} closeOnBackdropClick={false}>
         <div className="file-preview-toolbar">
+          {skillCopy ? <span className="muted">{t('files.skillCopy')}</span> : null}
           <span className="file-preview-path muted mono" title={source.path}>
             {source.path}
           </span>
@@ -255,6 +286,7 @@ function DocumentPreview({ source, onClose, onEdit, onReference, onAttach }: Pro
               {t(raw ? 'preview.rendered' : 'preview.source')}
             </button>
           ) : null}
+          {textKind ? <CopyButton key={revision} text={text} preview /> : null}
           <button type="button" className="btn small" onClick={() => setRevision((n) => n + 1)}>
             <Icon name="refresh" size={14} />
             {t('common.refresh')}
@@ -275,15 +307,19 @@ function DocumentPreview({ source, onClose, onEdit, onReference, onAttach }: Pro
               {t('files.attach')}
             </button>
           ) : null}
+          {ready || (error instanceof ApiFailure && (error.status === 413 || error.code === 'not_text_file')) ? (
           <a className="btn small" href={download} download>
             <Icon name="download" size={14} />
             {t('common.download')}
           </a>
+          ) : null}
         </div>
         <div className="file-preview-content">
-          {error ? (
+          {missing ? (
+            <p role="alert" className="alert">{t(missingCopy ? 'files.skillCopyMissing' : 'files.missingHelp')}</p>
+          ) : error ? (
             <ErrorAlert error={error} />
-          ) : (textKind && text === null) || (binary && bytes === null) ? (
+          ) : !ready ? (
             <Spinner label={t('common.loading')} />
           ) : text !== null && textKind ? (
             kind === 'markdown' && !raw ? (

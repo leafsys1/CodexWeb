@@ -15,6 +15,7 @@ import { registerCodexAdminRoutes } from './routes/codexAdmin.js';
 import { registerMcpRoutes } from './routes/mcp.js';
 import { DSH_CSP, isDshProxy, registerDshRoutes } from './routes/dsh.js';
 import { AGY_CSP, isAgyProxy, registerAgyRoutes } from './routes/agy.js';
+import { isOrcaProxy, registerOrcaRoutes } from './routes/orca.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerVisualizationRoutes } from './routes/visualizations.js';
 import { isVisualizationFrame } from './visualizationFrame.js';
@@ -26,7 +27,7 @@ import { registerSetupRoutes } from './routes/setup.js';
 const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const UNAUTH_API_PER_MIN = 120;
 /** Client-side routes of the web app; every other non-API path is a 404. */
-const APP_ROUTES = ['/', '/setup', '/s/:sessionId', '/admin', '/admin/:tab', '/dsh', '/dsh/s/:sessionId', '/agy', '/agy/s/:sessionId'];
+const APP_ROUTES = ['/', '/setup', '/s/:sessionId', '/admin', '/admin/:tab', '/dsh', '/dsh/s/:sessionId', '/agy', '/agy/s/:sessionId', '/overview', '/duo', '/duo/:id', '/collab', '/collab/:id', '/orca', '/orca/:id'];
 
 /**
  * Whether the /api guards apply. The router matches on the *decoded* path, so the raw
@@ -108,6 +109,24 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
       }
     }
 
+    // A dedicated Orca worker login may read turn state and submit replies on loopback.
+    // Keep it out of console management, file APIs and integration proxies.
+    if (req.auth.key?.folder === 'internal/orca-bridge') {
+      const route = req.routeOptions.url;
+      const read = req.method === 'GET' && (
+        route === '/api/sessions/:id' || route === '/api/sessions/:id/history' ||
+        route === '/api/sessions/:id/queue' || route === '/api/approvals'
+      );
+      const post = req.method === 'POST' && route === '/api/sessions/:id/turns';
+      // Peer delivery is limited to bound sessions, goal edits to the developer
+      // session of a locally bound collaboration. Validate the body after parsing.
+      const edit = (req.method === 'POST' && (route === '/api/sessions/:id/queue' || route === '/api/sessions/:id/steer'))
+        || ((req.method === 'PATCH' || req.method === 'POST') && route === '/api/sessions/:id/goal');
+      if (req.raw.socket.remoteAddress !== '127.0.0.1' || (!read && !post && !edit)) {
+        return reply.status(403).send({ error: { code: 'setting_not_allowed' } });
+      }
+    }
+
     if (!isApi(req)) return;
     const signedIn = req.auth.key;
     const limited = limiter.consume(
@@ -136,6 +155,32 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
   // Every /api route requires a sign-in unless it opts out via config.auth.
   app.addHook('preHandler', async (req) => {
     if (!isApi(req)) return;
+    if (req.auth.key?.folder === 'internal/orca-bridge' &&
+        req.method !== 'GET' && req.routeOptions.url !== '/api/sessions/:id/turns') {
+      const id = (req.params as { id?: string }).id;
+      const body = req.body as Record<string, unknown> | undefined;
+      const isGoal = req.routeOptions.url === '/api/sessions/:id/goal';
+      const valid = body && (isGoal
+        ? typeof body.objective === 'string' && (req.method === 'PATCH'
+          ? (body.expectedStatus === 'active' || body.expectedStatus === 'paused') && Object.keys(body).length === 2
+          : Object.keys(body).length === 1)
+        : typeof body.text === 'string' && Object.keys(body).length === 1);
+      if (!valid || !id) throw new ApiError(403, 'setting_not_allowed');
+      let bound = false;
+      try {
+        const file = await fs.promises.readFile(path.join(config.dataDir, 'collab', 'tasks.json'), 'utf8');
+        const { tasks } = JSON.parse(file);
+        bound = Array.isArray(tasks) && tasks.some(task => {
+          const loop = task?.loop;
+          const dev = loop ? loop.devEngine === 'codex' && loop.devSessionId === id
+            : task?.leadEngine === 'codex' && task.leadSessionId === id;
+          if (isGoal) return dev;
+          return dev || (loop ? loop.auditEngine === 'codex' && loop.auditSessionId === id
+            : Array.isArray(task?.workers) && task.workers.some((w: {engine: string; id: string}) => w.engine === 'codex' && w.id === id));
+        });
+      } catch { /* No readable binding is a denial. */ }
+      if (!bound) throw new ApiError(403, 'setting_not_allowed');
+    }
     const level = req.routeOptions.config?.auth ?? 'login';
     if (level === 'public') return;
     if (!deps.owner.exists()) throw new ApiError(503, 'setup_required');
@@ -149,7 +194,7 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
     if (!reply.hasHeader('Content-Security-Policy')) reply.header('Content-Security-Policy', isDshProxy(req) ? DSH_CSP : isAgyProxy(req) ? AGY_CSP : CSP);
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Referrer-Policy', 'no-referrer');
-    reply.header('X-Frame-Options', isDshProxy(req) || isAgyProxy(req) || isVisualizationFrame(req.routeOptions.url) ? 'SAMEORIGIN' : 'DENY');
+    reply.header('X-Frame-Options', isDshProxy(req) || isAgyProxy(req) || isOrcaProxy(req) || isVisualizationFrame(req.routeOptions.url) ? 'SAMEORIGIN' : 'DENY');
     reply.header('Cross-Origin-Opener-Policy', 'same-origin');
     reply.header('Cross-Origin-Resource-Policy', 'same-origin');
     reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()');
@@ -188,6 +233,7 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
   registerMcpRoutes(app, deps);
   await registerDshRoutes(app, deps);
   await registerAgyRoutes(app, deps);
+  await registerOrcaRoutes(app, deps);
   app.get('/api/health', { config: { auth: 'public' } }, async () => ({ ok: true }));
 
   const hasWeb = fs.existsSync(path.join(config.webDir, 'index.html'));
@@ -200,7 +246,12 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
       wildcard: true,
       setHeaders(res, filePath) {
         const hashed = filePath.includes(`${path.sep}assets${path.sep}`);
-        res.header('Cache-Control', hashed ? 'public, max-age=31536000, immutable' : 'no-cache');
+        if (hashed) {
+          res.header('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          res.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+          res.header('Pragma', 'no-cache');
+        }
       },
     });
   }
@@ -209,7 +260,11 @@ export async function buildApp(deps: AppDeps, opts: { logger?: FastifyServerOpti
   for (const route of APP_ROUTES) {
     app.get(route, { config: { auth: 'public' } }, (_req, reply) => {
       if (!hasWeb) return reply.status(404).type('text/plain; charset=utf-8').send('Web UI not built: run `npm run build`.');
-      return reply.header('Cache-Control', 'no-cache').sendFile('index.html');
+      return reply
+        .header('Cache-Control', 'no-store, no-cache, must-revalidate')
+        .header('Pragma', 'no-cache')
+        .header('Expires', '0')
+        .sendFile('index.html');
     });
   }
 

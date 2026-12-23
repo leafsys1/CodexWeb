@@ -23,7 +23,7 @@ export function ConversationMarkdown({ text, workspace, visualItemId, visualRead
       const index = refs.push(part.reference)-1;
       return '\n\n<div data-cc-visual-ref="' + nonce + ':' + index + '"></div>\n\n';
     }).join('') : text;
-    return { html: renderMarkdown(markdown, { root: workspaceRoot, base, sessionId, codexCitations }), refs, nonce };
+    return { html: renderMarkdown(markdown, { root: workspaceRoot, base, sessionId, codexCitations, conversation: true }), refs, nonce };
   }, [text, workspaceRoot, base, sessionId, codexCitations, visualItemId]);
   const ref = useRef<HTMLDivElement>(null);
   const [viewImage,setViewImage] = useState<ImageSource|null>(null);
@@ -87,7 +87,7 @@ export function ConversationMarkdown({ text, workspace, visualItemId, visualRead
     const openFile=(event:MouseEvent)=>{
       if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey||event.defaultPrevented)return;
       const anchor=event.target instanceof Element?event.target.closest('a'):null;
-      if(!anchor)return;const file=filePreviewSource(anchor.href,location.origin,workspaceRoot);if(!file)return;
+      if(!anchor)return;const file=filePreviewSource(anchor.getAttribute('href') ?? '',location.origin,workspaceRoot);if(!file)return;
       event.preventDefault();setViewFile(file);
     };
     root.addEventListener('click',openImage);root.addEventListener('keydown',openImage);root.addEventListener('click',openFile);

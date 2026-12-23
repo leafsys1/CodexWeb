@@ -3,6 +3,10 @@ import { useEffect } from 'react';
 function isEditableFocused(): boolean {
   const el = document.activeElement;
   if (!el || !(el instanceof HTMLElement)) return false;
+  // A DSH editor and its Send button share one focus target in the parent.
+  // Keep the shell in the visible viewport while its keyboard is up, even
+  // when focus briefly leaves the editor during a tap on the toolbar.
+  if (el instanceof HTMLIFrameElement && el.hasAttribute("data-codexweb-dsh-frame")) return true;
   if (el.isContentEditable) return true;
   if (el.tagName === 'TEXTAREA') return true;
   if (el.tagName === 'INPUT') {
