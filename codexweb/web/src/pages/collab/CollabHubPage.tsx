@@ -578,7 +578,7 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
     }
     for (const w of item.workers) {
       const live = getEndpointLive(w.engine, w.id);
-      const eff = resolveEffectiveWorkerStatus(w.status, live);
+      const eff = resolveEffectiveWorkerStatus(w.status, live, w.updatedAt);
       if (eff === 'approval') approval++;
       if (eff === 'running') running++;
       else if (eff === 'done') done++;
@@ -952,7 +952,7 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
     if (!selectedTask) return { hotWorkers: [], coldWorkers: [] };
     const enriched = sortedSelectedWorkers.map((w) => {
       const live = getEndpointLive(w.engine, w.id);
-      const eff = resolveEffectiveWorkerStatus(w.status, live);
+      const eff = resolveEffectiveWorkerStatus(w.status, live, w.updatedAt);
       return { ref: w, live, eff };
     });
     const activeList = enriched.filter((x) => x.eff === 'approval' || x.eff === 'running' || x.eff === 'failed' || x.eff === 'blocked' || x.eff === 'review');
@@ -2542,7 +2542,7 @@ export function CollabHubPage({ active, admin }: { active: boolean; admin: boole
                   </button>
                   {sortedSelectedWorkers.map((w) => {
                     const live = getEndpointLive(w.engine, w.id);
-                    const eff = resolveEffectiveWorkerStatus(w.status, live);
+                    const eff = resolveEffectiveWorkerStatus(w.status, live, w.updatedAt);
                     const isCur = channel.kind === 'worker' && channel.engine === w.engine && channel.id === w.id;
                     const badge = roleBadgeLabel(w.role);
                     const shortName = workerShortTitle(w);

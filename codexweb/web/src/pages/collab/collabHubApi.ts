@@ -231,16 +231,30 @@ export function sortWorkersStable(workers: readonly CollabWorkerRef[]): CollabWo
   });
 }
 
-/** Fuse live session state with CLI-reported business status: needsApproval > live running > CLI business status. */
+/**
+ * Fuse live session state with CLI-reported business status:
+ * needsApproval > live running > (live idle overrides stale CLI 'running') > CLI business status.
+ */
 export type EffectiveWorkerVisualStatus = 'approval' | 'running' | 'done' | 'failed' | 'blocked' | 'review' | 'idle';
+
+const STALE_CLI_RUNNING_MS = 15 * 60_000;
 
 export function resolveEffectiveWorkerStatus(
   cliStatus: CollabWorkerStatus | undefined,
   live: { running?: boolean; needsApproval?: boolean } | null | undefined,
+  cliUpdatedAt?: number | null,
 ): EffectiveWorkerVisualStatus {
   if (live?.needsApproval) return 'approval';
   if (live?.running) return 'running';
-  if (cliStatus === 'running') return 'running';
+  if (cliStatus === 'running') {
+    // Ground-truth live session says not running: never stay stuck spinning on a stale CLI 'running' flag.
+    if (live && live.running === false) return 'idle';
+    // Even if the live session is missing (archived/deleted/offline), expire stale CLI 'running' after 15 min.
+    if (typeof cliUpdatedAt === 'number' && cliUpdatedAt > 0 && Date.now() - cliUpdatedAt > STALE_CLI_RUNNING_MS) {
+      return 'idle';
+    }
+    return 'running';
+  }
   if (cliStatus === 'done') return 'done';
   if (cliStatus === 'failed') return 'failed';
   if (cliStatus === 'blocked') return 'blocked';

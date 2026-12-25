@@ -1,3 +1,7 @@
+## 20261225-r01
+
+- Collaboration Hub Stale Running Status Fix: updated `resolveEffectiveWorkerStatus` in `collabHubApi.ts` and its call sites in `CollabHubPage.tsx` so a live session snapshot reporting `running: false` always overrides a stale CLI `running` status (and expires missing-session CLI `running` flags after 15 minutes), eliminating ghost spinning indicators and stuck `1/N 运行中` / `处理中...` cards after sessions have stopped.
+
 ## 20261222-r03
 
 - Antigravity Interactive Questions: added a compact non-blocking pending-question bar + Codex-style modal selector (`AgyQuestionCard`) for `ask_question` tool calls (single/multi-select, recommended badge, custom Other input), fixed completed-turn `pending` spinner in `agyProcess`, preserved `ask_question` input in `slimTool`, surfaced unanswered questions in sidebar `needsApproval`, and paused active goals instead of mis-marking them complete while waiting for user input.
