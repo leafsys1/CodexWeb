@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
   APPROVAL_DECISIONS,
@@ -216,21 +216,51 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
   app.get('/api/codex/status', async () => codexStatus(deps));
   app.get('/api/codex/models', async () => ({ models: await ops.models() }));
 
-  app.get('/api/sessions', async (req) => {
+  const requestAbortSignal = (req: FastifyRequest, reply: FastifyReply): AbortSignal => {
+    const ac = new AbortController();
+    const onClose = () => {
+      if (!reply.sent) ac.abort();
+    };
+    req.raw.once('close', onClose);
+    reply.raw.once('finish', () => req.raw.off('close', onClose));
+    return ac.signal;
+  };
+  const isAbortError = (err: unknown): boolean => err instanceof Error && err.name === 'AbortError';
+
+  app.get('/api/sessions', async (req, reply) => {
     const scope = scopeOf(req);
     const q = z.object({ archived: z.enum(['0', '1']).optional(), q: z.string().max(200).optional(), projectId: z.string().uuid().optional() }).parse(req.query);
     const cwd = q.projectId ? await projectFolder(deps, scope, q.projectId) : undefined;
-    const rows = sessions.list({ archived: q.archived === '1', q: q.q?.trim() || undefined, apiKeyId: scope.full ? undefined : scope.key.id, cwd });
-    return { sessions: rows.map((r) => scope.info(r)), workspaceRoot: scope.rootAbs() };
+    const term = q.q?.trim() || undefined;
+    try {
+      const rows = term
+        ? await deps.search.listSessions(
+            { archived: q.archived === '1', q: term, apiKeyId: scope.full ? undefined : scope.key.id, cwd },
+            requestAbortSignal(req, reply),
+          )
+        : sessions.list({ archived: q.archived === '1', apiKeyId: scope.full ? undefined : scope.key.id, cwd });
+      return { sessions: rows.map((r) => scope.info(r)), workspaceRoot: scope.rootAbs() };
+    } catch (err) {
+      if (isAbortError(err)) return reply.code(499).send({ sessions: [], workspaceRoot: scope.rootAbs() });
+      throw err;
+    }
   });
 
-  app.get('/api/sessions/search', async (req) => {
+  app.get('/api/sessions/search', async (req, reply) => {
     const scope = scopeOf(req);
     const q = z.object({ q: z.string().trim().min(1).max(200), archived: z.enum(['0', '1']).optional(), projectId: z.string().uuid().optional(),
       before: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(), limit: z.coerce.number().int().min(1).max(50).default(30) }).parse(req.query);
-    return sessions.searchMessages({ q: q.q, archived: q.archived === '1', before: q.before, limit: q.limit,
-      apiKeyId: scope.full ? undefined : scope.key.id,
-      cwd: q.projectId ? await projectFolder(deps, scope, q.projectId) : undefined });
+    try {
+      return await deps.search.searchMessages(
+        { q: q.q, archived: q.archived === '1', before: q.before, limit: q.limit,
+          apiKeyId: scope.full ? undefined : scope.key.id,
+          cwd: q.projectId ? await projectFolder(deps, scope, q.projectId) : undefined },
+        requestAbortSignal(req, reply),
+      );
+    } catch (err) {
+      if (isAbortError(err)) return reply.code(499).send({ matches: [], nextCursor: null });
+      throw err;
+    }
   });
 
   app.post('/api/sessions', async (req) => {

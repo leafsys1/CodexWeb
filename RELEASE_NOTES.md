@@ -1,3 +1,8 @@
+## 20261225-r02
+
+- **Non-blocking Full-Text Message Search (FTS5 Trigram + Worker Thread)**: added migration v12 creating dedicated plain-text `transcript_messages` table + `transcript_messages_fts` (`tokenize='trigram'`) virtual table with `BEFORE DELETE` integrity triggers, isolating searchable chat text from gigabytes of tool-output JSON in `transcript`; moved `/api/sessions?q=` and `/api/sessions/search?q=` onto a dedicated read-only SQLite `worker_threads` worker with 10s timeout auto-recycle, client-disconnect cancellation, and non-blocking descending background backfill (50 msgs/tx) for existing databases.
+- **SQLite Cache & Frontend Search Debounce**: raised SQLite `cache_size` to 32 MiB (`temp_store=MEMORY`), increased sidebar search debounce to 350ms, wired `AbortController` across search/pagination fetches, and paused background search polling while a query is active.
+
 ## 20261225-r01
 
 - Collaboration Hub Stale Running Status Fix: updated `resolveEffectiveWorkerStatus` in `collabHubApi.ts` and its call sites in `CollabHubPage.tsx` so a live session snapshot reporting `running: false` always overrides a stale CLI `running` status (and expires missing-session CLI `running` flags after 15 minutes), eliminating ghost spinning indicators and stuck `1/N 运行中` / `处理中...` cards after sessions have stopped.

@@ -118,6 +118,8 @@ export function ConsolePage() {
   const [loadingMatches, setLoadingMatches] = useState(false);
   const requestVersion = useRef(0);
   const loadInFlight = useRef(false);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const moreAbortRef = useRef<AbortController | null>(null);
   const lastLoadAt = useRef(0);
   const lastArchivedLoadAt = useRef(0);
   const [error, setError] = useState<unknown>(null);
@@ -303,19 +305,23 @@ export function ConsolePage() {
 
   const load = useCallback(async (opts?: { background?: boolean; includeArchived?: boolean }) => {
     const now = performance.now();
-    if (opts?.background && (loadInFlight.current || now - lastLoadAt.current < 3_000)) return;
+    const term = query.trim();
+    if (opts?.background && (term || loadInFlight.current || now - lastLoadAt.current < 3_000)) return;
+    loadAbortRef.current?.abort();
+    moreAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     loadInFlight.current = true;
     lastLoadAt.current = now;
     const version = ++requestVersion.current;
-    const term = query.trim();
     setSearchingMessages(Boolean(term));
     if (!term) {
-      void get<{ collections: SessionCollection[] }>('/api/session-collections').then(result => {
-        if (version !== requestVersion.current) return;
+      void get<{ collections: SessionCollection[] }>('/api/session-collections', controller.signal).then(result => {
+        if (controller.signal.aborted || version !== requestVersion.current) return;
         setCollections(result.collections);
         setCollectionsAvailable(true);
       }).catch(error => {
-        if (version === requestVersion.current && error instanceof ApiFailure && error.status === 404) setCollectionsAvailable(false);
+        if (!controller.signal.aborted && version === requestVersion.current && error instanceof ApiFailure && error.status === 404) setCollectionsAvailable(false);
       });
     }
     const shouldLoadArchived = !archived && !term && (
@@ -325,18 +331,18 @@ export function ConsolePage() {
     );
     if (shouldLoadArchived) {
       lastArchivedLoadAt.current = now;
-      void get<{ sessions: SessionInfo[] }>('/api/sessions?archived=1').then(result => {
-        if (version !== requestVersion.current) return;
+      void get<{ sessions: SessionInfo[] }>('/api/sessions?archived=1', controller.signal).then(result => {
+        if (controller.signal.aborted || version !== requestVersion.current) return;
         setArchivedSessions(result.sessions);
         setSessionArchiveError(null);
-      }).catch(error => { if (version === requestVersion.current) setSessionArchiveError(error); });
+      }).catch(error => { if (!controller.signal.aborted && version === requestVersion.current) setSessionArchiveError(error); });
     }
     try {
       const [res, matches] = await Promise.all([
-        get<{ sessions: SessionInfo[]; workspaceRoot: string }>(`/api/sessions${qs({ archived: archived ? 1 : undefined, q: term || undefined })}`),
-        term ? get<MessageSearchResult>(`/api/sessions/search${qs({ q: term, archived: archived ? 1 : undefined })}`) : Promise.resolve({ matches: [], nextCursor: null }),
+        get<{ sessions: SessionInfo[]; workspaceRoot: string }>(`/api/sessions${qs({ archived: archived ? 1 : undefined, q: term || undefined })}`, controller.signal),
+        term ? get<MessageSearchResult>(`/api/sessions/search${qs({ q: term, archived: archived ? 1 : undefined })}`, controller.signal) : Promise.resolve({ matches: [], nextCursor: null }),
       ]);
-      if (version !== requestVersion.current) return;
+      if (controller.signal.aborted || version !== requestVersion.current) return;
       const rows = res.sessions;
       setSessions(rows);
       if (archived && !term) {
@@ -350,7 +356,7 @@ export function ConsolePage() {
       setNextMatchCursor(matches.nextCursor);
       setError(null);
     } catch (err) {
-      if (version !== requestVersion.current) return;
+      if (controller.signal.aborted || version !== requestVersion.current) return;
       setError(err);
       setSessions((prev) => prev ?? []);
     } finally {
@@ -363,12 +369,19 @@ export function ConsolePage() {
 
   useEffect(() => {
     ++requestVersion.current;
+    loadAbortRef.current?.abort();
+    moreAbortRef.current?.abort();
     setMessageMatches([]);
     setNextMatchCursor(null);
     setSearchingMessages(Boolean(query.trim()));
     setLoadingMatches(false);
-    const timer = setTimeout(() => void load(), query ? 250 : 0);
-    return () => { clearTimeout(timer); ++requestVersion.current; };
+    const timer = setTimeout(() => void load(), query ? 350 : 0);
+    return () => {
+      clearTimeout(timer);
+      ++requestVersion.current;
+      loadAbortRef.current?.abort();
+      moreAbortRef.current?.abort();
+    };
   }, [load, query]);
 
   const scrollArea=archived?'archived-scroll':'active-scroll';
@@ -391,14 +404,17 @@ export function ConsolePage() {
   const loadMoreMatches = async () => {
     if (!nextMatchCursor || loadingMatches) return;
     const version = requestVersion.current;
+    moreAbortRef.current?.abort();
+    const controller = new AbortController();
+    moreAbortRef.current = controller;
     setLoadingMatches(true);
     try {
-      const page = await get<MessageSearchResult>(`/api/sessions/search${qs({ q: query.trim(), archived: archived ? 1 : undefined, before: nextMatchCursor })}`);
-      if (version !== requestVersion.current) return;
+      const page = await get<MessageSearchResult>(`/api/sessions/search${qs({ q: query.trim(), archived: archived ? 1 : undefined, before: nextMatchCursor })}`, controller.signal);
+      if (controller.signal.aborted || version !== requestVersion.current) return;
       setMessageMatches((prev) => [...new Map([...prev, ...page.matches].map((m) => [m.entryId, m])).values()]);
       setNextMatchCursor(page.nextCursor);
     } catch (err) {
-      if (version === requestVersion.current) setError(err);
+      if (!controller.signal.aborted && version === requestVersion.current) setError(err);
     } finally {
       if (version === requestVersion.current) setLoadingMatches(false);
     }

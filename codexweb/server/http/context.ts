@@ -17,6 +17,7 @@ import type { RateLimiter } from '../lib/rateLimit.js';
 import type { AuditLog, EventContext } from '../services/audit.js';
 import type { MediaStore } from '../services/media.js';
 import type { RequestLog } from '../services/requests.js';
+import type { SearchService } from '../services/searchService.js';
 import type { SessionStore } from '../services/sessions.js';
 import type { SettingsStore } from '../services/settings.js';
 import type { Workspace } from '../services/workspace.js';
@@ -50,6 +51,7 @@ export interface AppDeps {
   logins: LoginSessionStore;
   trustedBrowsers: TrustedBrowserStore;
   sessions: SessionStore;
+  search: SearchService;
   requests: RequestLog;
   audit: AuditLog;
   limiter: RateLimiter;

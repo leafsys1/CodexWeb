@@ -19,6 +19,7 @@ import { AdminQueries } from './services/adminQueries.js';
 import { AuditLog } from './services/audit.js';
 import { MediaStore } from './services/media.js';
 import { RequestLog } from './services/requests.js';
+import { SearchService } from './services/searchService.js';
 import { SessionStore } from './services/sessions.js';
 import { SettingsStore } from './services/settings.js';
 import { Workspace } from './services/workspace.js';
@@ -63,6 +64,8 @@ export async function createRuntime(config: AppConfig, opts: RuntimeOptions): Pr
   await workspace.init();
   const media = new MediaStore(path.join(config.dataDir, 'media'), workspace);
   const sessions = new SessionStore(db, workspace.realRoot);
+  const search = new SearchService(db, sessions, { logger: opts.logger });
+  search.startBackfill();
   const requests = new RequestLog(db);
   requests.closeDangling();
   const version = appVersion();
@@ -126,6 +129,7 @@ export async function createRuntime(config: AppConfig, opts: RuntimeOptions): Pr
     keys: stores.keys,
     audit: stores.audit,
     sessions,
+    search,
     requests,
     limiter: new RateLimiter(),
     settings,
@@ -139,6 +143,7 @@ export async function createRuntime(config: AppConfig, opts: RuntimeOptions): Pr
     appVersion: version,
     async stop() {
       for (const t of timers) clearInterval(t);
+      await search.close();
       queue.close();
       await bridge.stop();
       await turns.drain();

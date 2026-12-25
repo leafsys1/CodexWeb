@@ -3,6 +3,12 @@ import type { PromptHistoryPage, ContextWindowUsage, ConversationOutlinePage, Me
 import type { AskForApproval, SandboxMode } from '../../shared/codex.js';
 import type { Db } from '../db/db.js';
 import { randomId } from '../lib/crypto.js';
+import {
+  extractMessageBody,
+  isSearchableMessageKind,
+  querySearchMessages,
+  querySearchSessionIds,
+} from './messageSearch.js';
 
 export interface SessionRow {
   id: string;
@@ -147,7 +153,25 @@ export class SessionStore {
       parentId, keyId, ...(requestId ? [requestId] : []));
   }
 
+  getByIds(ids: string[]): SessionRow[] {
+    if (ids.length === 0) return [];
+    const placeholders = ids.map(() => '?').join(', ');
+    const rows = this.db.all<SessionRow>(`${SELECT} WHERE s.id IN (${placeholders})`, ...ids);
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return ids.map((id) => byId.get(id)).filter((r): r is SessionRow => r !== undefined);
+  }
+
   list(opts: { archived: boolean; q?: string; limit?: number; apiKeyId?: string; cwd?: string }): SessionRow[] {
+    if (opts.q) {
+      const ids = querySearchSessionIds(this.db.raw, {
+        q: opts.q,
+        archived: opts.archived,
+        limit: opts.limit,
+        apiKeyId: opts.apiKeyId,
+        cwd: opts.cwd,
+      });
+      return this.getByIds(ids);
+    }
     const limit = Math.min(opts.limit ?? 200, 500);
     const clauses = [opts.archived ? 's.archived_at IS NOT NULL' : 's.archived_at IS NULL', 's.side_chat_parent_id IS NULL'];
     const params: Array<string | number> = [];
@@ -159,13 +183,6 @@ export class SessionStore {
       clauses.push("(s.cwd = ? OR instr(s.cwd, ? || '/') = 1)");
       params.push(opts.cwd, opts.cwd);
     }
-    if (opts.q) {
-      const like = `%${opts.q.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
-      clauses.push(`(s.title LIKE ? ESCAPE '\\' OR EXISTS (
-        SELECT 1 FROM transcript t WHERE t.session_id = s.id
-          AND t.kind IN ('userMessage', 'agentMessage') AND t.data LIKE ? ESCAPE '\\'))`);
-      params.push(like, like);
-    }
     return this.db.all<SessionRow>(`${SELECT} WHERE ${clauses.join(' AND ')} ORDER BY s.updated_at DESC LIMIT ?`, ...params, limit);
   }
 
@@ -175,34 +192,7 @@ export class SessionStore {
 
   /** Search visible message text and return bounded snippets, never whole transcripts. */
   searchMessages(opts: { q: string; archived: boolean; before?: number; limit?: number; apiKeyId?: string; cwd?: string }): MessageSearchResult {
-    const limit = Math.max(1, Math.min(opts.limit ?? 30, 50));
-    const rows = this.db.all<{ id: number; session_id: string; title: string; kind: string; snippet: string; created_at: number }>(
-      `WITH messages AS (
-         SELECT t.id, t.session_id, s.title, t.kind, t.created_at,
-           CASE t.kind WHEN 'agentMessage' THEN COALESCE(json_extract(t.data, '$.item.text'), '')
-           ELSE COALESCE((SELECT group_concat(json_extract(c.value, '$.text'), char(10))
-             FROM json_each(t.data, '$.item.content') c WHERE json_extract(c.value, '$.type') = 'text'), '') END AS body
-         FROM transcript t JOIN sessions s ON s.id = t.session_id
-         WHERE t.kind IN ('userMessage', 'agentMessage') AND t.id < ?
-           AND s.side_chat_parent_id IS NULL
-           AND s.archived_at IS ${opts.archived ? 'NOT NULL' : 'NULL'}
-           ${opts.apiKeyId ? 'AND s.api_key_id = ?' : ''}
-           ${opts.cwd ? "AND (s.cwd = ? OR instr(s.cwd, ? || '/') = 1)" : ''}
-       ), hits AS (SELECT *, instr(lower(body), lower(?)) AS hit FROM messages)
-       SELECT id, session_id, title, kind, created_at,
-         (CASE WHEN hit > 61 THEN '…' ELSE '' END) || substr(body, MAX(1, hit - 60), length(?) + 160) ||
-         (CASE WHEN length(body) >= MAX(1, hit - 60) + length(?) + 160 THEN '…' ELSE '' END) AS snippet
-       FROM hits WHERE hit > 0 ORDER BY id DESC LIMIT ?`,
-      opts.before ?? Number.MAX_SAFE_INTEGER,
-      ...(opts.apiKeyId ? [opts.apiKeyId] : []),
-      ...(opts.cwd ? [opts.cwd, opts.cwd] : []),
-      opts.q, opts.q, opts.q, limit + 1,
-    );
-    return {
-      matches: rows.slice(0, limit).map((r) => ({ entryId: r.id, sessionId: r.session_id, sessionTitle: r.title,
-        role: r.kind === 'userMessage' ? 'user' : 'assistant', snippet: r.snippet, createdAt: r.created_at })),
-      nextCursor: rows.length > limit ? rows[limit - 1]!.id : null,
-    };
+    return querySearchMessages(this.db.raw, opts);
   }
 
   setThread(id: string, threadId: string): void {
@@ -275,38 +265,73 @@ export class SessionStore {
     return this.db.run('DELETE FROM sessions WHERE id = ?', id).changes === 1;
   }
 
+  private syncTranscriptMessage(entryId: number, sessionId: string, kind: string, createdAt: number, data: unknown): void {
+    if (isSearchableMessageKind(kind)) {
+      const body = extractMessageBody(kind, data);
+      this.db.run(
+        `INSERT INTO transcript_messages (entry_id, session_id, kind, created_at, body)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(entry_id) DO UPDATE SET kind = excluded.kind, body = excluded.body`,
+        entryId,
+        sessionId,
+        kind,
+        createdAt,
+        body,
+      );
+    } else {
+      this.db.run('DELETE FROM transcript_messages WHERE entry_id = ?', entryId);
+    }
+  }
+
   addTranscript(
     sessionId: string,
     entry: { requestId: string | null; turnId: string | null; itemId: string | null; kind: string; data: unknown },
     now = Date.now(),
   ): number {
     const json = JSON.stringify(entry.data);
-    if (entry.itemId) {
-      const existing = this.db.get<{ id: number }>(
-        'SELECT id FROM transcript WHERE session_id = ? AND turn_id IS ? AND item_id = ?',
+    return this.db.tx(() => {
+      if (entry.itemId) {
+        const existing = this.db.get<{ id: number; created_at: number }>(
+          'SELECT id, created_at FROM transcript WHERE session_id = ? AND turn_id IS ? AND item_id = ?',
+          sessionId,
+          entry.turnId,
+          entry.itemId,
+        );
+        if (existing) {
+          this.db.run('UPDATE transcript SET data = ?, kind = ? WHERE id = ?', json, entry.kind, existing.id);
+          this.syncTranscriptMessage(existing.id, sessionId, entry.kind, existing.created_at, entry.data);
+          return existing.id;
+        }
+      }
+      const id = this.db.run(
+        'INSERT INTO transcript (session_id, request_id, turn_id, item_id, kind, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
         sessionId,
+        entry.requestId,
         entry.turnId,
         entry.itemId,
-      );
-      if (existing) {
-        this.db.run('UPDATE transcript SET data = ?, kind = ? WHERE id = ?', json, entry.kind, existing.id);
-        return existing.id;
+        entry.kind,
+        json,
+        now,
+      ).lastInsertRowid;
+      if (isSearchableMessageKind(entry.kind)) {
+        this.syncTranscriptMessage(id, sessionId, entry.kind, now, entry.data);
       }
-    }
-    return this.db.run(
-      'INSERT INTO transcript (session_id, request_id, turn_id, item_id, kind, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      sessionId,
-      entry.requestId,
-      entry.turnId,
-      entry.itemId,
-      entry.kind,
-      json,
-      now,
-    ).lastInsertRowid;
+      return id;
+    });
   }
 
   updateTranscriptData(id: number, data: unknown): void {
-    this.db.run('UPDATE transcript SET data = ? WHERE id = ?', JSON.stringify(data), id);
+    const json = JSON.stringify(data);
+    this.db.tx(() => {
+      this.db.run('UPDATE transcript SET data = ? WHERE id = ?', json, id);
+      const row = this.db.get<{ session_id: string; kind: string; created_at: number }>(
+        'SELECT session_id, kind, created_at FROM transcript WHERE id = ?',
+        id,
+      );
+      if (row && isSearchableMessageKind(row.kind)) {
+        this.syncTranscriptMessage(id, row.session_id, row.kind, row.created_at, data);
+      }
+    });
   }
 
   hasTurn(sessionId: string, turnId: string): boolean {

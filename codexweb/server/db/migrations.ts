@@ -303,4 +303,45 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE sessions ADD COLUMN attention_emoji TEXT;
   ALTER TABLE sessions ADD COLUMN attention_text TEXT;
   `,
+  // v12: dedicated plain-text message table + FTS5 trigram index for instant substring search
+  // without scanning gigabytes of tool-output JSON in transcript. Backfilled asynchronously.
+  `
+  CREATE TABLE transcript_messages (
+    entry_id INTEGER PRIMARY KEY REFERENCES transcript(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    body TEXT NOT NULL
+  );
+  CREATE INDEX transcript_messages_session ON transcript_messages(session_id, entry_id DESC);
+
+  CREATE VIRTUAL TABLE transcript_messages_fts USING fts5(
+    body,
+    content='transcript_messages',
+    content_rowid='entry_id',
+    tokenize='trigram'
+  );
+
+  CREATE TRIGGER transcript_messages_ai AFTER INSERT ON transcript_messages BEGIN
+    INSERT INTO transcript_messages_fts(rowid, body) VALUES (new.entry_id, new.body);
+  END;
+
+  CREATE TRIGGER transcript_messages_ad AFTER DELETE ON transcript_messages BEGIN
+    INSERT INTO transcript_messages_fts(transcript_messages_fts, rowid, body) VALUES('delete', old.entry_id, old.body);
+  END;
+
+  CREATE TRIGGER transcript_messages_au AFTER UPDATE OF body ON transcript_messages BEGIN
+    INSERT INTO transcript_messages_fts(transcript_messages_fts, rowid, body) VALUES('delete', old.entry_id, old.body);
+    INSERT INTO transcript_messages_fts(rowid, body) VALUES (new.entry_id, new.body);
+  END;
+
+  -- Fire BEFORE DELETE so transcript_messages_ad always runs even when FK cascades delete rows.
+  CREATE TRIGGER sessions_bd_messages BEFORE DELETE ON sessions BEGIN
+    DELETE FROM transcript_messages WHERE session_id = old.id;
+  END;
+
+  CREATE TRIGGER transcript_bd_messages BEFORE DELETE ON transcript BEGIN
+    DELETE FROM transcript_messages WHERE entry_id = old.id;
+  END;
+  `,
 ];

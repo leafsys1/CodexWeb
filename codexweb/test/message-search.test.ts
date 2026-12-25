@@ -85,3 +85,60 @@ it('enforces folder-key visibility and refuses cross-session anchors and mixed c
   expect((await client.get('/api/sessions/search?q=%20')).statusCode).toBe(400);
   expect((await client.get('/api/sessions/search?q=a&limit=999')).statusCode).toBe(400);
 });
+
+it('handles CJK, 1-2 char substrings, FTS operators, updates, deletes, rewind, and legacy backfill cleanly', async () => {
+  const s = await session('中文与索引测试');
+  const cnId = message(s.id, '我们开启了双核协作任务并验证 KV 缓存与 "quoted" OR NOT (语法)');
+  const toolId = h.runtime.sessions.addTranscript(s.id, {
+    requestId: null,
+    turnId: 'turn-1',
+    itemId: 'tool-1',
+    kind: 'commandExecution',
+    data: { item: { type: 'commandExecution', aggregatedOutput: 'should-not-match-tool-noise-token-999' } },
+  });
+  expect(toolId).toBeGreaterThan(0);
+
+  expect((await client.get(`/api/sessions/search?q=${encodeURIComponent('双核协作')}`)).json().matches.map((m: { entryId: number }) => m.entryId)).toEqual([cnId]);
+  expect((await client.get(`/api/sessions/search?q=${encodeURIComponent('"quoted" OR NOT')}`)).json().matches.map((m: { entryId: number }) => m.entryId)).toEqual([cnId]);
+  expect((await client.get(`/api/sessions/search?q=${encodeURIComponent('双核')}`)).json().matches.map((m: { entryId: number }) => m.entryId)).toEqual([cnId]);
+  expect((await client.get(`/api/sessions/search?q=${encodeURIComponent('KV')}`)).json().matches.map((m: { entryId: number }) => m.entryId)).toEqual([cnId]);
+  expect((await client.get(`/api/sessions?q=${encodeURIComponent('双核协作')}`)).json().sessions.map((r: { id: string }) => r.id)).toContain(s.id);
+  expect((await client.get('/api/sessions?q=should-not-match-tool-noise-token-999')).json().sessions).toHaveLength(0);
+
+  h.runtime.sessions.updateTranscriptData(cnId, { item: { type: 'agentMessage', text: '更新后的唯一新词 refreshed_fts_marker' } });
+  expect((await client.get(`/api/sessions/search?q=${encodeURIComponent('双核协作')}`)).json().matches).toHaveLength(0);
+  expect((await client.get('/api/sessions/search?q=refreshed_fts_marker')).json().matches.map((m: { entryId: number }) => m.entryId)).toEqual([cnId]);
+
+  const rewindId = h.runtime.sessions.addTranscript(s.id, {
+    requestId: null,
+    turnId: 'turn-rewind',
+    itemId: 'msg-rewind',
+    kind: 'agentMessage',
+    data: { item: { type: 'agentMessage', text: 'rewind_target_token_abc' } },
+  });
+  expect((await client.get('/api/sessions/search?q=rewind_target_token_abc')).json().matches.map((m: { entryId: number }) => m.entryId)).toEqual([rewindId]);
+  h.runtime.sessions.deleteFromTurn(s.id, 'turn-rewind');
+  expect((await client.get('/api/sessions/search?q=rewind_target_token_abc')).json().matches).toHaveLength(0);
+
+  const legacySession = await session('Legacy backfill');
+  const legacyId = h.runtime.db.run(
+    'INSERT INTO transcript (session_id, request_id, turn_id, item_id, kind, data, created_at) VALUES (?, NULL, NULL, NULL, ?, ?, ?)',
+    legacySession.id,
+    'userMessage',
+    JSON.stringify({ item: { type: 'userMessage', content: [{ type: 'text', text: '历史老库回填验证 legacy_backfill_needle' }] } }),
+    Date.now(),
+  ).lastInsertRowid;
+  expect((await client.get('/api/sessions/search?q=legacy_backfill_needle')).json().matches).toHaveLength(0);
+  h.runtime.db.run("DELETE FROM settings WHERE key = 'search_index_v1_cursor'");
+  const { SearchService } = await import('../server/services/searchService.js');
+  const backfiller = new SearchService(h.runtime.db, h.runtime.sessions, { backfillChunkSize: 50, backfillYieldMs: 0 });
+  backfiller.startBackfill(0);
+  await backfiller.waitForBackfill();
+  expect(backfiller.backfillComplete).toBe(true);
+  await backfiller.close();
+  expect((await client.get('/api/sessions/search?q=legacy_backfill_needle')).json().matches.map((m: { entryId: number }) => m.entryId)).toEqual([legacyId]);
+
+  expect(h.runtime.sessions.delete(s.id)).toBe(true);
+  expect(h.runtime.sessions.delete(legacySession.id)).toBe(true);
+  expect(() => h.runtime.db.raw.exec("INSERT INTO transcript_messages_fts(transcript_messages_fts) VALUES('integrity-check')")).not.toThrow();
+});

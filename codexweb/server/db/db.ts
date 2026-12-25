@@ -12,11 +12,13 @@ function bind(params: Param[]): SqlValue[] {
 
 /** Thin wrapper over node:sqlite with a statement cache and transactions. */
 export class Db {
+  readonly file: string;
   readonly raw: DatabaseSync;
   private readonly cache = new Map<string, StatementSync>();
   private txDepth = 0;
 
   constructor(file: string) {
+    this.file = file;
     if (file !== ':memory:' && !fs.existsSync(file)) {
       // Create the file owner-only before SQLite does; WAL/SHM files inherit this mode.
       fs.closeSync(fs.openSync(file, 'a', 0o600));
@@ -26,6 +28,8 @@ export class Db {
     this.raw.exec('PRAGMA foreign_keys = ON');
     this.raw.exec('PRAGMA busy_timeout = 5000');
     this.raw.exec('PRAGMA synchronous = NORMAL');
+    this.raw.exec('PRAGMA cache_size = -32768');
+    this.raw.exec('PRAGMA temp_store = MEMORY');
     this.migrate();
   }
 
